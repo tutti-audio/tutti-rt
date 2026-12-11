@@ -2,6 +2,8 @@
 //! feature, RealtimeSanitizer aborts if any of these calls allocates, frees,
 //! locks or waits.
 
+#![cfg(not(loom))]
+
 use tutti_rt_request_flags::{AtomicRequestFlags, RequestFlag};
 use tutti_rt_scope::RtScope;
 

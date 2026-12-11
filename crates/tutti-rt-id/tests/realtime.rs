@@ -2,6 +2,8 @@
 //! scope's `rtsan` feature, RealtimeSanitizer aborts if either allocates,
 //! frees, locks or waits.
 
+#![cfg(not(loom))]
+
 use std::num::NonZeroU64;
 
 use tutti_rt_id::{Id, Mint};
