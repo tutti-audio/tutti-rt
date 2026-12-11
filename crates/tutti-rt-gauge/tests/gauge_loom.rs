@@ -23,18 +23,19 @@
 #![cfg(loom)]
 
 use loom::thread;
-use tutti_rt_gauge::{Count, GaugeWord, counter, gauge, tally};
+use tutti_rt_atomic_cell::AtomicWord;
+use tutti_rt_gauge::{Count, counter, gauge, tally};
 
 /// Two halves of one word: a torn read would pair halves of two stores.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Pair([u32; 2]);
 
-impl GaugeWord for Pair {
-    fn to_bits(self) -> u64 {
+impl AtomicWord for Pair {
+    fn to_word(self) -> u64 {
         u64::from(self.0[0]) << 32 | u64::from(self.0[1])
     }
-    fn from_bits(bits: u64) -> Self {
-        Self([(bits >> 32) as u32, bits as u32])
+    fn from_word(word: u64) -> Option<Self> {
+        Some(Self([(word >> 32) as u32, word as u32]))
     }
 }
 

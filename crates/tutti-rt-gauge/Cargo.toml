@@ -16,6 +16,9 @@ workspace = true
 rtsan = ["tutti-rt-scope/rtsan"]
 
 [dependencies]
+# The word a gauge's value is stored as.
+tutti-rt-atomic-cell = { version = "0.1.0", path = "../tutti-rt-atomic-cell" }
+
 # The writers' `ControlDrop`: dropped inside an audio block, it panics in a debug build.
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
 

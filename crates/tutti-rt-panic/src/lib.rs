@@ -11,7 +11,7 @@
 //! - [`Fuse`]: the owner stops after one panic, because what the body held may
 //!   be half-written (an input's inlet, a device's render). The first panic
 //!   blows the fuse and no later call runs its body. The fuse records nothing:
-//!   the call that blew it answers [`Fused::Blew`], and the owner records the
+//!   the call that blew it answers [`Fused::Panicked`], and the owner records the
 //!   panic in its own order (its cause before its latch).
 //!
 //! Both take `&self` and never unwind. What they add to a body that returns
@@ -89,7 +89,7 @@ impl<C: Count<Words = [u64; 1]>> PanicTally<C> {
 /// first panic blows the fuse, and no later call runs its body. A callback
 /// that may run again after a panic runs in a [`PanicTally`] instead.
 ///
-/// The fuse records nothing: the call that blew it answers [`Fused::Blew`],
+/// The fuse records nothing: the call that blew it answers [`Fused::Panicked`],
 /// and the owner records the panic in its own order. The payload is dropped
 /// as [`PanicTally`]'s is.
 #[derive(Debug, Default)]
@@ -103,10 +103,12 @@ pub struct Fuse {
 pub enum Fused<R> {
     /// The body returned this value.
     Ran(R),
-    /// The body panicked on this call, which blew the fuse.
-    Blew,
-    /// The fuse was already blown: the body did not run.
-    Blown,
+    /// This call's body panicked and blew the fuse.
+    Panicked,
+    /// The fuse was already blown: the body did not run. A body that panicked
+    /// while another call's panic blew the fuse first also answers this, so
+    /// exactly one call per fuse answers [`Fused::Panicked`].
+    Skipped,
 }
 
 impl Fuse {
@@ -117,32 +119,32 @@ impl Fuse {
     }
 
     /// Runs `body` unless the fuse is blown. A panic in it drops the
-    /// payload, blows the fuse and answers [`Fused::Blew`], exactly once per
-    /// fuse; every later call answers [`Fused::Blown`] without running its
+    /// payload, blows the fuse and answers [`Fused::Panicked`], exactly once per
+    /// fuse; every later call answers [`Fused::Skipped`] without running its
     /// body.
     pub fn run<R>(&self, body: impl FnOnce() -> R) -> Fused<R> {
         // `Relaxed`: the flag publishes nothing. A caller that hands the fuse
         // to another thread orders that handoff itself.
         if self.blown.load(Ordering::Relaxed) {
-            return Fused::Blown;
+            return Fused::Skipped;
         }
         match catch_unwind(AssertUnwindSafe(body)) {
             Ok(value) => Fused::Ran(value),
             Err(payload) => {
                 drop_payload(payload);
-                // One `Blew` per fuse: of two bodies that panicked side by
+                // One `Panicked` per fuse: of two bodies that panicked side by
                 // side, the one whose swap finds the fuse whole answers it.
                 if self.blown.swap(true, Ordering::Relaxed) {
-                    Fused::Blown
+                    Fused::Skipped
                 } else {
-                    Fused::Blew
+                    Fused::Panicked
                 }
             }
         }
     }
 
     /// Whether a body has panicked in this fuse, so no later body runs. A
-    /// call that answered [`Fused::Blew`] has blown it before it returned.
+    /// call that answered [`Fused::Panicked`] has blown it before it returned.
     ///
     /// `Relaxed`, as [`run`](Self::run)'s flag: an owner that needs the read
     /// ordered against its own state orders it with its own lock.
