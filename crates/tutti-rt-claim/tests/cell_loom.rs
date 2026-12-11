@@ -1,6 +1,6 @@
 //! A `loom` model of [`AudioThreadCell`]'s always-on borrow check: the
 //! shipped code, whose state word is loom's atomic under the flag (see
-//! `src/cell.rs`'s `sync` module).
+//! `src/sync.rs`).
 //!
 //! ```text
 //! cargo test -p tutti-rt-claim --release --test cell_loom   # with the loom cfg flag set
@@ -24,9 +24,9 @@
 //!
 //! # The claim word
 //!
-//! The cell's state is a `ClaimWord` (`src/claim.rs`). A refused borrow leaves
-//! it as it found it: after every guard has dropped, the next borrow is
-//! granted, which the models check as shipped.
+//! The cell's state is a `ClaimWord` (`src/claim.rs`). A refused borrow writes
+//! nothing to it: after every guard has dropped, the next borrow is granted,
+//! however a refused borrower is preempted, which the models check as shipped.
 
 #![cfg(loom)]
 
@@ -109,6 +109,35 @@ fn a_refused_writer_later_succeeds() {
         let mine = worker(&cell);
         let theirs = other.join().unwrap();
         assert_eq!(read(&cell), Some(mine + theirs));
+    });
+}
+
+/// A refused shared borrow leaves nothing behind: once the writer it met
+/// drops, the writer's next borrow is granted, whenever the refused reader is
+/// preempted. A reader that is granted keeps its borrow for good
+/// (`mem::forget`), so a later refusal of the writer is then legitimate.
+#[test]
+fn a_refused_reader_never_refuses_a_later_writer() {
+    loom::model(|| {
+        let cell = cell();
+        let held = cell.try_borrow_mut().expect("a new cell is free");
+        let reader = {
+            let cell = Arc::clone(&cell);
+            thread::spawn(move || match cell.try_borrow() {
+                Some(guard) => {
+                    std::mem::forget(guard);
+                    false
+                }
+                None => true,
+            })
+        };
+        drop(held);
+        let granted = cell.try_borrow_mut().is_some();
+        let refused = reader.join().unwrap();
+        assert!(
+            !refused || granted,
+            "a refused reader left a claim on the word"
+        );
     });
 }
 

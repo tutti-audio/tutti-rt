@@ -1,6 +1,5 @@
 //! A `loom` model of [`SplitMut`] / [`SplitRw`]'s claim protocol — the
-//! shipped code, whose atomics are loom's under the flag (see `src/split.rs`'s
-//! `sync` module).
+//! shipped code, whose atomics are loom's under the flag (see `src/sync.rs`).
 //!
 //! ```text
 //! cargo test -p tutti-rt-claim --release --test split_loom   # with the loom cfg flag set

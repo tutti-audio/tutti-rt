@@ -20,8 +20,8 @@ use crate::claim::ClaimWord;
 /// The cell enforces that contract itself, in release builds as in debug
 /// ones: one atomic claim word is either exclusive or counts the live shared
 /// borrows. A mutable borrow takes the word exclusively with one
-/// compare-exchange from zero; a shared borrow adds one to the count with one
-/// atomic add that is undone when the word is exclusive. A borrow
+/// compare-exchange from zero; a shared borrow adds one to the count with a
+/// compare-exchange that is refused while the word is exclusive. A borrow
 /// that the contract refuses — a second mutable borrow, or a shared and a
 /// mutable one together, from another thread or nested on the same one —
 /// panics ([`borrow_mut`], [`borrow`]) or returns `None` ([`try_borrow_mut`],
