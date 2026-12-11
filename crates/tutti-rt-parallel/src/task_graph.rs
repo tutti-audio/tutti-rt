@@ -2,6 +2,9 @@ use crate::sync::{AtomicBool, AtomicU32, Ordering};
 
 use crate::spin::{BlockWaits, SpinThenLeave, SpinThenYield};
 
+/// The most edges a graph holds: its successor rows are indexed by `u32`.
+const MAX_EDGES: usize = u32::MAX as usize;
+
 /// An empty ready-list entry.
 const EMPTY: u32 = u32::MAX;
 
@@ -20,6 +23,55 @@ const PROGRESS_EVERY: u32 = if cfg!(loom) { 1 } else { 64 };
 /// do not bounce one line between them.
 #[repr(align(128))]
 struct Padded<T>(T);
+
+/// A task of a [`TaskGraph`], by its index in `0..tasks`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TaskId(u32);
+
+impl TaskId {
+    /// The task at `index`.
+    #[must_use]
+    pub const fn new(index: u32) -> Self {
+        Self(index)
+    }
+
+    /// The index.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
+    /// The index, to index a slice by.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Why [`TaskGraph::new`] refused a graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum TaskGraphError {
+    /// There are as many tasks as the ready list has sentinels, or more.
+    #[error("{tasks} tasks is more than a graph holds")]
+    TooManyTasks {
+        /// The task count asked for.
+        tasks: usize,
+    },
+    /// There are more edges than a `u32` counts.
+    #[error("more edges than a graph holds")]
+    TooManyEdges,
+    /// An edge names a task outside `0..tasks`.
+    #[error("task {} is not among the {tasks} tasks", task.get())]
+    TaskOutOfRange {
+        /// The task the edge names.
+        task: TaskId,
+        /// The task count of the graph.
+        tasks: usize,
+    },
+    /// The edges lead a task back to itself, so its block could never finish.
+    #[error("the task graph has a cycle")]
+    Cycle,
+}
 
 /// Who is running [`TaskGraph::work`], which decides how it waits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,32 +232,64 @@ pub struct TaskGraph {
 }
 
 impl TaskGraph {
-    /// A graph of `initial.len()` tasks: task `t` has `initial[t]`
-    /// predecessors and successors `targets[offsets[t]..offsets[t + 1]]`.
-    /// Allocates: the executor builds one when it applies a plan, in the
-    /// commit that already allocates the plan's state.
+    /// A graph of `tasks` tasks, `0..tasks` as [`TaskId`]s, where an edge
+    /// `(a, b)` makes `b` run after `a`. A task's successors keep the order
+    /// of its edges, and the first of them to become ready is the one run
+    /// inline. Allocates: the pool builds one on the control side, never in
+    /// a block.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// If the rows do not match the task count, a successor is out of range,
-    /// a task's predecessor count disagrees with the rows naming it, or the
-    /// rows have a cycle — each a graph whose blocks could never finish.
-    #[must_use]
-    pub fn new(initial: &[u32], offsets: &[u32], targets: &[u32]) -> Self {
-        let n = initial.len();
-        assert!(n < EMPTY as usize, "too many tasks");
-        assert_eq!(offsets.len(), n + 1, "one successor row per task");
-        let mut named = vec![0u32; n];
-        for &t in targets {
-            assert!((t as usize) < n, "successor {t} of {n} tasks");
-            named[t as usize] += 1;
+    /// A graph whose blocks could never finish, or that does not fit the
+    /// ready list, is refused: see [`TaskGraphError`].
+    pub fn new(
+        tasks: usize,
+        edges: impl IntoIterator<Item = (TaskId, TaskId)>,
+    ) -> Result<Self, TaskGraphError> {
+        if tasks >= EMPTY as usize {
+            return Err(TaskGraphError::TooManyTasks { tasks });
         }
-        assert_eq!(named, initial, "predecessor counts disagree with the rows");
+        let edges = edges.into_iter();
+        // A lower bound already past the limit is a refusal that needs no
+        // pass over the edges.
+        if edges.size_hint().0 > MAX_EDGES {
+            return Err(TaskGraphError::TooManyEdges);
+        }
+        let mut list: Vec<(u32, u32)> = Vec::new();
+        for (from, to) in edges {
+            for id in [from, to] {
+                if id.index() >= tasks {
+                    return Err(TaskGraphError::TaskOutOfRange { task: id, tasks });
+                }
+            }
+            if list.len() == MAX_EDGES {
+                return Err(TaskGraphError::TooManyEdges);
+            }
+            list.push((from.get(), to.get()));
+        }
+        // CSR rows by a counting sort, stable within a source.
+        let mut initial = vec![0u32; tasks];
+        let mut offsets = vec![0u32; tasks + 1];
+        for &(from, to) in &list {
+            initial[to as usize] += 1;
+            offsets[from as usize + 1] += 1;
+        }
+        for t in 0..tasks {
+            offsets[t + 1] += offsets[t];
+        }
+        let mut cursor = offsets.clone();
+        let mut targets = vec![0u32; list.len()];
+        for &(from, to) in &list {
+            targets[cursor[from as usize] as usize] = to;
+            cursor[from as usize] += 1;
+        }
         // Kahn: a cycle would leave its tasks waiting forever, and the audio
         // thread spinning with them. Refused here, where it costs a pass on
         // the control side, rather than found on the audio thread.
-        let mut left = named;
-        let mut ready: Vec<u32> = (0..n as u32).filter(|&t| left[t as usize] == 0).collect();
+        let mut left = initial.clone();
+        let mut ready: Vec<u32> = (0..tasks as u32)
+            .filter(|&t| left[t as usize] == 0)
+            .collect();
         let mut out = 0;
         while let Some(t) = ready.pop() {
             out += 1;
@@ -216,17 +300,19 @@ impl TaskGraph {
                 }
             }
         }
-        assert_eq!(out, n, "the task graph has a cycle");
-        Self {
-            initial: initial.into(),
+        if out != tasks {
+            return Err(TaskGraphError::Cycle);
+        }
+        Ok(Self {
             pending: initial.iter().map(|&c| Padded(AtomicU32::new(c))).collect(),
-            offsets: offsets.into(),
-            targets: targets.into(),
-            roots: (0..n as u32)
+            roots: (0..tasks as u32)
                 .filter(|&t| initial[t as usize] == 0)
                 .collect(),
-            sinks: (0..n).filter(|&t| offsets[t] == offsets[t + 1]).count() as u32,
-            ready: (0..n).map(|_| AtomicU32::new(EMPTY)).collect(),
+            sinks: (0..tasks).filter(|&t| offsets[t] == offsets[t + 1]).count() as u32,
+            initial: initial.into(),
+            offsets: offsets.into(),
+            targets: targets.into(),
+            ready: (0..tasks).map(|_| AtomicU32::new(EMPTY)).collect(),
             head: Padded(AtomicU32::new(0)),
             tail: Padded(AtomicU32::new(0)),
             remaining: Padded(AtomicU32::new(0)),
@@ -234,7 +320,7 @@ impl TaskGraph {
             progress: (0..PROGRESS_SLOTS)
                 .map(|_| Padded(AtomicU32::new(0)))
                 .collect(),
-        }
+        })
     }
 
     /// Tasks.
@@ -317,13 +403,13 @@ impl TaskGraph {
     }
 
     /// Participate in the block: take ready tasks and hand each to `run`,
-    /// which gets the task index. A [`Participant::Caller`] returns when
+    /// which gets the task's [`TaskId`]. A [`Participant::Caller`] returns when
     /// every task has run or the block is aborted; a [`Participant::Helper`]
     /// may also return earlier, after [`BlockWaits::helper_leave_after`]
     /// with nothing to take. `waits` are the pool's budgets (the module
     /// docs, "Waiting"). Any number of participants, including one caller,
     /// runs every task exactly once, each after all its predecessors.
-    pub fn work(&self, who: Participant, waits: BlockWaits, mut run: impl FnMut(u32)) {
+    pub fn work(&self, who: Participant, waits: BlockWaits, mut run: impl FnMut(TaskId)) {
         // Helper: its wait with nothing to take.
         let mut idle = SpinThenLeave::new(waits);
         // Caller: its wait, on every task finishing anywhere: the sinks'
@@ -375,7 +461,7 @@ impl TaskGraph {
             };
             idle.reset();
             let unwind = AbortOnUnwind(self);
-            run(t);
+            run(TaskId::new(t));
             std::mem::forget(unwind);
             // Progress for a waiting caller. The one writer of its slot
             // (unless more than `PROGRESS_SLOTS` helpers share one, when a

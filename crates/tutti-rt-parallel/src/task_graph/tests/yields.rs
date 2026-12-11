@@ -16,7 +16,7 @@ fn the_caller_yields_while_a_helper_holds_a_task() {
     use std::time::Instant;
     static YIELDED: AtomicU32 = AtomicU32::new(0);
     // 0 → 1: while the helper holds 0, the caller has nothing to take.
-    let mut g = TaskGraph::new(&[0, 1], &[0, 1, 1], &[1]);
+    let mut g = super::graph(2, &[(0, 1)]);
     g.begin();
     let g = &g;
     let (held_tx, held_rx) = mpsc::channel();
@@ -24,7 +24,7 @@ fn the_caller_yields_while_a_helper_holds_a_task() {
         let helper = s.spawn(move || {
             let mut saw = false;
             g.work(Participant::Helper(1), crate::spin::tests::waits(), |t| {
-                if t != 0 {
+                if t.get() != 0 {
                     return;
                 }
                 held_tx.send(()).unwrap();
@@ -43,7 +43,7 @@ fn the_caller_yields_while_a_helper_holds_a_task() {
         crate::spin::tests::yielding::count_yields_into(&YIELDED);
         crate::spin::tests::step_clock(crate::spin::tests::waits().caller_yield_after / 4);
         g.work(Participant::Caller, crate::spin::tests::waits(), |t| {
-            panic!("the caller took task {t}, which the helper holds or runs inline")
+            panic!("the caller took task {t:?}, which the helper holds or runs inline")
         });
         helper.join().unwrap()
     });
@@ -70,14 +70,14 @@ fn the_caller_yields_after_the_pools_budget() {
     static READ: AtomicU32 = AtomicU32::new(0);
     const READS: u32 = 8;
     let waits = crate::spin::tests::waits().caller_yield_after(Duration::from_secs(3600));
-    let mut g = TaskGraph::new(&[0, 1], &[0, 1, 1], &[1]);
+    let mut g = super::graph(2, &[(0, 1)]);
     g.begin();
     let g = &g;
     let (held_tx, held_rx) = mpsc::channel();
     std::thread::scope(|s| {
         s.spawn(move || {
             g.work(Participant::Helper(1), waits, |t| {
-                if t == 0 {
+                if t.get() == 0 {
                     held_tx.send(()).unwrap();
                     let deadline = Instant::now() + Duration::from_secs(10);
                     while READ.load(std::sync::atomic::Ordering::Acquire) < READS
@@ -93,7 +93,7 @@ fn the_caller_yields_after_the_pools_budget() {
         crate::spin::tests::count_clock_reads_into(&READ);
         crate::spin::tests::step_clock(crate::spin::tests::waits().caller_yield_after);
         g.work(Participant::Caller, waits, |t| {
-            panic!("the caller took task {t}, which the helper holds or runs inline")
+            panic!("the caller took task {t:?}, which the helper holds or runs inline")
         });
     });
     assert!(g.done());

@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 use loom::cell::UnsafeCell;
 use loom::sync::atomic::{AtomicU32, Ordering};
 use loom::thread;
-use tutti_rt_parallel::{BlockWaits, JobGate};
+use tutti_rt_parallel::{BlockWaits, JobGate, Served};
 
 struct Borrowed {
     value: UnsafeCell<u32>,
@@ -50,7 +50,7 @@ fn a_helper_never_outlives_the_call() {
         let helper = {
             let gate = Arc::clone(&gate);
             thread::spawn(move || {
-                let mut served = 0;
+                let mut served = Served::default();
                 for _ in 0..3 {
                     gate.help(&mut served);
                     thread::yield_now();
@@ -103,7 +103,7 @@ fn a_busy_try_run_runs_nothing() {
         let helper = {
             let gate = Arc::clone(&gate);
             thread::spawn(move || {
-                let mut served = 0;
+                let mut served = Served::default();
                 for _ in 0..2 {
                     gate.help(&mut served);
                     thread::yield_now();
@@ -152,7 +152,7 @@ fn two_helpers(participants: usize) {
             .map(|_| {
                 let gate = Arc::clone(&gate);
                 thread::spawn(move || {
-                    let mut served = 0;
+                    let mut served = Served::default();
                     for _ in 0..2 {
                         gate.help(&mut served);
                         thread::yield_now();
