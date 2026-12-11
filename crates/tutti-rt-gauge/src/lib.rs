@@ -4,7 +4,7 @@
 //! A node measures something (a gain reduction, a lock, a count of dropped
 //! events) and the app reads it. The two shapes share one cell: the value in
 //! one atomic word and a flag the writer raises when it is gone. The word is
-//! an `AtomicU64` of bits read through [`GaugeWord`], with the flag beside it.
+//! an `AtomicU64` holding the value's [`AtomicWord`] encoding, with the flag beside it.
 //!
 //! - A [`Gauge<U>`] is a latest value. [`GaugeWriter::set`] replaces it,
 //!   [`Gauge::get`] reads it; any number of `Clone`s read the same cell.
@@ -28,8 +28,8 @@
 //! cell and never frees it, even when every reader went first.
 //!
 //! The cell knows no reading: `U` is whatever the owner of the measurement
-//! defines. A gauge's `U` is a [`GaugeWord`] (`f32` and `f64` are; an owner's
-//! own type, such as a lock state, implements it). A counter's is a [`Count`].
+//! defines. A gauge's `U` is an [`AtomicWord`] (the floats and integers are; an
+//! owner's own type, such as a lock state, implements it). A counter's is a [`Count`].
 //!
 //! **Closed.** When the [`GaugeWriter`] or [`CounterWriter`] drops, the cell
 //! holds its last value and `is_closed` answers `true`: no writer is attached,
@@ -48,42 +48,26 @@ mod tally;
 pub use tally::{Tally, TallyWriter, tally};
 
 use sync::{Arc, AtomicBool, AtomicU64, Ordering};
+use tutti_rt_atomic_cell::AtomicWord;
 use tutti_rt_scope::ControlDrop;
 
-/// A gauge's word: the one 64-bit word a [`Gauge`] holds a value as.
+/// The word `value` encodes, checked to decode: a gauge holds only such
+/// words, so `get` is total.
 ///
-/// `from_bits(to_bits(v))` is `v`, and every `u64` decodes (the encoding is
-/// total), unlike an atomic cell's word, whose decoding is partial. `f32` and
-/// `f64` are `GaugeWord`s; the owner of any other measurement (a unit over a
-/// float, a lock state) implements it for its own type.
-pub trait GaugeWord: Copy + Send + Sync + 'static {
-    /// The value as a word.
-    fn to_bits(self) -> u64;
-    /// The value whose word `to_bits` returned.
-    fn from_bits(bits: u64) -> Self;
-}
-
-impl GaugeWord for f32 {
-    #[inline]
-    fn to_bits(self) -> u64 {
-        u64::from(f32::to_bits(self))
-    }
-    #[inline]
-    fn from_bits(bits: u64) -> Self {
-        debug_assert!(u32::try_from(bits).is_ok(), "an f32 reading is 32 bits");
-        f32::from_bits(u32::try_from(bits).unwrap_or(0))
-    }
-}
-
-impl GaugeWord for f64 {
-    #[inline]
-    fn to_bits(self) -> u64 {
-        f64::to_bits(self)
-    }
-    #[inline]
-    fn from_bits(bits: u64) -> Self {
-        f64::from_bits(bits)
-    }
+/// # Panics
+///
+/// When `U`'s `from_word` refuses the word its `to_word` wrote: a broken
+/// [`AtomicWord`] impl, named at the write, never at a read.
+#[inline]
+#[track_caller]
+fn encode<U: AtomicWord + Send + Sync + 'static>(value: U) -> u64 {
+    let word = value.to_word();
+    assert!(
+        U::from_word(word).is_some(),
+        "{}'s `from_word` refuses the word its `to_word` wrote",
+        std::any::type_name::<U>()
+    );
+    word
 }
 
 /// A [`Count`]'s tallies: `[u64; N]` with `N >= 1`, and nothing else. Sealed,
@@ -274,12 +258,12 @@ impl Shared {
 /// writer.set(-3.0); // a level moves both ways
 /// assert_eq!(reduction.clone().get(), -3.0);
 /// ```
-pub struct Gauge<U: GaugeWord> {
+pub struct Gauge<U: AtomicWord + Send + Sync + 'static> {
     cell: Arc<Shared>,
     _reading: PhantomData<fn() -> U>,
 }
 
-impl<U: GaugeWord> Clone for Gauge<U> {
+impl<U: AtomicWord + Send + Sync + 'static> Clone for Gauge<U> {
     fn clone(&self) -> Self {
         Self {
             cell: Arc::clone(&self.cell),
@@ -288,12 +272,18 @@ impl<U: GaugeWord> Clone for Gauge<U> {
     }
 }
 
-impl<U: GaugeWord> Gauge<U> {
+impl<U: AtomicWord + Send + Sync + 'static> Gauge<U> {
     /// The latest value written, or the initial one if none was. Wait-free.
+    ///
+    /// # Panics
+    ///
+    /// Never, for an impl that holds the [`AtomicWord`] contract: the cell
+    /// holds only words `gauge` and `set` checked decode.
     #[inline]
     #[must_use]
     pub fn get(&self) -> U {
-        U::from_bits(self.cell.word(0).load(Ordering::Acquire))
+        U::from_word(self.cell.word(0).load(Ordering::Acquire))
+            .expect("a gauge holds only words its `to_word` wrote, which `from_word` decodes")
     }
 
     /// Whether no writer is attached: the value read is the last one written,
@@ -336,31 +326,41 @@ impl<U: GaugeWord> Gauge<U> {
 
 /// The writing end of a [`Gauge`]. Not `Clone`: one writer.
 #[must_use]
-pub struct GaugeWriter<U: GaugeWord> {
+pub struct GaugeWriter<U: AtomicWord + Send + Sync + 'static> {
     _control: ControlDrop<Self>,
     cell: Arc<Shared>,
     _reading: PhantomData<fn(U)>,
 }
 
-impl<U: GaugeWord> GaugeWriter<U> {
+impl<U: AtomicWord + Send + Sync + 'static> GaugeWriter<U> {
     /// Replaces the reading. Wait-free; allocates nothing. Takes `&mut self`:
     /// the one writer is not shared.
+    ///
+    /// # Panics
+    ///
+    /// When `U`'s [`AtomicWord`] impl does not decode its own encoding.
     #[inline]
+    #[track_caller]
     pub fn set(&mut self, value: U) {
-        self.cell.word(0).store(value.to_bits(), Ordering::Release);
+        self.cell.word(0).store(encode(value), Ordering::Release);
     }
 }
 
-impl<U: GaugeWord> Drop for GaugeWriter<U> {
+impl<U: AtomicWord + Send + Sync + 'static> Drop for GaugeWriter<U> {
     fn drop(&mut self) {
         self.cell.close();
     }
 }
 
 /// A gauge holding `initial`, and its writer. Allocates: control side.
+///
+/// # Panics
+///
+/// When `U`'s [`AtomicWord`] impl does not decode its own encoding.
 #[must_use = "the writer is the only way to set the reading"]
-pub fn gauge<U: GaugeWord>(initial: U) -> (GaugeWriter<U>, Gauge<U>) {
-    let cell = Shared::new(initial.to_bits(), 0);
+#[track_caller]
+pub fn gauge<U: AtomicWord + Send + Sync + 'static>(initial: U) -> (GaugeWriter<U>, Gauge<U>) {
+    let cell = Shared::new(encode(initial), 0);
     (
         GaugeWriter {
             _control: ControlDrop::new(),
@@ -558,7 +558,7 @@ pub fn counter<U: Count>() -> (CounterWriter<U>, Counter<U>) {
     )
 }
 
-impl<U: GaugeWord> std::fmt::Debug for GaugeWriter<U> {
+impl<U: AtomicWord + Send + Sync + 'static> std::fmt::Debug for GaugeWriter<U> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GaugeWriter").finish_non_exhaustive()
     }
@@ -570,7 +570,7 @@ impl<U: Count> std::fmt::Debug for CounterWriter<U> {
     }
 }
 
-impl<U: GaugeWord> std::fmt::Debug for Gauge<U> {
+impl<U: AtomicWord + Send + Sync + 'static> std::fmt::Debug for Gauge<U> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Gauge")
             .field("closed", &self.is_closed())

@@ -1,4 +1,5 @@
-use super::{Count, Counter, CounterWriter, Gauge, GaugeWord, GaugeWriter, counter, gauge, tally};
+use super::{Count, Counter, CounterWriter, Gauge, GaugeWriter, counter, gauge, tally};
+use tutti_rt_atomic_cell::AtomicWord;
 
 /// A count of dropped events, as an owner would name one.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,12 +36,12 @@ impl Count for Two {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Pair([u32; 2]);
 
-impl GaugeWord for Pair {
-    fn to_bits(self) -> u64 {
+impl AtomicWord for Pair {
+    fn to_word(self) -> u64 {
         u64::from(self.0[0]) << 32 | u64::from(self.0[1])
     }
-    fn from_bits(bits: u64) -> Self {
-        Self([(bits >> 32) as u32, bits as u32])
+    fn from_word(word: u64) -> Option<Self> {
+        Some(Self([(word >> 32) as u32, word as u32]))
     }
 }
 

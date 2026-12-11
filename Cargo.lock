@@ -444,6 +444,7 @@ name = "tutti-rt-gauge"
 version = "0.1.0"
 dependencies = [
  "loom",
+ "tutti-rt-atomic-cell",
  "tutti-rt-scope",
 ]
 
