@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use loom::cell::UnsafeCell;
 use loom::thread;
-use tutti_rt_parallel::{BlockWaits, Participant, TaskGraph};
+use tutti_rt_parallel::{BlockWaits, Participant, TaskGraph, TaskId};
 
 struct Cells(Vec<UnsafeCell<u32>>);
 
@@ -44,20 +44,29 @@ unsafe impl Send for Cells {}
 /// 0 → {1, 2} → 3.
 const PREDS: [&[u32]; 4] = [&[], &[0], &[0], &[1, 2]];
 
-fn run_task(cells: &Cells, t: u32, block: u32) {
-    for &p in PREDS[t as usize] {
+fn run_task(cells: &Cells, t: TaskId, block: u32) {
+    for &p in PREDS[t.index()] {
         // SAFETY (test): a shared read loom orders against the write.
         let v = cells.0[p as usize].with(|x| unsafe { *x });
-        assert_eq!(v, block, "task {t} ran before its predecessor {p}");
+        assert_eq!(v, block, "task {} ran before its predecessor {p}", t.get());
     }
     // SAFETY (test): the task's own cell.
-    cells.0[t as usize].with_mut(|x| unsafe { *x += 1 });
+    cells.0[t.index()].with_mut(|x| unsafe { *x += 1 });
+}
+
+/// A graph of `tasks` tasks over `edges`, each `(a, b)` running `b` after `a`.
+fn graph(tasks: usize, edges: &[(u32, u32)]) -> TaskGraph {
+    TaskGraph::new(
+        tasks,
+        edges.iter().map(|&(a, b)| (TaskId::new(a), TaskId::new(b))),
+    )
+    .expect("a valid graph")
 }
 
 #[test]
 fn diamond_two_participants() {
     loom::model(|| {
-        let mut g = TaskGraph::new(&[0, 1, 1, 2], &[0, 2, 3, 4, 4], &[1, 2, 3, 3]);
+        let mut g = graph(4, &[(0, 1), (0, 2), (1, 3), (2, 3)]);
         let cells = Arc::new(Cells((0..4).map(|_| UnsafeCell::new(0)).collect()));
         for block in 1..=2u32 {
             g.begin();
@@ -85,20 +94,18 @@ fn diamond_two_participants() {
 /// 0 → {1, 2}, 1 → {3, 4}, 2 → 3: two sinks (3 and 4), and tasks that read
 /// nothing, so the only thing ordering a task's write before the caller's
 /// read after `work` is the termination count.
-const SINKS_INITIAL: [u32; 5] = [0, 1, 1, 2, 1];
-const SINKS_OFFSETS: [u32; 6] = [0, 2, 4, 5, 5, 5];
-const SINKS_TARGETS: [u32; 5] = [1, 2, 3, 4, 3];
+const SINKS_EDGES: [(u32, u32); 5] = [(0, 1), (0, 2), (1, 3), (1, 4), (2, 3)];
 
 #[test]
 fn the_caller_sees_every_task_through_the_sinks() {
     loom::model(|| {
-        let mut g = TaskGraph::new(&SINKS_INITIAL, &SINKS_OFFSETS, &SINKS_TARGETS);
+        let mut g = graph(5, &SINKS_EDGES);
         let cells = Arc::new(Cells((0..5).map(|_| UnsafeCell::new(0)).collect()));
         g.begin();
         let g = Arc::new(g);
-        let write = |cells: &Cells, t: u32| {
+        let write = |cells: &Cells, t: TaskId| {
             // SAFETY (test): the task's own cell.
-            cells.0[t as usize].with_mut(|x| unsafe { *x += 1 });
+            cells.0[t.index()].with_mut(|x| unsafe { *x += 1 });
         };
         let helper = {
             let (g, cells) = (Arc::clone(&g), Arc::clone(&cells));

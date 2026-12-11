@@ -2,6 +2,14 @@ use crate::sync::{AtomicBool, AtomicU32, AtomicU64, Ordering, UnsafeCell, fence}
 
 use crate::spin::{BlockWaits, SpinThenYield};
 
+/// A helper's record of the last generation of a [`JobGate`] it served.
+///
+/// A helper keeps one for its life, starting from `Served::default()` (no
+/// generation served yet), and passes it to [`JobGate::help`] and
+/// [`JobGate::pending`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Served(u64);
+
 /// The job, with its lifetime erased. Only ever dereferenced between a
 /// helper's successful entry and its exit, both inside one `run`.
 type Job = *const (dyn Fn(usize) + Sync + 'static);
@@ -163,23 +171,24 @@ impl JobGate {
     }
 
     /// Whether a generation this helper has not served (its last served one
-    /// is `*served`) is open — a cheap check for a helper's wait loop.
-    pub fn pending(&self, served: u64) -> bool {
+    /// is `served`) is open: a cheap check for a helper's wait loop.
+    pub fn pending(&self, served: Served) -> bool {
         let s = self.state.load(Ordering::Acquire);
-        s & 1 == 1 && s >> 1 != served
+        s & 1 == 1 && s >> 1 != served.0
     }
 
     /// As a helper, take part in the open generation if there is one this
     /// helper has not served: run the job with a participant index, then
     /// leave. `served` is this helper's own record of the last generation it
-    /// served (start it at 0). Returns whether it ran the job.
+    /// served: a helper keeps one [`Served`] for its life, starting from
+    /// `Served::default()`. Returns whether it ran the job.
     #[allow(
         clippy::missing_panics_doc,
         reason = "the caller stores the job before the Release store that opens the gate"
     )]
-    pub fn help(&self, served: &mut u64) -> bool {
+    pub fn help(&self, served: &mut Served) -> bool {
         let s = self.state.load(Ordering::Acquire);
-        if s & 1 == 0 || s >> 1 == *served {
+        if s & 1 == 0 || s >> 1 == served.0 {
             return false;
         }
         self.entered.fetch_add(1, Ordering::Relaxed);
@@ -191,7 +200,7 @@ impl JobGate {
         if self.state.load(Ordering::Acquire) != s {
             return false;
         }
-        *served = s >> 1;
+        served.0 = s >> 1;
         let idx = self.next.fetch_add(1, Ordering::Relaxed);
         if idx >= self.participants {
             return false;
