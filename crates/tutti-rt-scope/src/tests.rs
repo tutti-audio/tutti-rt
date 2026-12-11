@@ -12,21 +12,13 @@ fn the_mark_is_scoped_nested_and_per_thread() {
             assert!(RtScope::is_inside());
         }
         assert!(RtScope::is_inside(), "the inner guard ends only itself");
-        let other = std::thread::spawn(RtScope::is_inside)
-            .join()
-            .expect("thread ran");
+        // The spawn and the join allocate and wait: test scaffolding, sanctioned
+        // so the `rtsan` feature does not report it.
+        let other =
+            sanctioned(|| std::thread::spawn(RtScope::is_inside).join()).expect("thread ran");
         assert!(!other, "another thread is not marked");
     }
     assert!(!RtScope::is_inside());
-}
-
-/// A wait inside a scope panics in a debug build, and never outside one.
-#[test]
-fn a_wait_inside_a_scope_panics_in_debug_only() {
-    let waits = || std::panic::catch_unwind(|| RtScope::check_not_blocking("a lock")).is_ok();
-    assert!(waits(), "outside a scope a wait is allowed");
-    let _block = RtScope::enter();
-    assert_eq!(waits(), !cfg!(debug_assertions));
 }
 
 /// A check while the thread already unwinds does not panic again, so a first
@@ -42,7 +34,9 @@ fn a_check_during_an_unwind_does_not_panic_again() {
     let unwound = std::panic::catch_unwind(|| {
         let _block = RtScope::enter();
         let _value = DropsInside;
-        panic!("the first panic");
+        // Raising a panic allocates; under the `rtsan` feature that is reported
+        // inside the scope, so the raise is sanctioned as the crate's own panics are.
+        sanctioned(|| panic!("the first panic"));
     });
     let message = unwound.expect_err("the first panic unwinds");
     assert_eq!(message.downcast_ref::<&str>(), Some(&"the first panic"));

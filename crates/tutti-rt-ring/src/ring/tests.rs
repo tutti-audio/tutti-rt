@@ -170,9 +170,12 @@ fn the_writer_drop_leaves_queued_values_to_the_reader() {
 fn dropping_a_reader_with_queued_values_inside_a_block_panics() {
     let (mut writer, reader) = ring::<Box<u8>>(2, Overflow::Refuse);
     writer.push(Box::new(1)).unwrap();
-    let guard = tutti_rt_scope::RtScope::enter();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(reader)));
-    drop(guard);
+    // The guard lives inside the closure, so the unwind ends the scope before
+    // `catch_unwind` frees the panic's payload.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _block = tutti_rt_scope::RtScope::enter();
+        drop(reader);
+    }));
     assert!(result.is_err());
 }
 

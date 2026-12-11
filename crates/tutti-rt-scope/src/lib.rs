@@ -4,8 +4,8 @@
 //! A *marker*, not an owner: it records that the current thread is running a
 //! block right now, for as long as the returned guard lives. It does not pin
 //! one thread as "the" audio thread, because some hosts (CoreAudio) move their
-//! callback between threads. What it answers is the question a destructor or a
-//! lock needs: "am I about to free memory, or wait, inside a block?" Hence the
+//! callback between threads. What it answers is the question a destructor
+//! needs: "am I about to free memory inside a block?" Hence the
 //! name: it marks a *scope* (from [`RtScope::enter`] to its guard's drop), not
 //! a thread.
 //!
@@ -14,8 +14,6 @@
 //!
 //! - [`RtScope::check_outside`] and [`ControlDrop`]: a value that must be freed
 //!   off the audio thread panics, in a debug build, when dropped inside a scope.
-//! - [`RtScope::check_not_blocking`]: a lock panics, in a debug build, before it
-//!   waits inside a scope.
 //! - [`RtScope::is_inside`]: what a checking global allocator asks on every
 //!   allocation.
 //! - The `rtsan` feature (Linux and macOS): each guard also holds LLVM's
@@ -130,20 +128,8 @@ impl RtScope {
         );
     }
 
-    /// Panics, in debug builds, if the current thread is marked: a blocking
-    /// call named `what` is about to wait. A lock or condition variable calls
-    /// it before it waits.
-    ///
-    /// # Panics
-    ///
-    /// In debug builds, when called inside an [`enter`](Self::enter) scope,
+    /// `what` followed by `rule` as a panic, in a debug build, inside a scope,
     /// unless the thread is already unwinding.
-    pub fn check_not_blocking(what: &str) {
-        Self::forbid(what, "on the audio thread: a block never waits on a lock");
-    }
-
-    /// The check both rules share: `what` followed by `rule`, in a debug build,
-    /// inside a scope, unless the thread is already unwinding.
     fn forbid(what: &str, rule: &str) {
         if cfg!(debug_assertions) && Self::is_inside() && !std::thread::panicking() {
             // Formatting and printing the panic allocates; the sanitizer stays quiet

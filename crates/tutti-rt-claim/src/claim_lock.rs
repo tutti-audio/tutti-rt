@@ -41,7 +41,6 @@ use std::ops::{Deref, DerefMut};
 
 use crate::backoff::Backoff;
 use crate::sync::{AtomicU32, Ordering, UnsafeCell};
-use tutti_rt_scope::RtScope;
 
 const FREE: u32 = 0;
 const HELD: u32 = 1;
@@ -130,12 +129,7 @@ impl<T> Claim<T> {
     /// never spins hot). `None` once the claim is dead or gone, including when
     /// it ends during the wait. Control side. It never returns when called
     /// from the thread that holds the claim: that thread is the one waiting.
-    ///
-    /// # Panics
-    ///
-    /// In a debug build, inside an [`RtScope`].
     pub fn claim(&self) -> Option<ClaimGuard<'_, T>> {
-        RtScope::check_not_blocking("Claim::claim");
         let mut backoff = Backoff::new();
         loop {
             if let Some(guard) = self.try_claim() {
@@ -153,12 +147,7 @@ impl<T> Claim<T> {
     /// still has its value. `None` when the value was already taken. No entry
     /// runs after this returns. Control side. It never returns when called
     /// from the thread that holds the claim.
-    ///
-    /// # Panics
-    ///
-    /// In a debug build, inside an [`RtScope`].
     pub fn take(&self) -> Option<T> {
-        RtScope::check_not_blocking("Claim::take");
         let mut backoff = Backoff::new();
         loop {
             let won = [FREE, DEAD].into_iter().any(|from| {

@@ -12,15 +12,13 @@ categories = ["multimedia::audio", "concurrency"]
 [lints]
 workspace = true
 
-[features]
-rtsan = ["tutti-rt-scope/rtsan"]
-
 [dependencies]
-# `Claim::lock` refuses, in a debug build, to wait inside an audio block.
-tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
 thiserror = { version = "2", default-features = false }
 
 # Under `--cfg loom` the claim word's atomics and the claim lock's cell are
 # loom's, so the models in `tests/*_loom.rs` check the shipped code.
 [target.'cfg(loom)'.dependencies]
 loom = "0.7"
+
+[dev-dependencies]
+tutti-rt-scope = { path = "../tutti-rt-scope" }

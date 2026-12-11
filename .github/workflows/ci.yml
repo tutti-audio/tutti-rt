@@ -15,6 +15,20 @@ jobs:
       - run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+  rtsan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # `rtsan-standalone` downloads LLVM's RealtimeSanitizer runtime when this is
+    # set; without it the feature's functions are empty.
+    env:
+      RTSAN_ENABLE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      # Every `RtScope` is a realtime region: an allocation, a free, a lock, a
+      # sleep or file I/O inside one aborts the test with its stack. Doctests
+      # are left out: they show the debug panics, and raising a panic allocates.
+      - run: cargo test --locked --workspace --all-features --lib --tests
   loom:
     runs-on: ubuntu-latest
     # A model that stops terminating fails here.

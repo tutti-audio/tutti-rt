@@ -420,6 +420,7 @@ dependencies = [
  "bytemuck",
  "loom",
  "thiserror",
+ "tutti-rt-scope",
 ]
 
 [[package]]
