@@ -128,3 +128,38 @@ fn a_drained_write_made_after_a_hold_is_seen_under_the_hold() {
         drop(control.join().unwrap());
     });
 }
+
+/// **A write that overlaps a drain loses no value to the sweep.** The writer
+/// writes slot 0 twice; the first drain runs against them, so it can find the
+/// cell torn by the second write after loading the first's generation. A sweep
+/// a write overlapped does not record its generation, so the drain after the
+/// writer is done reads the cell again: the values yielded end with `2`, once,
+/// and a sweep that claims a generation has yielded the write it names. The
+/// model fails with the generation recorded after a contended sweep.
+#[test]
+fn a_torn_sweep_does_not_record_its_generation_and_loses_no_write() {
+    loom::model(|| {
+        let (mut writer, mut reader) = seq_slots::<u32>(1);
+        let handle = thread::spawn(move || {
+            writer.write(0, 1);
+            writer.write(0, 2);
+        });
+
+        let mut yielded = Vec::new();
+        reader.drain_in_epoch(|_, value, _| yielded.push(value));
+        for (generation, value) in [(1, 1), (2, 2)] {
+            if reader.swept().has_reached(Generation::new(generation)) {
+                assert!(
+                    yielded.last().is_some_and(|&last| last >= value),
+                    "swept past a write it did not yield: {yielded:?}"
+                );
+            }
+        }
+        handle.join().unwrap();
+
+        reader.drain_in_epoch(|_, value, _| yielded.push(value));
+        assert_eq!(reader.swept(), Generation::new(2), "a quiet drain");
+        assert_eq!(yielded.last(), Some(&2), "the last write: {yielded:?}");
+        assert_eq!(yielded.iter().filter(|&&v| v == 2).count(), 1);
+    });
+}

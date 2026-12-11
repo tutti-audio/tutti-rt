@@ -100,3 +100,70 @@ impl ClaimWord {
         self.0.store(0, Ordering::Release);
     }
 }
+
+#[cfg(all(test, not(loom)))]
+mod tests {
+    use super::*;
+
+    /// A word holding `count` shared claims.
+    fn shared(count: u32) -> ClaimWord {
+        let word = ClaimWord::new();
+        word.0.store(count, Ordering::Relaxed);
+        word
+    }
+
+    #[test]
+    fn a_shared_claim_is_refused_at_the_cap_and_writes_nothing() {
+        let word = shared(EXCLUSIVE - 2);
+        assert!(
+            word.claim_shared(),
+            "the last count below the exclusive bit"
+        );
+        assert_eq!(word.0.load(Ordering::Relaxed), EXCLUSIVE - 1);
+        assert!(
+            !word.claim_shared(),
+            "the count would reach the exclusive bit"
+        );
+        assert_eq!(
+            word.0.load(Ordering::Relaxed),
+            EXCLUSIVE - 1,
+            "a refusal writes nothing"
+        );
+    }
+
+    #[test]
+    fn releasing_one_shared_claim_at_the_cap_lets_one_more_in() {
+        let word = shared(EXCLUSIVE - 1);
+        assert!(!word.claim_shared());
+        word.release_shared();
+        assert!(word.claim_shared());
+        assert!(!word.claim_shared());
+        assert_eq!(word.0.load(Ordering::Relaxed), EXCLUSIVE - 1);
+    }
+
+    #[test]
+    fn an_exclusive_claim_is_refused_while_any_shared_claim_is_held() {
+        let word = ClaimWord::new();
+        assert!(word.claim_shared());
+        assert!(!word.claim_exclusive());
+        assert_eq!(
+            word.0.load(Ordering::Relaxed),
+            1,
+            "a refusal writes nothing"
+        );
+        word.release_shared();
+        assert!(word.claim_exclusive());
+        assert!(
+            !word.claim_shared(),
+            "no shared claim beside an exclusive one"
+        );
+        assert_eq!(word.0.load(Ordering::Relaxed), EXCLUSIVE);
+    }
+
+    #[test]
+    fn an_exclusive_claim_is_refused_at_the_shared_cap() {
+        let word = shared(EXCLUSIVE - 1);
+        assert!(!word.claim_exclusive());
+        assert_eq!(word.0.load(Ordering::Relaxed), EXCLUSIVE - 1);
+    }
+}
