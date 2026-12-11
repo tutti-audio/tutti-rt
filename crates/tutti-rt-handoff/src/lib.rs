@@ -28,8 +28,8 @@
 //!   other bit, so a recall raised meanwhile is never lost, nor the marks the
 //!   audio end leaves as it goes (below).
 //! - A recall of a value still on offer cancels the offer at once (the control
-//!   end takes it back without the audio end); one already taken raises the
-//!   bit, which the audio end clears when it returns the value. Only the audio
+//!   end takes it back without the audio end); every recall raises the bit,
+//!   which the audio end clears when it returns the value it holds. Only the audio
 //!   end clears the bit: when it returns the value, or at a poll where it holds
 //!   none (a stale recall). A lend is refused while the bit is raised, so a
 //!   recall is never erased while the value it asks for still runs.
@@ -388,19 +388,25 @@ impl<T, W: AtomicWord> Handoff<T, W> {
     /// audio end is gone a recall with nothing on offer stays raised, which
     /// changes nothing: a lend is refused for the end being gone.
     ///
+    /// The recall is raised even when it withdraws an offer: the audio end
+    /// may hold an earlier value (a lend while it held one waits on offer),
+    /// and that value comes back too. An audio end that holds none clears the
+    /// recall at its next poll, so a lend after a withdrawal is refused until
+    /// then.
+    ///
     /// `why` is what [`Rt::away`] reads from now until the next lend, whether
     /// the value is withdrawn here or asked back from the audio end. It is
     /// stored before the recall is raised, so an audio end that returns the
     /// value at a poll the recall reached reads it.
     pub fn recall(&mut self, why: W) -> Option<T> {
         self.shared.away.store(Away(Some(why)));
-        if self.shared.take_offer(MAIN_BUSY) {
+        let withdrawn = self.shared.take_offer(MAIN_BUSY).then(|| {
             let value = self.shared.read();
             self.shared.set_slot(EMPTY, false);
-            return Some(value);
-        }
+            value
+        });
         self.shared.state.fetch_or(RECALL, Ordering::Release);
-        None
+        withdrawn
     }
 
     /// Replaces the reason of a recall, while the value is away (recalled and
