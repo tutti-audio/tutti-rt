@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show
       # `--cfg loom` changes what the lints see, and no other job compiles it.
-      - run: cargo clippy --locked -p tutti-rt-seq -p tutti-rt-claim --all-targets -- -D warnings
+      - run: cargo clippy --locked -p tutti-rt-seq -p tutti-rt-claim -p tutti-rt-atomic-cell --all-targets -- -D warnings
       - run: cargo test --locked -p tutti-rt-seq --release --test seq_cell_loom
       - run: cargo test --locked -p tutti-rt-seq --release --test block_seq_loom
         env:
@@ -50,3 +50,4 @@ jobs:
       - run: cargo test --locked -p tutti-rt-claim --release --test claim_loom
       - run: cargo test --locked -p tutti-rt-claim --release --test cell_loom
       - run: cargo test --locked -p tutti-rt-claim --release --test split_loom
+      - run: cargo test --locked -p tutti-rt-atomic-cell --release --test atomic_cell_loom

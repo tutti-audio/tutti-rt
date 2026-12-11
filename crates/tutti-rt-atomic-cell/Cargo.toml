@@ -1,0 +1,25 @@
+[package]
+name = "tutti-rt-atomic-cell"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "A value stored whole in one atomic word by its encoding: wait-free and lock-free for any type that encodes into 64 bits"
+license.workspace = true
+repository.workspace = true
+keywords = ["audio", "real-time", "atomic", "lock-free"]
+categories = ["multimedia::audio", "concurrency"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `#[derive(AtomicWord)]`, re-exported at the root beside the trait.
+tutti-rt-atomic-cell-derive = { version = "0.1.0", path = "../tutti-rt-atomic-cell-derive" }
+
+# Under `--cfg loom` the word is loom's, so `tests/atomic_cell_loom.rs` checks
+# the shipped code.
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
+
+[dev-dependencies]
+tutti-rt-scope = { path = "../tutti-rt-scope" }
