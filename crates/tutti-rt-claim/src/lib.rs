@@ -12,6 +12,31 @@
 //!
 //! The claim word is one atomic that grants either any number of shared claims
 //! or one exclusive claim, never both. `loom` models check the shipped code.
+//!
+//! # Example
+//!
+//! ```
+//! use std::sync::Arc;
+//! use tutti_rt_claim::Claim;
+//!
+//! let claim = Arc::new(Claim::new(vec![0.0_f32; 4]));
+//!
+//! // The audio side takes the claim if it is free, and never waits.
+//! let audio = std::thread::spawn({
+//!     let claim = Arc::clone(&claim);
+//!     move || {
+//!         let mut frames = claim.try_claim().expect("nobody else holds it");
+//!         frames[0] = 1.0;
+//!         assert!(claim.try_claim().is_none(), "one holder at a time");
+//!     }
+//! });
+//! audio.join().unwrap();
+//!
+//! // The control side takes the value out when it is done with the claim.
+//! let frames = claim.take().expect("not taken yet");
+//! assert_eq!(frames, [1.0, 0.0, 0.0, 0.0]);
+//! assert!(claim.try_claim().is_none(), "gone once taken");
+//! ```
 
 mod backoff;
 mod claim;
@@ -25,3 +50,7 @@ pub use split::{
     Access, Chunk, ClaimConflict, ClaimTable, Claimed, ClaimedRun, Held, Request, RwView, SplitMut,
     SplitRw,
 };
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
