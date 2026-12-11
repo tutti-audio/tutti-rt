@@ -29,12 +29,6 @@ Small crates for code that runs on an audio thread.
 
 Rust 1.100, the toolchain `rust-toolchain.toml` pins. Raising it is a minor release.
 
-## Design notes
-
-[docs/decisions.md](docs/decisions.md) records why each crate exists, which established crate it
-was weighed against, and what [tutti](https://github.com/tutti-audio/tutti), the audio engine
-these crates were split from, changes to use them.
-
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
