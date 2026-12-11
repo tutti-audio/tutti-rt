@@ -23,3 +23,6 @@ thiserror = { version = "2", default-features = false }
 # `tests/*_loom.rs` check the shipped code.
 [target.'cfg(loom)'.dependencies]
 loom = "0.7"
+
+[dev-dependencies]
+tutti-rt-scope = { path = "../tutti-rt-scope" }
