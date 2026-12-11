@@ -13,6 +13,33 @@
 //! it: a park from another thread panics, since an unpark wakes one thread
 //! only.
 //!
+//! # Example
+//!
+//! ```
+//! use std::sync::Arc;
+//! use std::sync::atomic::{AtomicBool, Ordering};
+//! use tutti_rt_parker::parker;
+//!
+//! let (unparker, mut parker) = parker();
+//! let work = Arc::new(AtomicBool::new(false));
+//!
+//! let helper = std::thread::spawn({
+//!     let work = Arc::clone(&work);
+//!     move || {
+//!         // Park until there is work. `park` runs the closure after announcing the
+//!         // park, so a wake-up between the check and the park is not lost.
+//!         while !work.load(Ordering::Acquire) {
+//!             parker.park(|| work.load(Ordering::Acquire));
+//!         }
+//!     }
+//! });
+//!
+//! // The waker publishes the work, then unparks; it never waits.
+//! work.store(true, Ordering::Release);
+//! unparker.unpark();
+//! helper.join().unwrap();
+//! ```
+//!
 //! # The protocol
 //!
 //! The waker **publishes** what the parker is waiting for (opens a gate,
@@ -55,3 +82,7 @@ mod parker;
 mod sync;
 
 pub use parker::{Parker, Unparker, parker};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
