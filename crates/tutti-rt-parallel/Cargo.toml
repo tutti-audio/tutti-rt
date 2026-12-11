@@ -18,6 +18,7 @@ rtsan = ["tutti-rt-scope/rtsan"]
 [dependencies]
 # The caller's yield is sanctioned: a scope's checks pass it.
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
+thiserror = { version = "2", default-features = false }
 
 # Under `--cfg loom` the atomics, the job cell, the spin and the yield are
 # loom's, so the models check the shipped code.

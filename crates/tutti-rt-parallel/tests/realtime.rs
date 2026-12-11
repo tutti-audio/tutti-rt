@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use tutti_rt_parallel::{BlockWaits, JobGate, Participant, TaskGraph};
+use tutti_rt_parallel::{BlockWaits, JobGate, Participant, Served, TaskGraph, TaskId};
 use tutti_rt_scope::RtScope;
 
 fn waits() -> BlockWaits {
@@ -20,12 +20,21 @@ fn waits() -> BlockWaits {
     BlockWaits::new(since_start)
 }
 
+/// A graph of `tasks` tasks over `edges`, each `(a, b)` running `b` after `a`.
+fn graph(tasks: usize, edges: &[(u32, u32)]) -> TaskGraph {
+    TaskGraph::new(
+        tasks,
+        edges.iter().map(|&(a, b)| (TaskId::new(a), TaskId::new(b))),
+    )
+    .expect("a valid graph")
+}
+
 /// A diamond `0 → {1, 2} → 3` run as one block by the caller inside a scope
 /// and one helper: every task runs once, and the block is done.
 #[test]
 fn the_caller_runs_a_block_inside_a_scope() {
     let ran: [AtomicU32; 4] = Default::default();
-    let mut g = TaskGraph::new(&[0, 1, 1, 2], &[0, 2, 3, 4, 4], &[1, 2, 3, 3]);
+    let mut g = graph(4, &[(0, 1), (0, 2), (1, 3), (2, 3)]);
     for _ in 0..3 {
         g.begin();
         let g = &g;
@@ -33,12 +42,12 @@ fn the_caller_runs_a_block_inside_a_scope() {
         std::thread::scope(|s| {
             s.spawn(|| {
                 g.work(Participant::Helper(1), waits(), |t| {
-                    ran[t as usize].fetch_add(1, Ordering::Relaxed);
+                    ran[t.index()].fetch_add(1, Ordering::Relaxed);
                 });
             });
             let _block = RtScope::enter();
             g.work(Participant::Caller, waits(), |t| {
-                ran[t as usize].fetch_add(1, Ordering::Relaxed);
+                ran[t.index()].fetch_add(1, Ordering::Relaxed);
             });
         });
         assert!(g.done());
@@ -57,7 +66,7 @@ fn the_caller_runs_a_job_inside_a_scope() {
     let hits = AtomicU32::new(0);
     std::thread::scope(|s| {
         s.spawn(|| {
-            let mut served = 0;
+            let mut served = Served::default();
             while !stop.load(Ordering::Acquire) {
                 gate.help(&mut served);
                 std::hint::spin_loop();

@@ -1,9 +1,18 @@
 use super::*;
 use crate::spin::tests::{step_clock, waits};
 
+/// A graph of `tasks` tasks over `edges`, each `(a, b)` running `b` after `a`.
+fn graph(tasks: usize, edges: &[(u32, u32)]) -> TaskGraph {
+    TaskGraph::new(
+        tasks,
+        edges.iter().map(|&(a, b)| (TaskId::new(a), TaskId::new(b))),
+    )
+    .expect("a valid graph")
+}
+
 /// A diamond with a tail: 0 → {1, 2} → 3 → 4.
 fn diamond() -> TaskGraph {
-    TaskGraph::new(&[0, 1, 1, 2, 1], &[0, 2, 3, 4, 5, 5], &[1, 2, 3, 3, 4])
+    graph(5, &[(0, 1), (0, 2), (1, 3), (2, 3), (3, 4)])
 }
 
 /// One participant runs every task once, in a topological order, block
@@ -31,7 +40,7 @@ fn one_participant_runs_every_task_in_order() {
             let _ = done_tx.send(());
         });
         assert!(g.done(), "the block finished: {order:?}");
-        let pos = |t: u32| order.iter().position(|&x| x == t).expect("ran");
+        let pos = |t: u32| order.iter().position(|&x| x.get() == t).expect("ran");
         assert_eq!(order.len(), 5, "{order:?}");
         assert!(pos(0) < pos(1) && pos(0) < pos(2));
         assert!(pos(1) < pos(3) && pos(2) < pos(3) && pos(3) < pos(4));
@@ -45,17 +54,8 @@ fn threads_run_every_task_once() {
     use std::sync::atomic::AtomicU64;
     // 0 → 1..=32 → 33.
     let n = 34u32;
-    let mut initial = vec![1u32; n as usize];
-    initial[0] = 0;
-    initial[33] = 32;
-    let mut offsets = vec![0u32, 32];
-    let mut targets: Vec<u32> = (1..=32).collect();
-    for _ in 1..=32 {
-        targets.push(33);
-        offsets.push(targets.len() as u32);
-    }
-    offsets.push(targets.len() as u32);
-    let mut g = TaskGraph::new(&initial, &offsets, &targets);
+    let edges: Vec<(u32, u32)> = (1..=32).flat_map(|m| [(0, m), (m, 33)]).collect();
+    let mut g = graph(n as usize, &edges);
     for _ in 0..if cfg!(miri) { 4 } else { 200 } {
         g.begin();
         let runs: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
@@ -85,7 +85,7 @@ fn threads_run_every_task_once() {
                             Participant::Helper(w)
                         };
                         g.work(who, waits(), |t| {
-                            if t == 33 {
+                            if t.get() == 33 {
                                 let done = (1..=32)
                                     .filter(|&m| {
                                         runs[m].load(std::sync::atomic::Ordering::Relaxed) == 1
@@ -93,7 +93,7 @@ fn threads_run_every_task_once() {
                                     .count();
                                 seen.store(done as u64, std::sync::atomic::Ordering::Relaxed);
                             }
-                            runs[t as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            runs[t.index()].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         });
                     })
                 })
@@ -123,7 +123,7 @@ fn an_idle_helper_leaves_the_block() {
     use std::sync::mpsc;
     use std::time::Duration;
     // 0 → 1: while the caller runs 0, nothing is ready.
-    let mut g = TaskGraph::new(&[0, 1], &[0, 1, 1], &[1]);
+    let mut g = graph(2, &[(0, 1)]);
     g.begin();
     let g = &g;
     let (go_tx, go_rx) = mpsc::channel::<()>();
@@ -137,7 +137,7 @@ fn an_idle_helper_leaves_the_block() {
             n
         });
         g.work(Participant::Caller, waits(), |t| {
-            if t != 0 {
+            if t.get() != 0 {
                 return;
             }
             go_tx.send(()).unwrap();
@@ -166,7 +166,7 @@ fn a_helper_spins_for_the_pools_budget() {
     use std::time::Duration;
     let waits = waits().helper_leave_after(Duration::from_secs(3600));
     // 0 → 1: while the caller runs 0, nothing is ready.
-    let mut g = TaskGraph::new(&[0, 1], &[0, 1, 1], &[1]);
+    let mut g = graph(2, &[(0, 1)]);
     g.begin();
     let g = &g;
     let (go_tx, go_rx) = mpsc::channel::<()>();
@@ -179,7 +179,7 @@ fn a_helper_spins_for_the_pools_budget() {
             left_tx.send(g.done()).unwrap();
         });
         g.work(Participant::Caller, waits, |t| {
-            if t != 0 {
+            if t.get() != 0 {
                 return;
             }
             go_tx.send(()).unwrap();
@@ -239,7 +239,7 @@ fn a_panicking_helper_task_ends_the_block_for_the_caller() {
     use std::sync::atomic::AtomicBool;
     use std::sync::mpsc;
     use std::time::Duration;
-    let mut g = TaskGraph::new(&[0, 0, 2], &[0, 1, 2, 2], &[2, 2]);
+    let mut g = graph(3, &[(0, 2), (1, 2)]);
     g.begin();
     let g = &g;
     let helper_began = AtomicBool::new(false);
@@ -290,19 +290,65 @@ fn a_panicking_caller_task_aborts_the_block() {
     assert!(!g.done());
 }
 
-/// A cyclic graph is refused: its tasks would wait on each other forever.
-#[test]
-#[should_panic(expected = "cycle")]
-fn a_cycle_is_refused() {
-    // 0 → 1 → 2 → 1.
-    let _ = TaskGraph::new(&[0, 2, 1], &[0, 1, 2, 3], &[1, 2, 1]);
+/// Refusals, each by its own error.
+fn refuse(tasks: usize, edges: &[(u32, u32)]) -> TaskGraphError {
+    TaskGraph::new(
+        tasks,
+        edges.iter().map(|&(a, b)| (TaskId::new(a), TaskId::new(b))),
+    )
+    .expect_err("refused")
 }
 
-/// A graph whose counts disagree with its rows is refused.
+/// A cyclic graph is refused: its tasks would wait on each other forever.
 #[test]
-#[should_panic(expected = "disagree")]
-fn inconsistent_counts_are_refused() {
-    let _ = TaskGraph::new(&[0, 2], &[0, 1, 1], &[1]);
+fn a_cycle_is_refused() {
+    // 0 → 1 → 2 → 1.
+    assert_eq!(refuse(3, &[(0, 1), (1, 2), (2, 1)]), TaskGraphError::Cycle);
+    assert_eq!(refuse(1, &[(0, 0)]), TaskGraphError::Cycle, "a self edge");
+}
+
+/// An edge naming a task the graph does not have is refused, with the task.
+#[test]
+fn an_edge_out_of_range_is_refused() {
+    let out = TaskGraphError::TaskOutOfRange {
+        task: TaskId::new(2),
+        tasks: 2,
+    };
+    assert_eq!(refuse(2, &[(0, 2)]), out);
+    assert_eq!(refuse(2, &[(2, 0)]), out);
+}
+
+/// More tasks than the ready list's sentinel leaves room for are refused
+/// before anything is allocated for them.
+#[test]
+fn too_many_tasks_are_refused() {
+    let tasks = u32::MAX as usize;
+    assert_eq!(refuse(tasks, &[]), TaskGraphError::TooManyTasks { tasks });
+}
+
+/// An edge count past `u32` is refused from the iterator's size hint, with
+/// no pass over the edges.
+#[test]
+fn too_many_edges_are_refused() {
+    let edge = (TaskId::new(0), TaskId::new(1));
+    let edges = std::iter::repeat_n(edge, u32::MAX as usize + 1);
+    assert_eq!(
+        TaskGraph::new(2, edges).expect_err("refused"),
+        TaskGraphError::TooManyEdges
+    );
+}
+
+/// A task's successors keep the order of their edges, and a repeated edge
+/// counts twice: the first successor to become ready runs inline, so the
+/// order is the one tasks run in on a lone participant.
+#[test]
+fn successors_keep_the_order_of_their_edges() {
+    let mut g = graph(4, &[(0, 3), (0, 1), (0, 2), (0, 1)]);
+    g.begin();
+    let mut order = Vec::new();
+    g.work(Participant::Caller, waits(), |t| order.push(t.get()));
+    assert_eq!(order, [0, 3, 2, 1]);
+    assert!(g.done());
 }
 
 /// **`begin` re-arms every counter.** A lone helper with a short budget runs

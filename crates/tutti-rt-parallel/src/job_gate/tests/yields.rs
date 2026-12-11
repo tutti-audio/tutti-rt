@@ -19,7 +19,7 @@ fn the_close_yields_while_a_helper_is_inside() {
     let stop = AtomicBool::new(false);
     std::thread::scope(|s| {
         s.spawn(|| {
-            let mut served = 0;
+            let mut served = Served::default();
             while !stop.load(Ordering::Acquire) && !gate.help(&mut served) {
                 std::hint::spin_loop();
             }
@@ -75,7 +75,7 @@ fn the_close_yields_after_the_gates_budget() {
     let stop = AtomicBool::new(false);
     std::thread::scope(|s| {
         s.spawn(|| {
-            let mut served = 0;
+            let mut served = Served::default();
             while !stop.load(Ordering::Acquire) && !gate.help(&mut served) {
                 std::hint::spin_loop();
             }

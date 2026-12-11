@@ -56,7 +56,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use tutti_rt_parallel::{BlockWaits, Participant, TaskGraph};
+use tutti_rt_parallel::{BlockWaits, Participant, TaskGraph, TaskId};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Policy {
@@ -130,7 +130,7 @@ impl Outcome {
 /// The caller's wait while a same-core helper holds task 0, or `None` if a
 /// policy was not permitted.
 fn measure(cpu: usize, caller: Policy, helper: Policy, iters: u64) -> Option<Outcome> {
-    let mut g = TaskGraph::new(&[0, 1], &[0, 1, 1], &[1]);
+    let mut g = TaskGraph::new(2, [(TaskId::new(0), TaskId::new(1))]).expect("a valid graph");
     g.begin();
     let g = &g;
     let (holding_tx, holding_rx) = std::sync::mpsc::channel::<()>();
@@ -147,7 +147,7 @@ fn measure(cpu: usize, caller: Policy, helper: Policy, iters: u64) -> Option<Out
                 return;
             }
             g.work(Participant::Helper(1), waits(), |t| {
-                if t == 0 {
+                if t.get() == 0 {
                     let _ = holding_tx.send(());
                     burn(iters);
                     std::thread::sleep(Duration::from_millis(1));
