@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use loom::thread;
 use tutti_rt_atomic_cell::AtomicWord;
-use tutti_rt_handoff::{Handback, Rt, handoff, handoff_with_reason};
+use tutti_rt_handoff::{AudioEnd, Handback, handoff, handoff_with_reason};
 
 /// Executions loom ran, to report.
 static RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -89,7 +89,7 @@ fn a_lent_value_is_in_one_place_and_a_recall_is_never_lost() {
             rt
         });
         let withdrawn = hand.recall(());
-        let mut rt: Rt<Tracked> = audio.join().unwrap();
+        let mut rt: AudioEnd<Tracked> = audio.join().unwrap();
 
         let returned = hand.take().map(Handback::into_inner);
         let held = rt.held().is_some();
@@ -287,7 +287,7 @@ fn the_audio_end_goes_after(polls: usize) {
         mine.extend(hand.recall(()));
         mine.extend(hand.lend(Tracked::new(2, &drops)).err());
         audio.join().unwrap();
-        assert!(hand.borrower_gone());
+        assert!(hand.audio_end_gone());
         // What the audio end returned at a poll or left as it went, and what
         // is still on offer to nobody.
         for home in [hand.take(), hand.take()].into_iter().flatten() {

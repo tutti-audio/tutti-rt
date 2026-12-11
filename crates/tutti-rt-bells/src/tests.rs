@@ -32,7 +32,10 @@ impl Wake for Count {
 /// A set with its tick running on a thread of this test.
 fn start() -> (Bells, std::thread::JoinHandle<()>) {
     let (bells, tick) = Bells::new();
-    (bells, std::thread::spawn(move || tick.run()))
+    (
+        bells,
+        std::thread::spawn(move || tick.expect("a native target has a tick").run()),
+    )
 }
 
 /// A set nobody ticks, for the tests that run a pass by hand.
@@ -109,7 +112,7 @@ fn dropping_the_bells_ends_the_tick() {
     let (bells, tick) = Bells::new();
     // The tick holds a clone of the shared state until `run` returns.
     let shared = std::sync::Arc::clone(&bells.shared);
-    let running = std::thread::spawn(move || tick.run());
+    let running = std::thread::spawn(move || tick.expect("a native target has a tick").run());
     drop(bells);
     running.join().expect("the tick returned after the drop");
     assert_eq!(

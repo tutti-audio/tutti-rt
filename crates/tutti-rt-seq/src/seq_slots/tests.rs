@@ -51,13 +51,13 @@ fn a_new_epoch_inside_a_drain_voids_what_it_had_read() {
 /// **Epochs compare as serial numbers across the 32-bit wrap.**
 #[test]
 fn epochs_compare_across_the_wrap() {
-    assert!(before(u32::MAX, 0));
-    assert!(before(u32::MAX - 5, 3));
-    assert!(!before(0, u32::MAX));
-    assert!(!before(3, u32::MAX - 5));
-    assert!(!before(7, 7));
-    assert!(before(6, 7));
-    assert!(!before(7, 6));
+    assert!(Epoch(u32::MAX).is_before(Epoch(0)));
+    assert!(Epoch(u32::MAX - 5).is_before(Epoch(3)));
+    assert!(!Epoch(0).is_before(Epoch(u32::MAX)));
+    assert!(!Epoch(3).is_before(Epoch(u32::MAX - 5)));
+    assert!(!Epoch(7).is_before(Epoch(7)));
+    assert!(Epoch(6).is_before(Epoch(7)));
+    assert!(!Epoch(7).is_before(Epoch(6)));
 }
 
 /// **A drain over slots no write has touched skips the sweep.** Only the
@@ -91,9 +91,10 @@ fn an_epoch_watch_sees_a_new_epoch_without_the_reader() {
     let (mut writer, reader) = seq_slots::<f64>(1);
     let watch = reader.epoch_watch();
     assert_eq!(watch.get(), reader.epoch());
+    assert_eq!(watch.get().get(), 0);
     writer.new_epoch();
-    assert_eq!(watch.get(), 1);
-    assert_eq!(reader.epoch(), 1);
+    assert_eq!(watch.get().get(), 1);
+    assert_eq!(reader.epoch().get(), 1);
 }
 
 /// **A drain says which epoch it checked its values against**, so a value kept
@@ -103,12 +104,12 @@ fn a_drain_in_epoch_yields_the_epoch_it_checked() {
     let (mut writer, mut reader) = seq_slots::<f64>(1);
     writer.write(0, 1.0);
     let mut seen = Vec::new();
-    reader.drain_in_epoch(|slot, value, epoch| seen.push((slot, value, epoch)));
+    reader.drain_in_epoch(|slot, value, epoch| seen.push((slot, value, epoch.get())));
     assert_eq!(seen, [(0, 1.0, 0)]);
     writer.new_epoch();
     writer.write(0, 2.0);
     seen.clear();
-    reader.drain_in_epoch(|slot, value, epoch| seen.push((slot, value, epoch)));
+    reader.drain_in_epoch(|slot, value, epoch| seen.push((slot, value, epoch.get())));
     assert_eq!(seen, [(0, 2.0, 1)]);
 }
 
