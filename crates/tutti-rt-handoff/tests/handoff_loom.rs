@@ -158,6 +158,38 @@ fn a_lend_racing_a_return_loses_and_duplicates_nothing() {
     });
 }
 
+/// The audio end holds A and B waits on offer; a recall withdraws B while the
+/// audio end polls. The recall still reaches A: after one more poll A is back
+/// (stopped), B is in the control end's hand, and each drops once.
+#[test]
+fn a_recall_that_withdraws_an_offer_still_reaches_the_held_value() {
+    loom::model(|| {
+        let drops = std::sync::Arc::new(AtomicUsize::new(0));
+        let (mut hand, mut rt) = handoff::<Tracked>();
+        assert!(hand.lend(Tracked::new(1, &drops)).is_ok());
+        assert!(rt.poll(stop).is_some(), "A taken");
+        assert!(hand.lend(Tracked::new(2, &drops)).is_ok(), "B on offer");
+
+        let audio = thread::spawn(move || {
+            let _ = rt.poll(stop);
+            rt
+        });
+        let withdrawn = hand.recall(());
+        let mut rt = audio.join().unwrap();
+        let _ = rt.poll(stop);
+
+        assert_eq!(withdrawn.as_ref().map(|v| v.id), Some(2), "B withdrawn");
+        assert!(rt.held().is_none(), "A does not keep running");
+        let Some(Handback::Recalled(back)) = hand.take() else {
+            panic!("A comes back, by the recall");
+        };
+        assert_eq!(back.id, 1);
+        assert!(back.stopped);
+        drop((withdrawn, back, hand, rt));
+        assert_eq!(drops.load(Ordering::SeqCst), 2, "each dropped once");
+    });
+}
+
 /// The control end lends twice while the audio end polls twice, so the slot
 /// passes between the threads while both run: a lend's write must be seen by
 /// the take that follows it, and a second lend's write must follow the take of

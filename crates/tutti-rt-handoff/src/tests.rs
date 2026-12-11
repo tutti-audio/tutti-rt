@@ -34,6 +34,11 @@ fn away_reads_the_last_recalls_reason_until_the_next_lend() {
     assert_eq!(rt.away(), None, "a lend says nothing");
     assert_eq!(hand.recall(Why::Restart), Some(1), "withdrawn unlent");
     assert_eq!(rt.away(), Some(Why::Restart), "an unlent offer's recall");
+    assert_eq!(
+        rt.poll(|_| {}),
+        None,
+        "clears the recall it has nothing for"
+    );
 
     hand.lend(2).unwrap();
     assert_eq!(rt.away(), None, "the lend cleared it");
@@ -131,6 +136,21 @@ fn a_recall_withdraws_an_offer_not_yet_taken() {
     assert_eq!(hand.recall(()), Some(3));
     assert_eq!(rt.poll(|_| unreachable!()), None);
     assert_eq!(hand.take(), None);
+}
+
+/// **A recall reaches a held value even past an offer.** The audio end holds
+/// A and B waits on offer: the recall withdraws B and still asks for A, which
+/// comes back at the next poll.
+#[test]
+fn a_recall_that_withdraws_an_offer_still_asks_for_the_held_value() {
+    let (mut hand, mut rt) = handoff::<u32>();
+    hand.lend(1).unwrap();
+    assert_eq!(rt.poll(|_| {}).copied(), Some(1));
+    hand.lend(2).unwrap();
+    assert_eq!(rt.poll(|_| {}).copied(), Some(1), "B waits while A is held");
+    assert_eq!(hand.recall(()), Some(2), "B withdrawn");
+    assert_eq!(rt.poll(|_| {}), None, "A returned");
+    assert_eq!(hand.take(), Some(Handback::Recalled(1)));
 }
 
 /// A second lend while the first is still on offer is refused with its value;
