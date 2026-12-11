@@ -29,6 +29,24 @@ jobs:
       # sleep or file I/O inside one aborts the test with its stack. Doctests
       # are left out: they show the debug panics, and raising a panic allocates.
       - run: cargo test --locked --workspace --all-features --lib --tests
+  # Miri over the unit tests: it catches undefined behaviour in the `unsafe` code
+  # (claim, handoff, parallel) and data races on non-atomic memory, which loom and
+  # the compiler do not. Miri needs nightly, which overrides `rust-toolchain.toml`.
+  # The derive crates are proc macros, which miri does not run.
+  miri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: nightly
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --profile minimal --component miri
+      - run: cargo miri test --locked --workspace --lib --exclude tutti-rt-atomic-cell-derive --exclude tutti-rt-id-derive
+      # One seed explores one interleaving: 16 for the crates whose `unsafe`
+      # another thread can reach.
+      - run: cargo miri test --locked --lib -p tutti-rt-claim -p tutti-rt-handoff -p tutti-rt-parallel
+        env:
+          MIRIFLAGS: -Zmiri-many-seeds=0..16
   loom:
     runs-on: ubuntu-latest
     # `parker_loom` is most of the models' runtime, so it has a runner of its own.
