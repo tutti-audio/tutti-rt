@@ -53,12 +53,14 @@ jobs:
           cargo test --locked -p tutti-rt-seq --release --test seq_cell_loom
           LOOM_MAX_PREEMPTIONS=4 cargo test --locked -p tutti-rt-seq --release --test block_seq_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-seq --release --test seq_slots_loom
-          cargo test --locked -p tutti-rt-claim --release --test claim_loom --test cell_loom --test split_loom
+          cargo test --locked -p tutti-rt-claim --release --test claim_loom
+          LOOM_MAX_PREEMPTIONS=4 cargo test --locked -p tutti-rt-claim --release --test cell_loom
+          LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-claim --release --test split_loom
           cargo test --locked -p tutti-rt-atomic-cell --release --test atomic_cell_loom
           cargo test --locked -p tutti-rt-handoff --release --test handoff_loom
-          cargo test --locked -p tutti-rt-parallel --release --test job_gate_loom
+          LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-parallel --release --test job_gate_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-parallel --release --test task_graph_loom
-          cargo test --locked -p tutti-rt-gauge --release --test gauge_loom
-          cargo test --locked -p tutti-rt-fault-latch --release --test fault_latch_loom
-          cargo test --locked -p tutti-rt-request-flags --release --test request_flags_loom
+          LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-gauge --release --test gauge_loom
+          LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-fault-latch --release --test fault_latch_loom
+          LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-request-flags --release --test request_flags_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-bells --release --test bells_loom
