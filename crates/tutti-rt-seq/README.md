@@ -1,0 +1,43 @@
+# tutti-rt-seq
+
+[![crates.io](https://img.shields.io/crates/v/tutti-rt-seq.svg)](https://crates.io/crates/tutti-rt-seq)
+[![docs.rs](https://docs.rs/tutti-rt-seq/badge.svg)](https://docs.rs/tutti-rt-seq)
+[![license](https://img.shields.io/crates/l/tutti-rt-seq.svg)](#license)
+
+Sequence locks for real-time code: one thread overwrites a value in place and any other thread copies it whole, and neither side allocates, locks or waits.
+
+Reach for it to publish a small plain-data value (a meter reading, a transport position, a set of levels) from one thread to another when the reader must never block the writer, or the writer the reader.
+
+- `SeqWriter` is the single writer; `SeqReader` is `Clone`, for any number of readers.
+- A read returns the value of one completed write, never the bytes of two. A copy that overlapped a write is discarded and retried, or reported, never returned.
+- Every word is an atomic, so there is no data race and no `unsafe`; `loom` models check the shipped code.
+
+## Example
+
+```rust
+use tutti_rt_seq::SeqWriter;
+
+let mut writer = SeqWriter::<[f32; 2]>::new();
+let reader = writer.reader();
+assert_eq!(reader.read(0), Ok(None), "nothing written yet");
+
+writer.write([0.25, -0.5]);
+
+// Any thread can copy the value whole; this one stands in for the audio thread.
+let audio = std::thread::spawn(move || reader.read(8));
+assert_eq!(audio.join().unwrap(), Ok(Some([0.25, -0.5])));
+```
+
+See the [documentation](https://docs.rs/tutti-rt-seq) for the full API and its guarantees.
+
+Part of [tutti-rt](https://github.com/tutti-audio/tutti-rt): small crates for code that runs
+on an audio thread.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion
+in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
+without any additional terms or conditions.

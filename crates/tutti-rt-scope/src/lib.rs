@@ -19,6 +19,31 @@
 //! - The `rtsan` feature (Linux and macOS): each guard also holds LLVM's
 //!   RealtimeSanitizer region, and [`sanctioned`] marks the syscalls the audio
 //!   thread makes by design.
+//!
+//! # Example
+//!
+//! ```
+//! use tutti_rt_scope::{ControlDrop, RtScope};
+//!
+//! struct Buffers {
+//!     _control: ControlDrop<Buffers>,
+//!     frames: Vec<f32>,
+//! }
+//!
+//! let buffers = Buffers { _control: ControlDrop::new(), frames: vec![0.0; 64] };
+//! assert_eq!(buffers.frames.len(), 64);
+//!
+//! assert!(!RtScope::is_inside());
+//! let block = RtScope::enter();
+//! assert!(RtScope::is_inside());
+//!
+//! // Freeing the buffers inside a block is a bug: a debug build panics.
+//! let dropped = std::panic::catch_unwind(move || drop(buffers));
+//! assert_eq!(dropped.is_err(), cfg!(debug_assertions));
+//!
+//! drop(block);
+//! assert!(!RtScope::is_inside());
+//! ```
 
 use std::cell::Cell;
 
@@ -218,3 +243,7 @@ impl<Owner: ?Sized> Drop for ControlDrop<Owner> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

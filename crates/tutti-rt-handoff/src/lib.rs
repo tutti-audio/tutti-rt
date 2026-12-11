@@ -10,6 +10,50 @@
 //! value on its way is one move into a slot; until the other side polls,
 //! the audio end renders without it and the control end keeps asking.
 //!
+//! # Example
+//!
+//! ```
+//! use std::sync::atomic::{AtomicBool, Ordering};
+//! use tutti_rt_handoff::{Handback, handoff};
+//!
+//! struct Voice {
+//!     gain: f32,
+//!     stopped: bool,
+//! }
+//!
+//! let (mut control, mut audio) = handoff::<Voice>();
+//! let running = AtomicBool::new(false);
+//!
+//! std::thread::scope(|scope| {
+//!     scope.spawn(|| {
+//!         // The audio thread polls between blocks until it holds the voice...
+//!         while audio.poll(|_| {}).is_none() {
+//!             std::thread::yield_now();
+//!         }
+//!         running.store(true, Ordering::Release);
+//!         // ...and until a recall makes it hand the voice back, after `stop`.
+//!         while audio.poll(|voice| voice.stopped = true).is_some() {
+//!             std::thread::yield_now();
+//!         }
+//!     });
+//!
+//!     control.lend(Voice { gain: 0.5, stopped: false }).ok().expect("the slot is empty");
+//!     while !running.load(Ordering::Acquire) {
+//!         std::thread::yield_now();
+//!     }
+//!     assert!(control.recall(()).is_none(), "the audio end holds it");
+//!     let voice = loop {
+//!         if let Some(back) = control.take() {
+//!             break back;
+//!         }
+//!         std::thread::yield_now();
+//!     };
+//!     let Handback::Recalled(voice) = voice else { panic!("answered a recall") };
+//!     assert!(voice.stopped);
+//!     assert_eq!(voice.gain, 0.5);
+//! });
+//! ```
+//!
 //! # The protocol
 //!
 //! One slot and one state word. The word holds who owns the slot (empty, being
@@ -555,3 +599,7 @@ impl<T, W: AtomicWord> std::fmt::Debug for AudioEnd<T, W> {
 
 #[cfg(all(test, not(loom)))]
 mod tests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
