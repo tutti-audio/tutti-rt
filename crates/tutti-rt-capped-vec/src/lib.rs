@@ -5,6 +5,27 @@
 //! where [`CappedVec::with_capacity`] is called, and every later push, insert,
 //! removal and clear works in that storage. For a cap known at compile time,
 //! `arrayvec::ArrayVec` keeps the items inline.
+//!
+//! # Example
+//!
+//! ```
+//! use tutti_rt_capped_vec::CappedVec;
+//!
+//! // Built where allocating is fine; the cap may be known only at run time.
+//! let mut events: CappedVec<u32> = CappedVec::with_capacity(2);
+//!
+//! // On the audio thread: pushing never allocates, and a full collection refuses.
+//! assert!(events.push_within_capacity(10).is_ok());
+//! assert!(events.push_within_capacity(20).is_ok());
+//! assert_eq!(events.push_within_capacity(30), Err(30)); // handed back, never grown
+//! assert_eq!(events.as_slice(), &[10, 20]);
+//! assert_eq!(events.refused(), 1); // the loss is counted
+//!
+//! // Next block: clearing keeps the storage.
+//! events.clear();
+//! assert!(events.is_empty() && events.refused() == 0);
+//! assert_eq!(events.capacity(), 2);
+//! ```
 
 #![forbid(unsafe_code)]
 
@@ -369,3 +390,7 @@ impl<T: core::fmt::Debug> core::fmt::Debug for CappedVec<T> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
