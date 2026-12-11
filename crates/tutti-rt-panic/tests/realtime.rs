@@ -2,6 +2,8 @@
 //! `RtScope`: under the scope's `rtsan` feature, RealtimeSanitizer aborts if
 //! either guard allocates, frees, locks or waits on the path that returns.
 
+#![cfg(not(loom))]
+
 use tutti_rt_gauge::{Count, tally};
 use tutti_rt_panic::{Fuse, Fused, PanicTally};
 use tutti_rt_scope::RtScope;

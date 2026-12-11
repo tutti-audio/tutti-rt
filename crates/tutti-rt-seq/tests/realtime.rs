@@ -2,6 +2,8 @@
 //! `rtsan` feature, RealtimeSanitizer aborts if any of these calls allocates,
 //! frees, locks or waits.
 
+#![cfg(not(loom))]
+
 use tutti_rt_scope::RtScope;
 use tutti_rt_seq::{BlockSeq, SeqState, SeqWriter, seq_slots};
 

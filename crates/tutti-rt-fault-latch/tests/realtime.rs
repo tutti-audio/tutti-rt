@@ -2,6 +2,8 @@
 //! feature, RealtimeSanitizer aborts if any of these calls allocates, frees,
 //! locks or waits.
 
+#![cfg(not(loom))]
+
 use std::collections::VecDeque;
 use tutti_rt_fault_latch::{Drained, FaultLatch};
 use tutti_rt_scope::RtScope;

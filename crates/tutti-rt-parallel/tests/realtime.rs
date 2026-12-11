@@ -3,6 +3,8 @@
 //! allocates, frees, locks or waits. The helpers run outside a scope, as a
 //! pool's threads do.
 
+#![cfg(not(loom))]
+
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};

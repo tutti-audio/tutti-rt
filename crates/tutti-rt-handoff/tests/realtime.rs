@@ -2,6 +2,8 @@
 //! feature, RealtimeSanitizer aborts if any of these calls allocates, frees,
 //! locks or waits.
 
+#![cfg(not(loom))]
+
 use tutti_rt_handoff::{Handback, handoff_with_reason};
 use tutti_rt_scope::RtScope;
 

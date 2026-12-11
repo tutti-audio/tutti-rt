@@ -2,6 +2,8 @@
 //! feature, RealtimeSanitizer aborts if any of these calls allocates, frees,
 //! locks or waits.
 
+#![cfg(not(loom))]
+
 use tutti_rt_claim::{AudioThreadCell, Claim, ClaimTable, SplitMut};
 use tutti_rt_scope::RtScope;
 

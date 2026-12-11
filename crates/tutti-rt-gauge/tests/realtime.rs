@@ -2,6 +2,8 @@
 //! the scope's `rtsan` feature, RealtimeSanitizer aborts if any of these calls
 //! allocates, frees, locks or waits.
 
+#![cfg(not(loom))]
+
 use tutti_rt_gauge::{counter, gauge, tally};
 use tutti_rt_scope::RtScope;
 

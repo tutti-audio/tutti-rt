@@ -2,6 +2,8 @@
 //! `RtScope`: under the scope's `rtsan` feature, RealtimeSanitizer aborts if
 //! any of these calls allocates, frees, locks or waits.
 
+#![cfg(not(loom))]
+
 use tutti_rt_capped_vec::CappedVec;
 use tutti_rt_scope::RtScope;
 

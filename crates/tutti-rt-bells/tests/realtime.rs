@@ -3,6 +3,8 @@
 //! tick it wakes, and the future waiting on the listener, live outside the
 //! scope.
 
+#![cfg(not(loom))]
+
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
