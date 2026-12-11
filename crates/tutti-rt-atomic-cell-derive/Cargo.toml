@@ -1,0 +1,19 @@
+[package]
+name = "tutti-rt-atomic-cell-derive"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "#[derive(AtomicWord)] for tutti-rt-atomic-cell: a fieldless enum's word is its discriminant"
+license.workspace = true
+repository.workspace = true
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true
+
+[dependencies]
+syn = { version = "2", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }
+quote = "1"
+proc-macro2 = "1"

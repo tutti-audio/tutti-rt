@@ -389,6 +389,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-rt-atomic-cell"
+version = "0.1.0"
+dependencies = [
+ "loom",
+ "tutti-rt-atomic-cell-derive",
+ "tutti-rt-scope",
+]
+
+[[package]]
+name = "tutti-rt-atomic-cell-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "tutti-rt-claim"
 version = "0.1.0"
 dependencies = [
