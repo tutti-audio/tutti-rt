@@ -10,7 +10,7 @@ jobs:
   # Needs the repository secret CARGO_REGISTRY_TOKEN.
   release:
     # Off while the repository is private: the crates' links point into it.
-    if: ${{ !github.event.repository.private }}
+    if: ${{ vars.RELEASE_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     concurrency:
       group: release-plz-${{ github.ref }}
@@ -28,7 +28,7 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
   # Opens or updates the release PR: version bumps and changelogs.
   release-pr:
-    if: ${{ !github.event.repository.private }}
+    if: ${{ vars.RELEASE_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     concurrency:
       group: release-plz-pr-${{ github.ref }}
