@@ -25,6 +25,6 @@ pub use block_seq::{BlockSeq, SeqState};
 pub use bytemuck::{AnyBitPattern, NoUninit, Pod};
 pub use seq_cell::{Attempt, Contended, SeqReader, SeqWriter};
 pub use seq_slots::{
-    EpochWatch, Generation, GenerationPublisher, GenerationWatch, SeqSlotsReader, SeqSlotsWriter,
-    WriteHold, WriteHolds, generation_watch, seq_slots,
+    Epoch, EpochWatch, Generation, GenerationPublisher, GenerationWatch, SeqSlotsReader,
+    SeqSlotsWriter, WriteHold, WriteHolds, generation_watch, seq_slots,
 };

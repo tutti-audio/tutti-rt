@@ -13,9 +13,10 @@
 /// parameter count times a block length, known at activation).
 ///
 /// [`with_capacity`](Self::with_capacity) allocates the whole cap once, where
-/// it is called. After that, [`push`](Self::push) **refuses** at the cap and
-/// returns `false`, latching [`is_overflowed`](Self::is_overflowed) until the
-/// next [`clear`](Self::clear); nothing reallocates, so filling and clearing on
+/// it is called. After that, [`push_within_capacity`](Self::push_within_capacity)
+/// **refuses** at the cap, handing the item back and counting the refusal in
+/// [`refused`](Self::refused) until the next [`clear`](Self::clear); nothing
+/// reallocates, so filling and clearing on
 /// the real-time thread never touch the heap. (Items may: `clear` drops them
 /// where it runs.) Dropping the collection frees its storage, so it is dropped
 /// on the control side.
@@ -26,14 +27,14 @@
 /// use tutti_rt_capped_vec::CappedVec;
 ///
 /// let mut points: CappedVec<u32> = CappedVec::with_capacity(2);
-/// assert!(points.push(10));
-/// assert!(points.push(20));
-/// assert!(!points.push(30)); // refused, never grown
+/// assert!(points.push_within_capacity(10).is_ok());
+/// assert!(points.push_within_capacity(20).is_ok());
+/// assert_eq!(points.push_within_capacity(30), Err(30)); // refused, never grown
 /// assert_eq!(points.as_slice(), &[10, 20]);
-/// assert!(points.is_overflowed());
+/// assert_eq!(points.refused(), 1);
 ///
 /// points.clear();
-/// assert!(points.is_empty() && !points.is_overflowed());
+/// assert!(points.is_empty() && points.refused() == 0);
 /// assert_eq!(points.capacity(), 2);
 /// ```
 pub struct CappedVec<T> {
@@ -60,28 +61,12 @@ impl<T> CappedVec<T> {
         self.refused = 0;
     }
 
-    /// Appends one item if there is room.
-    ///
-    /// Returns `false` (dropping `v`, and latching
-    /// [`is_overflowed`](Self::is_overflowed)) when already at the cap.
-    #[inline]
-    pub fn push(&mut self, v: T) -> bool {
-        if self.buf.len() == self.cap {
-            self.refused = self.refused.saturating_add(1);
-            return false;
-        }
-        // Below the cap, and the storage holds at least the cap: this push
-        // writes into reserved room and never reallocates.
-        self.buf.push(v);
-        true
-    }
-
     /// Appends one item if there is room, and hands it back when there is
     /// none: the name and the shape of `Vec::push_within_capacity`.
     ///
     /// A refused item is not dropped here, so a caller on the audio thread
-    /// that must not free it can park or leak it. A refusal latches
-    /// [`is_overflowed`](Self::is_overflowed) like [`push`](Self::push).
+    /// that must not free it can park or leak it. A refusal is counted in
+    /// [`refused`](Self::refused).
     ///
     /// # Errors
     ///
@@ -96,7 +81,7 @@ impl<T> CappedVec<T> {
     /// assert!(owned.push_within_capacity("kept".to_owned()).is_ok());
     /// let refused = owned.push_within_capacity("refused".to_owned());
     /// assert_eq!(refused, Err("refused".to_owned())); // handed back, not dropped
-    /// assert!(owned.is_overflowed());
+    /// assert_eq!(owned.refused(), 1);
     /// ```
     #[inline]
     pub fn push_within_capacity(&mut self, value: T) -> Result<(), T> {
@@ -111,8 +96,8 @@ impl<T> CappedVec<T> {
 
     /// Inserts `value` at `index`, shifting the items after it up one, and
     /// hands it back when there is no room: the shape of
-    /// [`push_within_capacity`](Self::push_within_capacity). A refusal latches
-    /// [`is_overflowed`](Self::is_overflowed). Never reallocates.
+    /// [`push_within_capacity`](Self::push_within_capacity). A refusal is counted
+    /// in [`refused`](Self::refused). Never reallocates.
     ///
     /// # Errors
     ///
@@ -139,7 +124,7 @@ impl<T> CappedVec<T> {
 
     /// Keeps the items `keep` accepts, in order, visiting each once and
     /// letting `keep` change it; the rest are dropped here. Never frees the
-    /// storage and leaves the overflow flag as it is.
+    /// storage and leaves the refusal count as it is.
     #[inline]
     pub fn retain_mut(&mut self, keep: impl FnMut(&mut T) -> bool) {
         self.buf.retain_mut(keep);
@@ -147,7 +132,7 @@ impl<T> CappedVec<T> {
 
     /// Removes the items in `range` and yields them in order; the rest shift
     /// down. Dropping the iterator removes what was not yielded. Never frees
-    /// the storage and leaves the overflow flag as it is.
+    /// the storage and leaves the refusal count as it is.
     ///
     /// # Panics
     ///
@@ -158,7 +143,7 @@ impl<T> CappedVec<T> {
     }
 
     /// Removes and returns the last item, or `None` when empty. Leaves the
-    /// overflow flag as it is: a pop does not undo a refused push. Never
+    /// refusal count as it is: a pop does not undo a refusal. Never
     /// frees storage.
     #[inline]
     pub fn pop(&mut self) -> Option<T> {
@@ -167,7 +152,7 @@ impl<T> CappedVec<T> {
 
     /// Keeps the first `len` items and drops the rest here; a `len` at or past
     /// [`len`](Self::len) does nothing. Never frees the storage and leaves the
-    /// overflow flag as it is.
+    /// refusal count as it is.
     #[inline]
     pub fn truncate(&mut self, len: usize) {
         self.buf.truncate(len);
@@ -175,7 +160,7 @@ impl<T> CappedVec<T> {
 
     /// Removes and returns the item at `index`, moving the last item into its
     /// place: O(1), and the order is not kept. Never frees the storage and
-    /// leaves the overflow flag as it is.
+    /// leaves the refusal count as it is.
     ///
     /// # Panics
     ///
@@ -187,7 +172,7 @@ impl<T> CappedVec<T> {
 
     /// Removes and returns the item at `index`, shifting the later items down:
     /// the order is kept, at O(len). Never frees the storage and leaves the
-    /// overflow flag as it is.
+    /// refusal count as it is.
     ///
     /// # Panics
     ///
@@ -197,17 +182,20 @@ impl<T> CappedVec<T> {
         self.buf.remove(index)
     }
 
-    /// Counts one refusal in [`refused`](Self::refused) without pushing: the
-    /// caller refused a group of items as a whole and dropped it.
+    /// Counts one refusal in [`refused`](Self::refused) without pushing: for a
+    /// caller that refused an item itself, such as one it took back from a
+    /// refused [`push_within_capacity`](Self::push_within_capacity) and
+    /// dropped, or a group it turned away as a whole.
     #[inline]
-    pub fn mark_overflowed(&mut self) {
+    pub fn count_refused(&mut self) {
         self.refused = self.refused.saturating_add(1);
     }
 
     /// Appends from an iterator, stopping at the cap.
     ///
-    /// Returns how many items were written; a short return means the rest were
-    /// dropped. [`refused`](Self::refused) counts the first refused item and
+    /// Returns how many items were written; a short return means the first
+    /// refused item was dropped here and the rest were never taken from the
+    /// iterator. [`refused`](Self::refused) counts the first refused item and
     /// at least the items the rest of the iterator's size hint reports: exact
     /// for a slice or an `ExactSizeIterator`, a lower bound otherwise. It
     /// never iterates past the first refusal, so it returns for an endless
@@ -217,8 +205,8 @@ impl<T> CappedVec<T> {
         let mut written = 0;
         let mut it = it.into_iter();
         while let Some(v) = it.next() {
-            if !self.push(v) {
-                // `push` counted the item it refused; the rest are counted
+            if self.push_within_capacity(v).is_err() {
+                // The refusal counted the item it refused; the rest are counted
                 // by their size hint, without being iterated.
                 self.refused = self.refused.saturating_add(it.size_hint().0);
                 break;
@@ -274,19 +262,12 @@ impl<T> CappedVec<T> {
         &mut self.buf
     }
 
-    /// Whether anything has been dropped since the last [`clear`](Self::clear):
-    /// [`refused`](Self::refused) is not zero.
-    #[inline]
-    #[must_use]
-    pub fn is_overflowed(&self) -> bool {
-        self.refused > 0
-    }
-
     /// How many items were refused since the last [`clear`](Self::clear): one
-    /// for each refused [`push`](Self::push) or
-    /// [`push_within_capacity`](Self::push_within_capacity), each item an
-    /// [`extend`](Self::extend) did not take, and each
-    /// [`mark_overflowed`](Self::mark_overflowed). Saturates at `usize::MAX`.
+    /// for each refused
+    /// [`push_within_capacity`](Self::push_within_capacity) or
+    /// [`insert_within_capacity`](Self::insert_within_capacity), each item an
+    /// [`extend`](Self::extend) or [`extend_from_slice`](Self::extend_from_slice)
+    /// did not take, and each [`count_refused`](Self::count_refused). Saturates at `usize::MAX`.
     ///
     /// ```
     /// use tutti_rt_capped_vec::CappedVec;
@@ -315,7 +296,7 @@ impl<T> CappedVec<T> {
         self.buf.is_empty()
     }
 
-    /// Whether the next `push` is refused.
+    /// Whether the next push is refused.
     #[inline]
     #[must_use]
     pub fn is_full(&self) -> bool {

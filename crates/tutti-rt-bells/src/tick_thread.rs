@@ -37,17 +37,18 @@ impl std::fmt::Debug for Tick {
 }
 
 impl Bells {
-    /// An empty set and its [`Tick`]; the caller runs the tick with
-    /// [`Tick::run`] on a thread of its own.
+    /// An empty set and its [`Tick`]: `Some`, which the caller runs with
+    /// [`Tick::run`] on a thread of its own. On a target where no thread can
+    /// start the tick is `None` and [`Bells::tick`] runs the passes.
     ///
     /// Drop the set to end the tick, then join the thread running it.
-    pub fn new() -> (Self, Tick) {
+    pub fn new() -> (Self, Option<Tick>) {
         let (shared, parker) = Self::shared();
         let tick = Tick {
             shared: Arc::clone(&shared),
             parker,
         };
-        (Self { shared }, tick)
+        (Self { shared }, Some(tick))
     }
 }
 

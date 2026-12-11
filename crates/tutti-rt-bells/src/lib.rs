@@ -11,15 +11,15 @@
 //!
 //! # The tick
 //!
-//! Where a thread can start, [`Bells::new`] returns the set and a [`Tick`], an
-//! inert value the caller runs on a thread of its own with [`Tick::run`]: it
-//! parks on the shared parker and, on each wake, runs one pass over every
-//! bell, until the [`Bells`] is dropped. The caller spawns the thread and joins
-//! it after the drop; this crate starts none. Where none can start (wasm),
-//! [`Bells::new`] returns the set alone and [`Bells::tick`] runs the same pass
-//! when its caller does, for example once per frame. On a native target `tick`
-//! does nothing, so a caller calls it unconditionally. One `cfg` chooses
-//! between the two.
+//! [`Bells::new`] returns the set and an `Option<`[`Tick`]`>` on every target.
+//! Where a thread can start it is `Some`: an inert value the caller runs on a
+//! thread of its own with [`Tick::run`], which parks on the shared parker and,
+//! on each wake, runs one pass over every bell, until the [`Bells`] is dropped.
+//! The caller spawns the thread and joins it after the drop; this crate starts
+//! none. Where none can start (wasm) it is `None`, `Tick` is uninhabited, and
+//! [`Bells::tick`] runs the same pass when its caller does, for example once
+//! per frame. Where a `Tick` runs, `tick` does nothing, so a caller calls it
+//! unconditionally and needs no `cfg`.
 //!
 //! # The protocol
 //!
@@ -57,7 +57,7 @@
 //! # Shutdown
 //!
 //! Dropping the [`Bells`] sets `shut` and runs one **last pass** over every
-//! live bell: on the tick's way out of [`Tick::run`], or, with the inline
+//! live bell: on the tick's way out of [`Tick::run`], or, with no
 //! tick, in the drop itself. The last pass takes every stored waker.
 //! A rung bell's waker is woken, as in a pass; an unrung bell's is dropped
 //! unwoken, which breaks the cycle a parked future makes (executor task,
@@ -102,7 +102,7 @@ mod tick;
 #[cfg(any(loom, not(target_arch = "wasm32")))]
 mod tick_body;
 
-#[cfg(all(not(loom), not(target_arch = "wasm32")))]
+#[cfg(not(loom))]
 pub use tick::Tick;
 
 /// One bell's state, shared by its [`Bell`] clones and its [`Listener`].
@@ -193,7 +193,7 @@ impl Shared {
 /// The control-side set of bells: one per application, and the tick that wakes
 /// their futures. See the crate docs.
 ///
-/// Dropping it shuts the set: the [`Tick`] (or, with the inline tick, the drop
+/// Dropping it shuts the set: the [`Tick`] (or, with no tick, the drop
 /// itself) runs the last pass, and [`Tick::run`] returns. A bell rung before
 /// the drop wakes its waiting future; a future still waiting on an unrung bell
 /// is never woken again, and its waker is released. After the drop a wait poll
@@ -229,7 +229,7 @@ impl Bells {
         }
     }
 
-    /// Runs one pass where the set has no [`Tick`] (wasm), and does nothing
+    /// Runs one pass where [`Bells::new`] returned no [`Tick`] (wasm), and does nothing
     /// where it has one: call it unconditionally, once per frame. It wakes the
     /// waker of every rung bell that has one.
     pub fn tick(&self) {
