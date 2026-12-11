@@ -7,7 +7,7 @@ fn claims_exclude_and_release() {
     let mut t = ClaimTable::new(3);
     let s = SplitMut::new(&mut v, &mut t);
     let mut a = s.claim(1);
-    assert_eq!(s.try_claim(1).err(), Some(ClaimConflict { index: 1 }));
+    assert_eq!(s.try_claim(1).err().map(|e| e.index()), Some(1));
     *a += 10;
     let b = s.claim(2);
     assert_eq!(*b, 3);
@@ -80,36 +80,46 @@ fn split_refuses_a_write_that_aliases() {
     let s = SplitRw::new(&mut v, 1, &mut t);
     let h = Held::new(4);
     let mut view = s.view(&h);
-    view.split(&[(1, true), (1, false)], |i| i, |w| w, |_, _| {}, |_, _| {});
+    view.split(&[Request::write(1, ()), Request::read(1, ())], |(), _| {});
 }
 
-/// `split` asks `is_write` once per request, so a closure whose answers
-/// change cannot make the check and the hand-out disagree: whatever it
-/// answers, no chunk is handed out as `&mut` twice, or as `&mut` and `&`.
+/// Reads of one chunk share it; a write after a read of the same chunk is
+/// refused before it makes a second reference.
 #[test]
-fn a_stateful_is_write_never_aliases() {
+fn split_shares_reads_and_refuses_a_write_after_a_read() {
     let mut v = [0u8; 2];
     let mut t = ClaimTable::new(2);
     let s = SplitRw::new(&mut v, 1, &mut t);
     let h = Held::new(2);
     let mut view = s.view(&h);
-    let calls = Cell::new(0u32);
-    let (mut reads, mut writes) = (0, 0);
-    view.split(
-        &[(0, ()), (0, ())],
-        |i| i,
-        |()| {
-            calls.set(calls.get() + 1);
-            calls.get() > 2
-        },
-        |_, _| reads += 1,
-        |_, _| writes += 1,
-    );
-    assert!(
-        writes <= 1 && (writes == 0 || reads == 0),
-        "{writes} writes, {reads} reads of one chunk"
-    );
-    assert_eq!(calls.get(), 2, "one answer per request");
+    let mut reads = 0;
+    view.split(&[Request::read(0, ()), Request::read(0, ())], |(), c| {
+        assert!(matches!(c, Chunk::Read(_)));
+        reads += 1;
+    });
+    assert_eq!(reads, 2);
+    let mut writes = 0;
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        view.split(&[Request::read(0, ()), Request::write(0, ())], |(), c| {
+            if matches!(c, Chunk::Write(_)) {
+                writes += 1;
+            }
+        });
+    }));
+    assert!(r.is_err());
+    assert_eq!(writes, 0, "no chunk is handed out as `&mut` and `&`");
+}
+
+/// Requests out of chunk order are refused.
+#[test]
+#[should_panic(expected = "not sorted")]
+fn split_refuses_unsorted_requests() {
+    let mut v = [0u8; 2];
+    let mut t = ClaimTable::new(2);
+    let s = SplitRw::new(&mut v, 1, &mut t);
+    let h = Held::new(2);
+    let mut view = s.view(&h);
+    view.split(&[Request::read(1, ()), Request::read(0, ())], |(), _| {});
 }
 
 /// A full `Held` refuses a claim before taking it, so the panic leaves
@@ -122,7 +132,7 @@ fn a_full_held_leaves_no_claim_behind() {
     let h = Held::new(1);
     let mut view = s.view(&h);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        view.split(&[(0, ()), (1, ())], |i| i, |()| false, |_, _| {}, |_, _| {});
+        view.split(&[Request::read(0, ()), Request::read(1, ())], |(), _| {});
     }));
     assert!(r.is_err(), "the second claim does not fit");
     drop(view);
@@ -140,7 +150,7 @@ fn a_full_held_leaves_no_write_claim_behind() {
     let h = Held::new(1);
     let mut view = s.view(&h);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        view.split(&[(0, ()), (1, ())], |i| i, |()| true, |_, _| {}, |_, _| {});
+        view.split(&[Request::write(0, ()), Request::write(1, ())], |(), _| {});
     }));
     assert!(r.is_err(), "the second claim does not fit");
     drop(view);
@@ -158,11 +168,15 @@ fn split_hands_each_request_its_chunk() {
     let mut view = s.view(&h);
     let mut seen = [0u8; 2];
     view.split(
-        &[(0, (0, false)), (2, (1, true)), (3, (1, false))],
-        |i| i,
-        |(_, w)| w,
-        |(k, _), c| seen[k] = c[0],
-        |_, c| c[0] = 9,
+        &[
+            Request::read(0, 0),
+            Request::write(2, 1),
+            Request::read(3, 1),
+        ],
+        |k, c| match c {
+            Chunk::Read(c) => seen[k] = c[0],
+            Chunk::Write(c) => c[0] = 9,
+        },
     );
     assert_eq!(seen, [0, 3]);
     drop(view);
