@@ -14,20 +14,17 @@
 //!
 //! # Claims
 //!
-//! A shared claim is one `fetch_add` of one: it adds before it looks at the
-//! exclusive bit, and a refused one subtracts it again. For that instant a
-//! concurrent exclusive claim on the same word is refused too, and only a
-//! schedule that already conflicts can see it. A shared claim never retries.
-//!
-//! An exclusive claim and an upgrade are compare-exchanges, so a refused one
-//! writes nothing. An exclusive release subtracts the exclusive bit rather
-//! than storing zero, so it keeps a refused shared claim's add that is not yet
-//! undone.
+//! Every claim is a compare-exchange, so a refused claim writes nothing: the
+//! word only ever counts claims that were granted, and a claim is refused only
+//! while a conflicting one is held. A shared claim retries when another shared
+//! claim or release changed the count between its load and its exchange; each
+//! retry follows another thread's progress, so the claim is lock-free. It
+//! never retries against an exclusive claim, which it refuses.
 
+// The word's atomic: `std`'s in a real build, `loom`'s under `--cfg loom`, so
+// the models check this code rather than a replica.
 use crate::sync::{AtomicU32, Ordering};
 
-/// The word's atomic: `std`'s in a real build, `loom`'s under `--cfg loom`, so
-/// the models check this code rather than a replica.
 /// The exclusive bit. Below it: the number of shared claims.
 const EXCLUSIVE: u32 = 1 << 31;
 
@@ -56,16 +53,22 @@ impl ClaimWord {
     }
 
     /// Adds a shared claim unless an exclusive one is held, or the count would
-    /// reach the exclusive bit; `false` then, with the word restored.
+    /// reach the exclusive bit; `false` then, with nothing written.
     #[inline]
     pub(crate) fn claim_shared(&self) -> bool {
-        let prev = self.0.fetch_add(1, Ordering::Acquire);
-        if prev & EXCLUSIVE != 0 || prev + 1 >= EXCLUSIVE {
-            // Leave the word as found.
-            self.0.fetch_sub(1, Ordering::Relaxed);
-            return false;
+        let mut word = self.0.load(Ordering::Relaxed);
+        loop {
+            if word & EXCLUSIVE != 0 || word + 1 >= EXCLUSIVE {
+                return false;
+            }
+            match self
+                .0
+                .compare_exchange(word, word + 1, Ordering::Acquire, Ordering::Relaxed)
+            {
+                Ok(_) => return true,
+                Err(now) => word = now,
+            }
         }
-        true
     }
 
     /// Takes the word if nothing holds it; `false` if anything does.
@@ -91,9 +94,10 @@ impl ClaimWord {
         self.0.fetch_sub(1, Ordering::Release);
     }
 
-    /// Drops the exclusive claim: see the module docs.
+    /// Drops the exclusive claim. Nothing else writes the word while it is
+    /// held, so the word goes back to no claim.
     #[inline]
     pub(crate) fn release_exclusive(&self) {
-        self.0.fetch_sub(EXCLUSIVE, Ordering::Release);
+        self.0.store(0, Ordering::Release);
     }
 }
