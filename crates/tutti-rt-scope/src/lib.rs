@@ -61,7 +61,7 @@ thread_local! {
 /// # Examples
 ///
 /// ```
-/// use rt_scope::RtScope;
+/// use tutti_rt_scope::RtScope;
 ///
 /// // `check_outside` panics, in a debug build, only inside a block.
 /// let outside = || std::panic::catch_unwind(|| RtScope::check_outside("a value")).is_ok();
@@ -186,7 +186,7 @@ impl Drop for RtScopeGuard {
 /// Zero-sized, and `Send` and `Sync` whatever `Owner` is.
 ///
 /// ```
-/// use rt_scope::{ControlDrop, RtScope};
+/// use tutti_rt_scope::{ControlDrop, RtScope};
 ///
 /// struct Buffers {
 ///     _control: ControlDrop<Buffers>,

@@ -1,5 +1,5 @@
 [package]
-name = "rt-wait"
+name = "tutti-rt-wait"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -14,10 +14,10 @@ workspace = true
 
 [features]
 # Forwarded: each scope guard also holds RealtimeSanitizer's region, and a wake is sanctioned there.
-rtsan = ["rt-scope/rtsan"]
+rtsan = ["tutti-rt-scope/rtsan"]
 
 [dependencies]
-rt-scope = { version = "0.1.0", path = "../rt-scope" }
+tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
 
 # Under `--cfg loom` the parker's atomics, fences and park are loom's, so
 # `tests/parker_loom.rs` checks the shipped protocol.

@@ -2,7 +2,7 @@
 //! and park are loom's under the flag (see the crate's `sync` module).
 //!
 //! ```text
-//! cargo test -p rt-wait --release --test parker_loom   # with the loom cfg flag set
+//! cargo test -p tutti-rt-wait --release --test parker_loom   # with the loom cfg flag set
 //! ```
 //!
 //! The parker parks until a flag the unparker sets, and the unparker then
@@ -44,7 +44,7 @@
 use loom::sync::Arc;
 use loom::sync::atomic::{AtomicUsize, Ordering};
 use loom::thread;
-use rt_wait::{Unparker, parker};
+use tutti_rt_wait::{Unparker, parker};
 
 #[test]
 fn an_unpark_before_the_park_is_not_lost() {
