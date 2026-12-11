@@ -47,8 +47,15 @@ use crate::claim::ClaimWord;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("element {index} is claimed elsewhere: two borrows would alias")]
 pub struct ClaimConflict {
+    index: usize,
+}
+
+impl ClaimConflict {
     /// The element or chunk index.
-    pub index: usize,
+    #[must_use]
+    pub fn index(&self) -> usize {
+        self.index
+    }
 }
 
 /// One claim word per element or chunk, allocated on the control thread and
@@ -533,88 +540,134 @@ impl<'v, T> RwView<'v, T> {
         self.try_get_mut(i).unwrap_or_else(|e| panic!("{e}"))
     }
 
-    /// Several chunks at once: each request `(key, tag)` is claimed as a
-    /// write when `is_write(tag)`, else as a read, and then handed to
-    /// `write(tag, ..)` or `read(tag, ..)`. `chunk` gives the chunk index a
-    /// request's key names (`|i| i` for requests keyed by the index itself).
+    /// Several chunks at once: each [`Request`] is claimed as a write or a
+    /// read by its [`Access`], and handed to `f` with its tag as a
+    /// [`Chunk::Write`] or [`Chunk::Read`].
     ///
-    /// `is_write` is called exactly once per request, in order, and that
-    /// answer alone decides the check, the claim and the reference, so a
-    /// closure that answers differently on each call cannot alias.
-    ///
-    /// `reqs` must be **sorted by chunk**, so `chunk` must be monotone with the
-    /// order the caller sorted them by. Several reads of one chunk share it; a
-    /// written chunk may appear once.
+    /// `requests` must be **sorted by chunk**. Several reads of one chunk
+    /// share it; a written chunk may appear once.
     ///
     /// # Panics
     ///
-    /// If `reqs` is unsorted, a written chunk appears twice or is also read
-    /// (never an aliased reference), or on a [`ClaimConflict`], an
+    /// If `requests` is unsorted, a written chunk appears twice or is also
+    /// read (never an aliased reference), or on a [`ClaimConflict`], an
     /// out-of-range chunk or a full [`Held`]. Requests are handled in order,
-    /// so `read` and `write` have already run for the requests before the one
-    /// that panics.
+    /// so `f` has already run for the requests before the one that panics.
     #[track_caller]
-    pub fn split<'s, I: Copy, R: Copy>(
+    pub fn split<'s, R: Copy>(
         &'s mut self,
-        reqs: &[(I, R)],
-        chunk: impl Fn(I) -> u32,
-        is_write: impl Fn(R) -> bool,
-        mut read: impl FnMut(R, &'s [T]),
-        mut write: impl FnMut(R, &'s mut [T]),
+        requests: &[Request<R>],
+        mut f: impl FnMut(R, Chunk<'s, T>),
     ) {
         let split = self.split;
-        // The previous request's chunk and mode: sorted order puts every
+        // The previous request's chunk and access: sorted order puts every
         // request on one chunk next to each other, so adjacent pairs cover
         // them all.
-        let mut prev: Option<(u32, bool)> = None;
-        for &(i, tag) in reqs {
-            let i = chunk(i);
-            let write_it = is_write(tag);
-            if let Some((pi, pw)) = prev {
+        let mut prev: Option<(usize, Access)> = None;
+        for &Request {
+            chunk: i,
+            access,
+            tag,
+        } in requests
+        {
+            if let Some((pi, pa)) = prev {
                 assert!(pi <= i, "split requests are not sorted");
                 assert!(
-                    pi != i || !(pw || write_it),
+                    pi != i || (pa == Access::Read && access == Access::Read),
                     "chunk {i} is written and also borrowed elsewhere in one split"
                 );
             }
-            prev = Some((i, write_it));
-            let claimed = if write_it {
-                self.acquire_write(i as usize)
-            } else {
-                self.acquire_read(i as usize)
+            prev = Some((i, access));
+            let claimed = match access {
+                Access::Write => self.acquire_write(i),
+                Access::Read => self.acquire_read(i),
             };
             if let Err(e) = claimed {
                 panic!("{e}");
             }
             // SAFETY: chunk `i` is in range and this view holds a claim on it
-            // in the mode `write_it` (just taken). Requests before this one
+            // in the mode `access` (just taken). Requests before this one
             // were checked pairwise in sorted order, and this one against its
             // predecessor, so no reference already made in this call overlaps
             // this one: a written chunk is named by no request before it, and
             // a later duplicate is refused before it makes a second
             // reference. `&'s mut self` keeps every other reference from this
-            // view dead for `'s`. `write_it` is the one answer from
-            // `is_write`, used for all three decisions.
-            let p = unsafe { split.chunk_ptr(i as usize) };
-            if write_it {
-                // SAFETY: `p` is chunk `i`'s base from `chunk_ptr` above, and a
-                // chunk is `split.stride` initialized elements inside one
-                // allocation. The write claim taken for `i` and the pairwise
-                // check argued there make this the only live reference to it;
-                // it ends when `write` returns, before the next iteration.
-                write(tag, unsafe {
-                    std::slice::from_raw_parts_mut(p, split.stride)
-                });
-            } else {
-                // SAFETY: as above for the extent of the chunk; the read claim
-                // taken for `i` keeps any writer of it out, and no request in
-                // this call writes it (the pairwise check refuses a chunk both
-                // written and borrowed again), so a shared reference is
-                // unaliased by any mutable one for its duration.
-                read(tag, unsafe { std::slice::from_raw_parts(p, split.stride) });
+            // view dead for `'s`.
+            let p = unsafe { split.chunk_ptr(i) };
+            match access {
+                Access::Write => {
+                    // SAFETY: `p` is chunk `i`'s base from `chunk_ptr` above,
+                    // and a chunk is `split.stride` initialized elements
+                    // inside one allocation. The write claim taken for `i` and
+                    // the pairwise check argued there make this the only live
+                    // reference to it.
+                    f(
+                        tag,
+                        Chunk::Write(unsafe { std::slice::from_raw_parts_mut(p, split.stride) }),
+                    );
+                }
+                Access::Read => {
+                    // SAFETY: as above for the extent of the chunk; the read
+                    // claim taken for `i` keeps any writer of it out, and no
+                    // request in this call writes it (the pairwise check
+                    // refuses a chunk both written and borrowed again), so a
+                    // shared reference is unaliased by any mutable one for its
+                    // duration.
+                    f(
+                        tag,
+                        Chunk::Read(unsafe { std::slice::from_raw_parts(p, split.stride) }),
+                    );
+                }
             }
         }
     }
+}
+
+/// How a [`Request`] takes its chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Access {
+    /// A shared claim: any number of views read the chunk at once.
+    Read,
+    /// An exclusive claim: one view alone holds the chunk.
+    Write,
+}
+
+/// One chunk [`RwView::split`] hands out, with a `tag` that comes back with
+/// it.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<R> {
+    chunk: usize,
+    access: Access,
+    tag: R,
+}
+
+impl<R> Request<R> {
+    /// A read of chunk `chunk`, handed back as [`Chunk::Read`] with `tag`.
+    pub fn read(chunk: usize, tag: R) -> Self {
+        Self {
+            chunk,
+            access: Access::Read,
+            tag,
+        }
+    }
+
+    /// A write of chunk `chunk`, handed back as [`Chunk::Write`] with `tag`.
+    pub fn write(chunk: usize, tag: R) -> Self {
+        Self {
+            chunk,
+            access: Access::Write,
+            tag,
+        }
+    }
+}
+
+/// A chunk [`RwView::split`] hands out, in the mode its request asked for.
+#[derive(Debug)]
+pub enum Chunk<'s, T> {
+    /// A shared chunk.
+    Read(&'s [T]),
+    /// An exclusive chunk.
+    Write(&'s mut [T]),
 }
 
 impl<T> Drop for RwView<'_, T> {
