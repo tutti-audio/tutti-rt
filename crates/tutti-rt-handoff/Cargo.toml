@@ -1,0 +1,27 @@
+[package]
+name = "tutti-rt-handoff"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "One value that moves between a control thread and the audio thread at a block boundary, lent and recalled without a lock"
+license.workspace = true
+repository.workspace = true
+keywords = ["audio", "real-time", "lock-free"]
+categories = ["multimedia::audio", "concurrency"]
+
+[lints]
+workspace = true
+
+[features]
+rtsan = ["tutti-rt-scope/rtsan"]
+
+[dependencies]
+# The away cell: the reason of the last recall, or none, in one word.
+tutti-rt-atomic-cell = { version = "0.1.0", path = "../tutti-rt-atomic-cell" }
+# The audio end's `ControlDrop`: dropped inside an audio block, it panics in a debug build.
+tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
+
+# Under `--cfg loom` the state word, the slot cell and the `Arc` are loom's, so
+# `tests/handoff_loom.rs` checks the shipped code.
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
