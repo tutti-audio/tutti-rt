@@ -145,6 +145,15 @@ pub enum Participant {
 ///
 /// Both budgets are the pool's ([`BlockWaits`]): `work` takes them per call,
 /// so one graph can run on any pool.
+///
+/// # Panics in a task
+///
+/// A task whose `run` panics unwinds out of `work` on its participant, and
+/// the block is aborted on the way out: the task never decrements its
+/// successors, so `remaining` would never reach 0 and every other
+/// participant would wait for it. The abort ends the block for them (a
+/// caller returns with [`done`](TaskGraph::done) false); the pool needs no
+/// handler of its own for it.
 pub struct TaskGraph {
     /// Predecessor count per task.
     initial: Box<[u32]>,
@@ -260,9 +269,10 @@ impl TaskGraph {
     }
 
     /// Stop the block: every participant leaves [`work`](Self::work) at its
-    /// next task boundary, whatever is still pending. For a participant
-    /// that caught a panic in a task, so the others do not wait for work
-    /// that will never be done.
+    /// next task boundary, whatever is still pending. [`work`](Self::work)
+    /// calls it when a task's `run` unwinds, so the others do not wait for
+    /// work that will never be done; a pool calls it to end a block for
+    /// another reason.
     pub fn abort(&self) {
         self.aborted.store(true, Ordering::Release);
     }
@@ -364,7 +374,9 @@ impl TaskGraph {
                 }
             };
             idle.reset();
+            let unwind = AbortOnUnwind(self);
             run(t);
+            std::mem::forget(unwind);
             // Progress for a waiting caller. The one writer of its slot
             // (unless more than `PROGRESS_SLOTS` helpers share one, when a
             // lost count only delays a yield), on a line of its own: a
@@ -388,6 +400,16 @@ impl TaskGraph {
                 }
             }
         }
+    }
+}
+
+/// Aborts the block when dropped: [`TaskGraph::work`] holds one across a
+/// task's `run` and forgets it when `run` returns, so only an unwind drops it.
+struct AbortOnUnwind<'g>(&'g TaskGraph);
+
+impl Drop for AbortOnUnwind<'_> {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
