@@ -30,7 +30,7 @@ impl Wake for Notify {
 #[test]
 fn ringing_a_bell_runs_inside_a_scope() {
     let (bells, tick) = Bells::new();
-    let ticking = std::thread::spawn(move || tick.run());
+    let ticking = std::thread::spawn(move || tick.expect("a native target has a tick").run());
     let (bell, mut listener) = bells.bell();
     let (tx, rx) = mpsc::channel();
     let waker = Waker::from(Arc::new(Notify(tx)));

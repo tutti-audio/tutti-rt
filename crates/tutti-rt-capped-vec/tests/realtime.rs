@@ -16,9 +16,9 @@ fn filling_and_editing_a_capped_vec_runs_inside_a_scope() {
         let _block = RtScope::enter();
         for _ in 0..3 {
             for i in 0..12u32 {
-                let _ = v.push((12 - i, i));
+                let _ = v.push_within_capacity((12 - i, i));
             }
-            assert!(v.is_full() && v.is_overflowed());
+            assert!(v.is_full() && v.refused() > 0);
             assert_eq!(v.refused(), 4);
             assert_eq!(v.pop(), Some((5, 7)));
             v.retain_mut(|item| {
@@ -30,7 +30,7 @@ fn filling_and_editing_a_capped_vec_runs_inside_a_scope() {
             assert_eq!(v.drain(..2).map(|(_, x)| x).sum::<u32>(), 6 + 4);
             assert_eq!(v.as_slice(), &[(11, 2)]);
             v.clear();
-            assert!(v.is_empty() && !v.is_overflowed());
+            assert!(v.is_empty() && v.refused() == 0);
         }
     }
     assert_eq!(v.capacity(), 8);
@@ -48,7 +48,7 @@ fn a_refused_value_is_handed_back_inside_a_scope() {
         v.push_within_capacity(second)
     };
     assert_eq!(refused, Err(Box::new(2)));
-    assert!(v.is_overflowed());
+    assert!(v.refused() > 0);
     let kept = {
         let _block = RtScope::enter();
         v.pop()

@@ -76,7 +76,7 @@ const fn before(a: u32, b: u32) -> bool {
 /// The writer's is [`SeqSlotsWriter::written`], the reader's
 /// [`SeqSlotsReader::swept`]. [`get`](Self::get) and [`new`](Self::new) carry one
 /// through an atomic word to another thread.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Generation(u32);
 
 impl Generation {
@@ -99,6 +99,29 @@ impl Generation {
     #[must_use]
     pub const fn has_reached(self, other: Self) -> bool {
         !before(self.0, other.0)
+    }
+}
+
+/// A slot array's epoch: the number of [`SeqSlotsWriter::new_epoch`] calls so
+/// far, as a wrapping 32-bit serial.
+///
+/// [`SeqSlotsReader::epoch`] and [`EpochWatch::get`] read it, and a drain's
+/// callback gets the one the drain checked its values against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Epoch(u32);
+
+impl Epoch {
+    /// The raw serial.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
+    /// Whether this epoch is earlier than `other`, as serial numbers: exact
+    /// while the two are less than `2^31` epochs apart.
+    #[must_use]
+    pub const fn is_before(self, other: Self) -> bool {
+        before(self.0, other.0)
     }
 }
 
@@ -192,8 +215,8 @@ impl std::fmt::Debug for EpochWatch {
 impl EpochWatch {
     /// The epoch now, as [`SeqSlotsReader::epoch`] reads it. Wait-free.
     #[must_use]
-    pub fn get(&self) -> u32 {
-        self.0.load(Ordering::Acquire)
+    pub fn get(&self) -> Epoch {
+        Epoch(self.0.load(Ordering::Acquire))
     }
 }
 
@@ -311,7 +334,7 @@ impl<T: Pod> SeqSlotsReader<T> {
     /// one every value it yields was checked against, so a caller that keeps a
     /// value past the drain knows which epoch it is valid in
     /// ([`epoch`](Self::epoch) says which is current later).
-    pub fn drain_in_epoch(&mut self, apply: impl FnMut(usize, T, u32)) {
+    pub fn drain_in_epoch(&mut self, apply: impl FnMut(usize, T, Epoch)) {
         self.collect();
         self.finish(apply);
     }
@@ -321,7 +344,7 @@ impl<T: Pod> SeqSlotsReader<T> {
     /// was made after a hold began ([`WriteHolds::begin`], then the write) finds
     /// the hold in force here, so the caller keeps it rather than sending it
     /// past the hold.
-    pub fn drain_held(&mut self, holds: &WriteHolds, apply: impl FnMut(usize, T, u32)) -> bool {
+    pub fn drain_held(&mut self, holds: &WriteHolds, apply: impl FnMut(usize, T, Epoch)) -> bool {
         self.drain_in_epoch(apply);
         holds.in_force()
     }
@@ -338,8 +361,8 @@ impl<T: Pod> SeqSlotsReader<T> {
     /// The epoch now: the number of [`new_epoch`](SeqSlotsWriter::new_epoch)
     /// calls so far, as a wrapping serial.
     #[must_use]
-    pub fn epoch(&self) -> u32 {
-        self.epoch.load(Ordering::Acquire)
+    pub fn epoch(&self) -> Epoch {
+        Epoch(self.epoch.load(Ordering::Acquire))
     }
 
     /// A handle that reads the epoch without the reader: the one word the writer's
@@ -378,17 +401,17 @@ impl<T: Pod> SeqSlotsReader<T> {
 
     /// Phases two and three: loads the epoch once, after every read, and applies
     /// the collected cells it does not make stale.
-    fn finish(&mut self, mut apply: impl FnMut(usize, T, u32)) {
+    fn finish(&mut self, mut apply: impl FnMut(usize, T, Epoch)) {
         if self.scratch.is_empty() {
             return;
         }
         // Synchronises with the fence that ends `new_epoch`: the reads are
         // ordered before the epoch load.
         fence(Ordering::SeqCst);
-        let epoch = self.epoch.load(Ordering::Acquire);
+        let epoch = Epoch(self.epoch.load(Ordering::Acquire));
         for (slot, stamped) in self.scratch.drain(..) {
-            let (value, written) = (stamped.value, stamped.epoch);
-            if !before(written, epoch) {
+            let (value, written) = (stamped.value, Epoch(stamped.epoch));
+            if !written.is_before(epoch) {
                 apply(slot, value, epoch);
             }
         }

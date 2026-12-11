@@ -1,12 +1,12 @@
 //! [`handoff`]: one value that moves between a control thread and the audio
-//! thread, at a block boundary, without a lock: a plugin's Processor lent to
-//! the graph and recalled for a rate change.
+//! thread, at a block boundary, without a lock: an audio processor object lent
+//! to the audio thread and recalled to change its sample rate.
 //!
 //! The control end, [`Handoff`], **lends** a value, **recalls** it, and **takes**
-//! it back once returned. The audio end, [`Rt`], holds the value it was lent
-//! and, between blocks, [`poll`](Rt::poll)s: it takes a value on offer and
+//! it back once returned. The audio end, [`AudioEnd`], holds the value it was lent
+//! and, between blocks, [`poll`](AudioEnd::poll)s: it takes a value on offer and
 //! hands its own back when a recall is raised, after running the caller's
-//! last step on it (a Processor's `stop`). Neither end waits on the other. A
+//! last step on it (an audio processor's `stop`). Neither end waits on the other. A
 //! value on its way is one move into a slot; until the other side polls,
 //! the audio end renders without it and the control end keeps asking.
 //!
@@ -63,7 +63,7 @@
 //! or none, also when it withdraws an unlent offer. The cell is the one reading
 //! of whether the value is away and why: a lend clears it after the offer is
 //! published, and [`relabel`](Handoff::relabel) replaces a reason it holds. The
-//! audio end reads it with [`Rt::away`], one load, so it never sees a mark
+//! audio end reads it with [`AudioEnd::away`], one load, so it never sees a mark
 //! without its reason. A read that finds the cell clear after a recall finds
 //! the lent value on offer at its next poll. The audio end never writes the
 //! cell (a stale recall cleared at a poll leaves the reason owed until the
@@ -307,13 +307,13 @@ impl<T, W: AtomicWord> std::fmt::Debug for Handoff<T, W> {
 /// The audio end of a [`handoff`]: holds the value it was lent and trades it
 /// at [`poll`](Self::poll), between blocks.
 ///
-/// It is dropped on the control side (a graph node's retirement path does),
+/// It is dropped on the control side (the retirement path of whatever owns it does),
 /// and a debug build panics when this end drops inside an audio block. A value
 /// it holds then goes back to the control end as it is, which
 /// [`Handoff::take`] yields: this end never destroys what it was lent. The
 /// holder that wants the value destroyed takes it out first
 /// ([`take_held`](Self::take_held)).
-pub struct Rt<T, W: AtomicWord = ()> {
+pub struct AudioEnd<T, W: AtomicWord = ()> {
     _control: ControlDrop<Self>,
     shared: Arc<Shared<T, W>>,
     held: Option<T>,
@@ -323,21 +323,21 @@ pub struct Rt<T, W: AtomicWord = ()> {
 /// neither end allocates after it. Its recalls say nothing: [`handoff_with_reason`] is
 /// the pair whose recalls give a reason.
 #[must_use]
-pub fn handoff<T: Send>() -> (Handoff<T>, Rt<T>) {
+pub fn handoff<T: Send>() -> (Handoff<T>, AudioEnd<T>) {
     ends()
 }
 
 /// A new handoff with nothing lent, over the reason `W` its recalls give
-/// ([`Handoff::recall`], [`Rt::away`]). The one allocation is here, on the control side;
+/// ([`Handoff::recall`], [`AudioEnd::away`]). The one allocation is here, on the control side;
 /// neither end allocates after it.
 #[must_use]
-pub fn handoff_with_reason<T: Send, W: AtomicWord>() -> (Handoff<T, W>, Rt<T, W>) {
+pub fn handoff_with_reason<T: Send, W: AtomicWord>() -> (Handoff<T, W>, AudioEnd<T, W>) {
     ends()
 }
 
 /// The two ends over one new shared state; `Send` is the caller's to ask (a
 /// unit test's value stays on its thread).
-fn ends<T, W: AtomicWord>() -> (Handoff<T, W>, Rt<T, W>) {
+fn ends<T, W: AtomicWord>() -> (Handoff<T, W>, AudioEnd<T, W>) {
     let shared = Arc::new(Shared {
         state: AtomicU32::new(EMPTY),
         away: AtomicCell::new(Away(None)),
@@ -348,7 +348,7 @@ fn ends<T, W: AtomicWord>() -> (Handoff<T, W>, Rt<T, W>) {
         Handoff {
             shared: Arc::clone(&shared),
         },
-        Rt {
+        AudioEnd {
             _control: ControlDrop::new(),
             shared,
             held: None,
@@ -364,7 +364,7 @@ impl<T, W: AtomicWord> Handoff<T, W> {
     /// `value`, back, when the slot is not empty (an earlier offer the audio
     /// end has not taken, or a returned value not yet [`take`](Self::take)n),
     /// while a recall is raised, or once the audio end is gone
-    /// ([`borrower_gone`](Self::borrower_gone)): nothing would take the offer.
+    /// ([`audio_end_gone`](Self::audio_end_gone)): nothing would take the offer.
     /// A lend never clears a recall: the audio end
     /// may still hold the value it was for, and a lend that cleared it would
     /// leave that value running with nothing asking for it. The audio end
@@ -394,7 +394,7 @@ impl<T, W: AtomicWord> Handoff<T, W> {
     /// recall at its next poll, so a lend after a withdrawal is refused until
     /// then.
     ///
-    /// `why` is what [`Rt::away`] reads from now until the next lend, whether
+    /// `why` is what [`AudioEnd::away`] reads from now until the next lend, whether
     /// the value is withdrawn here or asked back from the audio end. It is
     /// stored before the recall is raised, so an audio end that returns the
     /// value at a poll the recall reached reads it.
@@ -410,7 +410,7 @@ impl<T, W: AtomicWord> Handoff<T, W> {
     }
 
     /// Replaces the reason of a recall, while the value is away (recalled and
-    /// not lent since): the Processor may be on the audio end, in flight or
+    /// not lent since): the value may be on the audio end, in flight or
     /// here. Nothing is lent or recalled by it, and with no recall to relabel
     /// (never recalled, or a lend since) it does nothing, so a reason never
     /// outlives the lend that cleared it.
@@ -429,7 +429,7 @@ impl<T, W: AtomicWord> Handoff<T, W> {
     /// audio end that returned its value holds none to leave behind. One that
     /// answered a recall and was then dropped yields
     /// [`Recalled`](Handback::Recalled), with
-    /// [`borrower_gone`](Self::borrower_gone) true.
+    /// [`audio_end_gone`](Self::audio_end_gone) true.
     pub fn take(&mut self) -> Option<Handback<T>> {
         let state = self.shared.state.load(Ordering::Acquire);
         if state & SLOT == RETURNED {
@@ -455,15 +455,15 @@ impl<T, W: AtomicWord> Handoff<T, W> {
     /// Whether the audio end was dropped. A lend is refused from then on, and
     /// what that end held, if anything, is [`take`](Self::take)n.
     #[must_use]
-    pub fn borrower_gone(&self) -> bool {
+    pub fn audio_end_gone(&self) -> bool {
         self.shared.state.load(Ordering::Acquire) & GONE != 0
     }
 }
 
-impl<T, W: AtomicWord> Rt<T, W> {
+impl<T, W: AtomicWord> AudioEnd<T, W> {
     /// Between blocks: takes a value on offer if this end holds none, and
     /// returns the one it holds if a recall is raised, calling `last` on it
-    /// first (a Processor's `stop`). Then the value this end holds, if any.
+    /// first (an audio processor's `stop`). Then the value this end holds, if any.
     ///
     /// Wait-free: a few atomic operations and at most one move each way. It
     /// does not allocate, and drops nothing (a value leaves only into the
@@ -527,7 +527,7 @@ impl<T, W: AtomicWord> Rt<T, W> {
     }
 }
 
-impl<T, W: AtomicWord> Drop for Rt<T, W> {
+impl<T, W: AtomicWord> Drop for AudioEnd<T, W> {
     fn drop(&mut self) {
         let mut marks = GONE;
         if let Some(value) = self.held.take() {
@@ -545,9 +545,9 @@ impl<T, W: AtomicWord> Drop for Rt<T, W> {
     }
 }
 
-impl<T, W: AtomicWord> std::fmt::Debug for Rt<T, W> {
+impl<T, W: AtomicWord> std::fmt::Debug for AudioEnd<T, W> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Rt")
+        f.debug_struct("AudioEnd")
             .field("holds", &self.held.is_some())
             .finish_non_exhaustive()
     }
