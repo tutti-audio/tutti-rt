@@ -158,6 +158,9 @@ impl Parker {
     fn park_until(&mut self, pending: impl FnOnce() -> bool, timeout: Option<Duration>) {
         self.bind();
         self.arm(true, Ordering::Release);
+        // Disarms on return and on a panic out of `pending`, so `parked` never
+        // outlives the park.
+        let _disarm = Disarm(&self.inner.parked);
         // Pairs with the fence in `unpark`: a write published before it is
         // seen by `pending`; one published after finds `parked` set and
         // unparks (an unpark before the park makes it return).
@@ -169,7 +172,6 @@ impl Parker {
                 _ => park(),
             }
         }
-        self.arm(false, Ordering::Relaxed);
     }
 
     /// Binds the first parking thread, and refuses any other. Runs before
@@ -196,6 +198,16 @@ impl Parker {
     /// execution of the swap has). Only the parker's cold path pays for it.
     fn arm(&self, parked: bool, order: Ordering) {
         self.inner.parked.swap(parked, order);
+    }
+}
+
+/// Clears `parked` when dropped: the parker's disarm, which a panic in the
+/// `pending` closure also reaches. A swap, as in [`Parker::arm`].
+struct Disarm<'a>(&'a AtomicBool);
+
+impl Drop for Disarm<'_> {
+    fn drop(&mut self) {
+        self.0.swap(false, Ordering::Relaxed);
     }
 }
 
@@ -312,6 +324,19 @@ mod tests {
         let (unparker, mut parker) = parker();
         parker.park(|| true);
         assert!(!unparker.is_parked());
+    }
+
+    /// A panic in `pending` disarms the parker: it is not parked, so an
+    /// unpark reports `false`.
+    #[test]
+    fn a_panicking_pending_leaves_the_parker_disarmed() {
+        let (unparker, mut parker) = parker();
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            parker.park(|| panic!("pending panics"));
+        }));
+        assert!(panic.is_err());
+        assert!(!unparker.is_parked());
+        assert!(!unparker.unpark());
     }
 
     /// A park from a thread other than the first park's panics, naming the
