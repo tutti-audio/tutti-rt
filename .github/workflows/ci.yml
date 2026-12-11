@@ -15,3 +15,16 @@ jobs:
       - run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+  loom:
+    runs-on: ubuntu-latest
+    # A model that stops terminating fails here.
+    timeout-minutes: 20
+    env:
+      RUSTFLAGS: --cfg loom
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      # `--cfg loom` changes what the lints see, and no other job compiles it.
+      - run: cargo clippy --locked -p rt-wait --all-targets -- -D warnings
+      # Unbounded: the variant the model guards against needs 4 preemptions.
+      - run: cargo test --locked -p rt-wait --release --test parker_loom
