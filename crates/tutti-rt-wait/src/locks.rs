@@ -15,7 +15,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use rt_scope::RtScope;
+use tutti_rt_scope::RtScope;
 
 /// A mutual-exclusion lock whose [`lock`](Self::lock) refuses to wait inside an
 /// audio block.
@@ -33,7 +33,7 @@ use rt_scope::RtScope;
 /// # Examples
 ///
 /// ```
-/// use rt_wait::Mutex;
+/// use tutti_rt_wait::Mutex;
 ///
 /// let counter = Mutex::new(0);
 /// *counter.lock() += 1;
@@ -113,7 +113,7 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for Mutex<T> {
 /// # Examples
 ///
 /// ```
-/// use rt_wait::RwLock;
+/// use tutti_rt_wait::RwLock;
 ///
 /// let live = RwLock::new(true);
 /// *live.write() = false;
@@ -174,7 +174,7 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for RwLock<T> {
 /// # Examples
 ///
 /// ```
-/// use rt_wait::{Condvar, Mutex};
+/// use tutti_rt_wait::{Condvar, Mutex};
 ///
 /// let ready = Mutex::new(true);
 /// let signal = Condvar::new();

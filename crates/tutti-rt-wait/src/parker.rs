@@ -77,7 +77,7 @@ pub struct Unparker {
 /// ```
 /// use std::sync::Arc;
 /// use std::sync::atomic::{AtomicBool, Ordering};
-/// use rt_wait::parker;
+/// use tutti_rt_wait::parker;
 ///
 /// let (unparker, mut parker) = parker();
 /// let work = Arc::new(AtomicBool::new(false));
@@ -167,7 +167,7 @@ impl Unparker {
         // read-modify-write on a line the parker owns.
         if inner.parked.load(Ordering::Relaxed) && inner.parked.swap(false, Ordering::Acquire) {
             if let Some(t) = inner.thread.get() {
-                rt_scope::sanctioned(|| t.unpark());
+                tutti_rt_scope::sanctioned(|| t.unpark());
             }
             return true;
         }

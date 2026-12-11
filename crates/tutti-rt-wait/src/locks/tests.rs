@@ -2,7 +2,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 use super::{Condvar, Mutex, RwLock};
-use rt_scope::RtScope;
+use tutti_rt_scope::RtScope;
 
 fn panic_text(result: std::thread::Result<()>) -> String {
     let payload = result.expect_err("the call panicked");
