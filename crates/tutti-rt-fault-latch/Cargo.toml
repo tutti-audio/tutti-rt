@@ -1,0 +1,25 @@
+[package]
+name = "tutti-rt-fault-latch"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "A flag a producer raises when it stops for good, read in the order that never hides an item pushed before the raise"
+license.workspace = true
+repository.workspace = true
+keywords = ["audio", "real-time", "lock-free"]
+categories = ["multimedia::audio", "concurrency"]
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# `tests/realtime.rs` raises and drains inside an `RtScope`.
+tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
+
+[features]
+rtsan = ["tutti-rt-scope/rtsan"]
+
+# Under `--cfg loom` the flag word is loom's, so `tests/fault_latch_loom.rs`
+# checks the shipped code.
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
