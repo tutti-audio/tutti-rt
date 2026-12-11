@@ -11,7 +11,7 @@ impl Drop for Counted {
 
 // `Counted` holds an `Rc`, which is not `Send`; these tests stay on one thread
 // and reach the ends' methods, which ask nothing of `T`.
-fn pair<T>() -> (Handoff<T>, Rt<T>) {
+fn pair<T>() -> (Handoff<T>, AudioEnd<T>) {
     ends()
 }
 
@@ -232,9 +232,9 @@ fn a_dropped_audio_end_returns_what_it_holds() {
     let (mut hand, mut rt) = pair::<(Counted, bool)>();
     assert!(hand.lend((Counted(drops.clone()), false)).is_ok());
     assert!(rt.poll(|v| v.1 = true).is_some());
-    assert!(!hand.borrower_gone());
+    assert!(!hand.audio_end_gone());
     drop(rt);
-    assert!(hand.borrower_gone());
+    assert!(hand.audio_end_gone());
     assert_eq!(drops.get(), 0, "the drop destroys nothing");
     let Some(Handback::Dropped(back)) = hand.take() else {
         panic!("the held value comes back as dropped");
@@ -278,7 +278,7 @@ fn a_value_taken_out_of_the_audio_end_does_not_go_back() {
 /// inside an audio block.
 #[cfg(debug_assertions)]
 #[test]
-#[should_panic(expected = "Rt<u32> dropped on the audio thread")]
+#[should_panic(expected = "AudioEnd<u32> dropped on the audio thread")]
 fn the_audio_end_dropped_in_a_block_panics() {
     let (_hand, rt) = handoff::<u32>();
     let _inside = tutti_rt_scope::RtScope::enter();

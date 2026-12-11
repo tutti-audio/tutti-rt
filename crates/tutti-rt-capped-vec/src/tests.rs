@@ -1,16 +1,16 @@
 use super::*;
 
-/// The push past the cap is refused, keeps the run unchanged and latches the
-/// flag; `clear` empties the run and resets the flag with the cap intact.
+/// The push past the cap is refused, keeps the run unchanged and counts it;
+/// `clear` empties the run and resets the count with the cap intact.
 #[test]
-fn a_push_past_the_cap_is_refused_and_latched_until_clear() {
+fn a_push_past_the_cap_is_refused_and_counted_until_clear() {
     let mut v = CappedVec::with_capacity(3);
     assert_eq!(v.extend([1, 2, 3, 4, 5]), 3, "the cap stops the extend");
     assert_eq!(v.as_slice(), &[1, 2, 3]);
-    assert!(v.is_full() && v.is_overflowed());
+    assert!(v.is_full() && v.refused() > 0);
     assert_eq!(v.remaining(), 0);
     v.clear();
-    assert!(v.is_empty() && !v.is_overflowed());
+    assert!(v.is_empty() && v.refused() == 0);
     assert_eq!((v.capacity(), v.remaining()), (3, 3));
 }
 
@@ -28,62 +28,46 @@ fn filling_and_clearing_never_reallocate() {
     }
 }
 
-/// The refused push drops its item there and then: a value refused at the cap
-/// is not kept anywhere.
-#[test]
-fn a_refused_push_drops_its_item() {
-    use std::rc::Rc;
-    let item = Rc::new(());
-    let mut v = CappedVec::with_capacity(1);
-    assert!(v.push(Rc::clone(&item)));
-    assert!(!v.push(Rc::clone(&item)));
-    assert_eq!(
-        Rc::strong_count(&item),
-        2,
-        "the original and the one stored"
-    );
-}
-
 /// A cap of zero refuses the first push.
 #[test]
 fn a_zero_cap_refuses_every_push() {
     let mut v = CappedVec::with_capacity(0);
-    assert!(!v.push(1u8));
-    assert!(v.is_overflowed() && v.is_empty() && v.is_full());
+    assert!(v.push_within_capacity(1u8).is_err());
+    assert!(v.refused() > 0 && v.is_empty() && v.is_full());
 }
 
-/// `mark_overflowed` latches the flag without changing the run.
+/// `count_refused` adds one to the count without changing the run.
 #[test]
-fn mark_overflowed_latches_without_pushing() {
+fn count_refused_latches_without_pushing() {
     let mut v = CappedVec::with_capacity(4);
-    assert!(v.push('a'));
-    v.mark_overflowed();
-    assert!(v.is_overflowed());
+    assert!(v.push_within_capacity('a').is_ok());
+    v.count_refused();
+    assert_eq!(v.refused(), 1);
     assert_eq!(v.as_slice(), &['a']);
 }
 
-/// `pop` takes the last item and leaves the overflow flag latched.
+/// `pop` takes the last item and leaves the refusal count.
 #[test]
-fn pop_takes_the_last_item_and_keeps_the_flag() {
+fn pop_takes_the_last_item_and_keeps_the_count() {
     let mut v = CappedVec::with_capacity(2);
     assert_eq!(v.pop(), None);
     v.extend([1, 2, 3]);
     assert_eq!(v.pop(), Some(2));
     assert_eq!(v.as_slice(), &[1]);
-    assert!(v.is_overflowed(), "still latched");
+    assert!(v.refused() > 0, "the count stays");
 }
 
-/// A refused `push_within_capacity` returns the very item, undropped, latches
-/// the flag, and leaves the run as it was; an accepted one is `Ok`.
+/// A refused `push_within_capacity` returns the very item, undropped, counts
+/// it, and leaves the run as it was; an accepted one is `Ok`.
 #[test]
 fn push_within_capacity_hands_a_refused_item_back() {
     use std::rc::Rc;
     let item = Rc::new(());
     let mut v = CappedVec::with_capacity(1);
     assert_eq!(v.push_within_capacity(Rc::clone(&item)), Ok(()));
-    assert!(!v.is_overflowed());
+    assert!(v.refused() == 0);
     let back = v.push_within_capacity(Rc::clone(&item)).unwrap_err();
-    assert!(v.is_overflowed());
+    assert!(v.refused() > 0);
     assert_eq!(v.len(), 1);
     assert_eq!(Rc::strong_count(&item), 3, "original, stored, handed back");
     drop(back);
@@ -101,7 +85,13 @@ fn drain_yields_in_order_and_keeps_the_storage() {
     assert_eq!(v.as_slice(), &[1, 4]);
     assert_eq!(v.drain(..).collect::<Vec<_>>(), [1, 4]);
     assert!(v.is_empty());
-    assert!(v.push(9) && v.push(8) && v.push(7) && v.push(6) && !v.push(5));
+    assert!(
+        v.push_within_capacity(9).is_ok()
+            && v.push_within_capacity(8).is_ok()
+            && v.push_within_capacity(7).is_ok()
+            && v.push_within_capacity(6).is_ok()
+            && v.push_within_capacity(5).is_err()
+    );
     assert_eq!(v.as_slice().as_ptr(), storage);
 }
 
@@ -110,7 +100,7 @@ fn drain_yields_in_order_and_keeps_the_storage() {
 fn the_default_has_a_zero_cap() {
     let mut v: CappedVec<u8> = CappedVec::default();
     assert_eq!(v.capacity(), 0);
-    assert!(!v.push(1));
+    assert!(v.push_within_capacity(1).is_err());
 }
 
 /// `refused` counts one per refused `push`, one per refused
@@ -120,9 +110,9 @@ fn the_default_has_a_zero_cap() {
 fn refused_counts_every_item_each_way_it_is_turned_away() {
     let mut v = CappedVec::with_capacity(2);
     assert_eq!(v.refused(), 0);
-    assert!(v.push(1) && v.push(2));
+    assert!(v.push_within_capacity(1).is_ok() && v.push_within_capacity(2).is_ok());
     assert_eq!(v.refused(), 0, "pushes that fit are not refused");
-    assert!(!v.push(3));
+    assert!(v.push_within_capacity(3).is_err());
     assert_eq!(v.refused(), 1);
     assert_eq!(v.push_within_capacity(4), Err(4));
     assert_eq!(v.refused(), 2);
@@ -131,7 +121,7 @@ fn refused_counts_every_item_each_way_it_is_turned_away() {
     assert_eq!(v.as_slice(), &[1, 2]);
     v.clear();
     assert_eq!(v.refused(), 0);
-    assert!(!v.is_overflowed());
+    assert!(v.refused() == 0);
 }
 
 /// An extend of an endless iterator stops at the cap and returns.
@@ -139,7 +129,7 @@ fn refused_counts_every_item_each_way_it_is_turned_away() {
 fn extending_an_endless_iterator_stops_at_the_cap() {
     let mut v = CappedVec::with_capacity(3);
     assert_eq!(v.extend(std::iter::repeat(1)), 3);
-    assert!(v.is_overflowed());
+    assert!(v.refused() > 0);
 }
 
 /// An extend that is partly taken counts only the items past the cap.
@@ -148,11 +138,11 @@ fn a_partial_extend_counts_only_the_items_past_the_cap() {
     let mut v = CappedVec::with_capacity(3);
     assert_eq!(v.extend(0..5), 3);
     assert_eq!(v.refused(), 2);
-    assert!(v.is_overflowed());
+    assert!(v.refused() > 0);
 }
 
 /// An insert shifts the later items up one, a full collection hands the item
-/// back and latches the flag, and the storage never moves.
+/// back and counts it, and the storage never moves.
 #[test]
 fn insert_within_capacity_shifts_and_refuses_at_the_cap() {
     let mut v = CappedVec::with_capacity(4);
@@ -160,10 +150,10 @@ fn insert_within_capacity_shifts_and_refuses_at_the_cap() {
     let storage = v.as_slice().as_ptr();
     assert_eq!(v.insert_within_capacity(1, 20), Ok(()));
     assert_eq!(v.as_slice(), &[10, 20, 30, 40]);
-    assert!(!v.is_overflowed());
+    assert!(v.refused() == 0);
     assert_eq!(v.insert_within_capacity(0, 5), Err(5));
     assert_eq!(v.as_slice(), &[10, 20, 30, 40]);
-    assert!(v.is_overflowed());
+    assert!(v.refused() > 0);
     assert_eq!(v.as_slice().as_ptr(), storage);
 }
 
@@ -199,14 +189,14 @@ fn an_insert_past_len_panics_even_when_full() {
 }
 
 /// `truncate`, `swap_remove` and `remove` take items out without touching the
-/// storage, the cap or a latched refusal: `swap_remove` fills the hole with the
+/// storage, the cap or a counted refusal: `swap_remove` fills the hole with the
 /// last item, `remove` shifts the rest down, and a `truncate` past `len` keeps
 /// everything.
 #[test]
-fn removing_items_keeps_the_storage_the_cap_and_the_flag() {
+fn removing_items_keeps_the_storage_the_cap_and_the_count() {
     let mut v = CappedVec::with_capacity(5);
     v.extend([1, 2, 3, 4, 5, 6]);
-    assert!(v.is_overflowed());
+    assert!(v.refused() > 0);
     let storage = v.as_slice().as_ptr();
     assert_eq!(v.swap_remove(1), 2);
     assert_eq!(v.as_slice(), &[1, 5, 3, 4]);
@@ -217,7 +207,7 @@ fn removing_items_keeps_the_storage_the_cap_and_the_flag() {
     v.truncate(1);
     assert_eq!(v.as_slice(), &[1]);
     assert_eq!((v.capacity(), v.remaining()), (5, 4));
-    assert!(v.is_overflowed(), "a removal does not undo a refusal");
+    assert!(v.refused() > 0, "a removal does not undo a refusal");
     assert_eq!(v.as_slice().as_ptr(), storage);
 }
 
@@ -234,11 +224,11 @@ fn a_swap_remove_at_len_panics() {
 #[test]
 fn a_slice_that_fits_is_copied_whole() {
     let mut v = CappedVec::with_capacity(5);
-    assert!(v.push(9));
+    assert!(v.push_within_capacity(9).is_ok());
     assert_eq!(v.extend_from_slice(&[1, 2, 3, 4]), 4);
     assert_eq!(v.as_slice(), &[9, 1, 2, 3, 4]);
     assert_eq!(v.refused(), 0);
-    assert!(!v.is_overflowed());
+    assert!(v.refused() == 0);
 }
 
 /// A slice that fits in part is copied up to the cap, and the rest counted.
@@ -248,7 +238,7 @@ fn a_slice_that_fits_in_part_is_cut_and_counted() {
     assert_eq!(v.extend_from_slice(&[1, 2, 3, 4, 5]), 3);
     assert_eq!(v.as_slice(), &[1, 2, 3]);
     assert_eq!(v.refused(), 2);
-    assert!(v.is_overflowed());
+    assert!(v.refused() > 0);
     assert_eq!(v.extend_from_slice(&[6]), 0);
     assert_eq!(v.refused(), 3);
 }
@@ -258,7 +248,7 @@ fn a_slice_that_fits_in_part_is_cut_and_counted() {
 fn an_empty_slice_changes_nothing() {
     let mut v: CappedVec<u32> = CappedVec::with_capacity(2);
     assert_eq!(v.extend_from_slice(&[]), 0);
-    assert!(v.is_empty() && !v.is_overflowed());
+    assert!(v.is_empty() && v.refused() == 0);
 }
 
 /// Copying slices block after block keeps the one allocation made at

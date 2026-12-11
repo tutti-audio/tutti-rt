@@ -2,18 +2,26 @@
 
 use crate::{Bells, Shared};
 
-impl Bells {
-    /// An empty set. There is no thread to tick it: the caller runs
-    /// [`Bells::tick`].
-    pub fn new() -> Self {
-        let (shared, _parker) = Self::shared();
-        Self { shared }
+/// The tick of a [`Bells`] where no thread can start: there is none, so no
+/// value of this type exists and [`Bells::new`] returns `None` for it. The
+/// caller runs [`Bells::tick`] instead.
+#[derive(Debug)]
+pub enum Tick {}
+
+impl Tick {
+    /// Runs the tick on this thread. Unreachable here, as no `Tick` is made.
+    pub fn run(self) {
+        match self {}
     }
 }
 
-impl Default for Bells {
-    fn default() -> Self {
-        Self::new()
+impl Bells {
+    /// An empty set and no [`Tick`]: there is no thread to run one, so the
+    /// caller runs [`Bells::tick`]. On a target where a thread can start the
+    /// tick is `Some`.
+    pub fn new() -> (Self, Option<Tick>) {
+        let (shared, _parker) = Self::shared();
+        (Self { shared }, None)
     }
 }
 
