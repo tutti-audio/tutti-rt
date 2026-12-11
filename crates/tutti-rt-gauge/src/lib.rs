@@ -1,8 +1,8 @@
 //! [`Gauge`] and [`Counter`]: a reading the audio thread writes and any thread
 //! reads, as a level that moves both ways or a count that only grows.
 //!
-//! A node measures something (a gain reduction, a lock, a count of dropped
-//! events) and the app reads it. The two shapes share one cell: the value in
+//! Audio code measures something (a gain reduction, a lock, a count of
+//! dropped events) and a control thread or UI reads it. The two shapes share one cell: the value in
 //! one atomic word and a flag the writer raises when it is gone. The word is
 //! an `AtomicU64` holding the value's [`AtomicWord`] encoding, with the flag beside it.
 //!
@@ -23,8 +23,8 @@
 //! allocation, no lock, no wait. The cell is allocated once, on the control
 //! side, by [`gauge()`] or [`counter()`].
 //!
-//! **Freeing.** A writer lives in its node, and a node is retired and dropped
-//! on the control side, so the audio thread never drops the last handle on the
+//! **Freeing.** A writer lives in the audio-side object that measures, and
+//! that object is dropped on the control side, so the audio thread never drops the last handle on the
 //! cell and never frees it, even when every reader went first.
 //!
 //! The cell knows no reading: `U` is whatever the owner of the measurement
@@ -247,7 +247,7 @@ impl Shared {
 /// A level that moves both ways, read by any thread.
 ///
 /// `Clone`: every clone reads the same cell. A measurement is a reading the
-/// node writes, never a control the app sets.
+/// audio code writes, never a control another thread sets.
 ///
 /// ```
 /// use tutti_rt_gauge::gauge;
