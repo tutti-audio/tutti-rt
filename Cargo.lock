@@ -454,6 +454,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-rt-fault-latch"
+version = "0.1.0"
+dependencies = [
+ "loom",
+ "tutti-rt-scope",
+]
+
+[[package]]
 name = "tutti-rt-gauge"
 version = "0.1.0"
 dependencies = [
@@ -500,6 +508,14 @@ name = "tutti-rt-parallel"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "loom",
+ "tutti-rt-scope",
+]
+
+[[package]]
+name = "tutti-rt-request-flags"
+version = "0.1.0"
+dependencies = [
  "loom",
  "tutti-rt-scope",
 ]
