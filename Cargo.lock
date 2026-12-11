@@ -407,6 +407,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-rt-bells"
+version = "0.1.0"
+dependencies = [
+ "loom",
+ "tutti-rt-parker",
+ "tutti-rt-scope",
+]
+
+[[package]]
 name = "tutti-rt-claim"
 version = "0.1.0"
 dependencies = [
@@ -429,6 +438,14 @@ name = "tutti-rt-parallel"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "loom",
+ "tutti-rt-scope",
+]
+
+[[package]]
+name = "tutti-rt-parker"
+version = "0.1.0"
+dependencies = [
  "loom",
  "tutti-rt-scope",
 ]
