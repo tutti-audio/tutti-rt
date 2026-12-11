@@ -1,0 +1,30 @@
+[package]
+name = "tutti-rt-parallel"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "One audio block's work across threads: a task graph and a job gate the audio thread joins without a lock"
+license.workspace = true
+repository.workspace = true
+keywords = ["audio", "real-time", "parallel", "lock-free"]
+categories = ["multimedia::audio", "concurrency"]
+
+[lints]
+workspace = true
+
+[features]
+rtsan = ["tutti-rt-scope/rtsan"]
+
+[dependencies]
+# The caller's yield is sanctioned: a scope's checks pass it.
+tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
+
+# Under `--cfg loom` the atomics, the job cell, the spin and the yield are
+# loom's, so the models check the shipped code.
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
+
+# `tests/spin_starvation.rs` (an ignored probe) pins its threads to one core
+# and sets their scheduling policy: `sched_setaffinity`, `pthread_setschedparam`.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
