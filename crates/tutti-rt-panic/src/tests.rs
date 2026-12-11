@@ -55,25 +55,28 @@ fn a_returning_body_answers_ran_and_leaves_the_fuse_whole() {
     assert!(!fuse.is_blown());
 }
 
-/// **The first panic answers `Blew`, and no later call runs its body**:
-/// every call after it answers `Blown`.
+/// **The first panic answers `Panicked`, and no later call runs its body**:
+/// every call after it answers `Skipped`.
 #[test]
 fn the_first_panic_blows_the_fuse_and_later_bodies_do_not_run() {
     let fuse = Fuse::new();
     assert_eq!(
         fuse.run(|| -> u32 { panic!("a bug in the callback") }),
-        Fused::Blew
+        Fused::Panicked
     );
-    assert!(fuse.is_blown(), "the call that answered Blew has blown it");
+    assert!(
+        fuse.is_blown(),
+        "the call that answered Panicked has blown it"
+    );
 
     let mut ran = false;
-    assert_eq!(fuse.run(|| ran = true), Fused::Blown);
-    assert_eq!(fuse.run(|| -> u32 { panic!("never runs") }), Fused::Blown);
+    assert_eq!(fuse.run(|| ran = true), Fused::Skipped);
+    assert_eq!(fuse.run(|| -> u32 { panic!("never runs") }), Fused::Skipped);
     assert!(!ran, "a blown fuse runs no body");
 }
 
-/// **One `Blew` per fuse**: of bodies that panic side by side on several
-/// threads, exactly one call answers `Blew` and the rest `Blown`.
+/// **One `Panicked` per fuse**: of bodies that panic side by side on several
+/// threads, exactly one call answers `Panicked` and the rest `Skipped`.
 #[test]
 fn bodies_that_panic_side_by_side_blow_the_fuse_once() {
     use std::sync::{Arc, Barrier};
@@ -92,7 +95,7 @@ fn bodies_that_panic_side_by_side_blow_the_fuse_once() {
             })
             .collect();
         let answers: Vec<Fused<u32>> = threads.into_iter().map(|t| t.join().unwrap()).collect();
-        let blew = answers.iter().filter(|a| **a == Fused::Blew).count();
+        let blew = answers.iter().filter(|a| **a == Fused::Panicked).count();
         assert_eq!(blew, 1, "{answers:?}");
     }
 }
@@ -116,6 +119,6 @@ fn a_payload_whose_drop_panics_stays_inside_the_guard() {
     let fuse = Fuse::new();
     assert_eq!(
         fuse.run(|| -> u32 { std::panic::panic_any(Bomb) }),
-        Fused::Blew
+        Fused::Panicked
     );
 }
