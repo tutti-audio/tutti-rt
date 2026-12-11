@@ -1,0 +1,21 @@
+[package]
+name = "rt-scope"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "A per-thread marker for \"this code is inside an audio callback\", with debug checks for a drop or a wait inside it"
+license.workspace = true
+repository.workspace = true
+keywords = ["audio", "real-time", "realtime"]
+categories = ["multimedia::audio", "concurrency"]
+
+[lints]
+workspace = true
+
+[features]
+# Each guard also holds LLVM's RealtimeSanitizer region (Linux and macOS), so a C
+# `malloc`, a pthread lock or file I/O inside the scope aborts with its stack.
+rtsan = ["dep:rtsan-standalone"]
+
+[target.'cfg(unix)'.dependencies]
+rtsan-standalone = { version = "=0.3.0", optional = true }

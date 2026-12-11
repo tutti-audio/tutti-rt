@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+# The pinned toolchain's minor (`rust-toolchain.toml`); the two move together.
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tutti-audio/tutti-rt"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+
+# `cfg(loom)` (the loom models) and `cfg(docsrs)` (docs.rs) are set from outside the build.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)', 'cfg(docsrs)'] }
+missing_docs = "warn"
+missing_debug_implementations = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+debug_assert_with_mut_call = "warn"
