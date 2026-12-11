@@ -14,7 +14,7 @@ fn helpers_join_and_the_caller_waits_for_them() {
         .map(|_| {
             let (gate, stop) = (Arc::clone(&gate), Arc::clone(&stop));
             std::thread::spawn(move || {
-                let mut served = 0;
+                let mut served = Served::default();
                 while !stop.load(Ordering::Relaxed) {
                     gate.help(&mut served);
                     std::hint::spin_loop();
@@ -121,7 +121,7 @@ fn run_waits_for_a_helper_still_inside() {
     let left = AtomicBool::new(false);
     std::thread::scope(|s| {
         s.spawn(|| {
-            let mut served = 0;
+            let mut served = Served::default();
             let deadline = Instant::now() + Duration::from_secs(10);
             while !gate.help(&mut served) && Instant::now() < deadline {
                 std::hint::spin_loop();
@@ -171,7 +171,7 @@ fn a_panicking_caller_share_waits_for_a_helper_still_inside() {
     let left = AtomicBool::new(false);
     std::thread::scope(|s| {
         s.spawn(|| {
-            let mut served = 0;
+            let mut served = Served::default();
             let deadline = Instant::now() + Duration::from_secs(10);
             while !gate.help(&mut served) && Instant::now() < deadline {
                 std::hint::spin_loop();
@@ -243,7 +243,7 @@ fn a_panicking_helper_job_still_leaves() {
     let helper = {
         let gate = Arc::clone(&gate);
         std::thread::spawn(move || {
-            let mut served = 0;
+            let mut served = Served::default();
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 while !gate.help(&mut served) {
                     std::hint::spin_loop();
@@ -289,7 +289,7 @@ fn a_panicking_opened_callback_closes_the_gate() {
 #[test]
 fn every_generation_hands_a_helper_an_index() {
     let gate = JobGate::new(2, waits());
-    let served = std::sync::Mutex::new(0u64);
+    let served = std::sync::Mutex::new(Served::default());
     for generation in 0..3 {
         let mask = AtomicUsize::new(0);
         assert!(gate.run(

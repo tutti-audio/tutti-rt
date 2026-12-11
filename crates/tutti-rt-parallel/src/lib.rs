@@ -24,6 +24,6 @@ mod spin;
 mod sync;
 mod task_graph;
 
-pub use job_gate::JobGate;
+pub use job_gate::{JobGate, Served};
 pub use spin::BlockWaits;
-pub use task_graph::{Participant, TaskGraph};
+pub use task_graph::{Participant, TaskGraph, TaskGraphError, TaskId};
