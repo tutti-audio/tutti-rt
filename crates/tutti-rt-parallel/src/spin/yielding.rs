@@ -1,6 +1,7 @@
 //! The caller's wait where it yields its core: Linux and Android, and loom
 //! (whose budget is a count).
 
+#[cfg(not(loom))]
 use std::time::Duration;
 
 use crate::sync::{spin_loop, yield_now};

@@ -89,6 +89,13 @@ use loom::thread::yield_now;
 /// and the yield are `loom`'s, which schedule another thread alike, so the
 /// models run this code, the progress tracking included.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(
+    loom,
+    expect(
+        dead_code,
+        reason = "under loom both budgets are counts and no clock is read"
+    )
+)]
 pub struct BlockWaits {
     pub(crate) clock: fn() -> Duration,
     pub(crate) caller_yield_after: Duration,
