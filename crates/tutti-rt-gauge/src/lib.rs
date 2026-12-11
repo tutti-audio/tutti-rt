@@ -38,6 +38,36 @@
 //! attach a new writer to a closed cell, which starts from that value (a count
 //! goes on from its total), so a closed value is final only until a reopen.
 //!
+//! # Example
+//!
+//! ```
+//! use std::thread;
+//!
+//! use tutti_rt_gauge::{counter, gauge};
+//!
+//! // Built once, on the control side.
+//! let (mut level_writer, level) = gauge(0.0_f64);
+//! let (mut dropped_writer, dropped) = counter::<u64>();
+//!
+//! // The audio thread writes: no allocation, no lock, no wait.
+//! let audio = thread::spawn(move || {
+//!     for block in 0..4 {
+//!         level_writer.set(-6.0 + f64::from(block));
+//!         dropped_writer.add(2);
+//!     }
+//!     (level_writer, dropped_writer)
+//! });
+//!
+//! // Any thread reads, as often as it likes; a read takes nothing.
+//! let _now = (level.get(), dropped.get());
+//!
+//! // Writers drop here, on the control side, once the audio thread is done.
+//! let writers = audio.join().unwrap();
+//! drop(writers);
+//! assert!(level.is_closed() && dropped.is_closed());
+//! assert_eq!(level.get(), -3.0); // the latest value
+//! assert_eq!(dropped.get(), 8); // the cumulative count
+//! ```
 
 #![forbid(unsafe_code)]
 
@@ -588,3 +618,7 @@ impl<U: Count> std::fmt::Debug for Counter<U> {
 
 #[cfg(all(test, not(loom)))]
 mod tests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

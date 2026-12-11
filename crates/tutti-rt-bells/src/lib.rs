@@ -83,6 +83,46 @@
 //! A [`Bell`] holds an `Arc` of its bell's state, so the last clone to drop
 //! frees it: it is dropped on the control side, never on the audio thread (a
 //! debug build panics otherwise, as [`ControlDrop`] does for any such handle).
+//!
+//! # Example
+//!
+//! ```
+//! use std::pin::pin;
+//! use std::sync::Arc;
+//! use std::task::{Context, Poll, Wake, Waker};
+//! use std::thread;
+//!
+//! use tutti_rt_bells::Bells;
+//!
+//! /// A waker that unparks the thread blocked on the future.
+//! struct Unpark(thread::Thread);
+//!
+//! impl Wake for Unpark {
+//!     fn wake(self: Arc<Self>) {
+//!         self.0.unpark();
+//!     }
+//! }
+//!
+//! // The tick is a loop the caller runs on a thread of its own.
+//! let (bells, tick) = Bells::new();
+//! let tick = thread::spawn(move || tick.expect("this target can start a thread").run());
+//! let (bell, mut listener) = bells.bell();
+//!
+//! // The audio thread rings; it never touches the waker.
+//! let audio = thread::spawn(move || bell.ring());
+//!
+//! // A future waits for the ring (a real program awaits it on an executor).
+//! let waker = Waker::from(Arc::new(Unpark(thread::current())));
+//! let mut cx = Context::from_waker(&waker);
+//! let mut rung = pin!(listener.rung());
+//! while rung.as_mut().poll(&mut cx) == Poll::Pending {
+//!     thread::park();
+//! }
+//!
+//! audio.join().unwrap();
+//! drop(bells); // ends the tick
+//! tick.join().unwrap();
+//! ```
 
 #![forbid(unsafe_code)]
 
@@ -466,3 +506,7 @@ impl std::fmt::Debug for Ticker {
 // Its threads and `Arc`s are std's: the loom model is `tests/bells_loom.rs`.
 #[cfg(all(test, not(loom)))]
 mod tests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

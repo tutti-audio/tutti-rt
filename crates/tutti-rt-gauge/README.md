@@ -1,0 +1,59 @@
+# tutti-rt-gauge
+
+[![crates.io](https://img.shields.io/crates/v/tutti-rt-gauge.svg)](https://crates.io/crates/tutti-rt-gauge)
+[![docs.rs](https://docs.rs/tutti-rt-gauge/badge.svg)](https://docs.rs/tutti-rt-gauge)
+[![license](https://img.shields.io/crates/l/tutti-rt-gauge.svg)](#license)
+
+Readings an audio thread writes and any thread reads: a `Gauge` is a latest value (a level), a `Counter` is a count that only grows (dropped events), and a `Tally` is a count with many writers. Reading never blocks the writer, and writing never allocates, locks or waits.
+
+Reach for it to get a measurement out of audio code without a mutex:
+
+- One writer by type: it writes through `&mut self`, so there is no read-modify-write race.
+- A read is one atomic load per word and takes nothing: nothing resets on read.
+- A closed flag says when the writer is gone, and the last value is then final.
+- The cell is allocated once, on the control side, and the writer's drop is meant for the control side too.
+
+## Example
+
+```rust
+use std::thread;
+
+use tutti_rt_gauge::{counter, gauge};
+
+// Built once, on the control side.
+let (mut level_writer, level) = gauge(0.0_f64);
+let (mut dropped_writer, dropped) = counter::<u64>();
+
+// The audio thread writes: no allocation, no lock, no wait.
+let audio = thread::spawn(move || {
+    for block in 0..4 {
+        level_writer.set(-6.0 + f64::from(block));
+        dropped_writer.add(2);
+    }
+    (level_writer, dropped_writer)
+});
+
+// Any thread reads, as often as it likes; a read takes nothing.
+let _now = (level.get(), dropped.get());
+
+// Writers drop here, on the control side, once the audio thread is done.
+let writers = audio.join().unwrap();
+drop(writers);
+assert!(level.is_closed() && dropped.is_closed());
+assert_eq!(level.get(), -3.0); // the latest value
+assert_eq!(dropped.get(), 8); // the cumulative count
+```
+
+See the [documentation](https://docs.rs/tutti-rt-gauge) for the full API and its guarantees.
+
+Part of [tutti-rt](https://github.com/tutti-audio/tutti-rt): small crates for code that runs
+on an audio thread.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion
+in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
+without any additional terms or conditions.
