@@ -25,6 +25,27 @@
 //! the default hook formats the message and writes it to stderr, which locks
 //! and may allocate. A library installs no hook; an app that panics on its
 //! audio thread chooses its own.
+//!
+//! # Example
+//!
+//! ```
+//! use tutti_rt_gauge::tally;
+//! use tutti_rt_panic::{Fuse, Fused, PanicTally};
+//!
+//! // A callback that may be called again: a panic answers the fallback and is counted.
+//! let panics = tally::<u64>();
+//! let guard = PanicTally::new(panics.writer());
+//! assert_eq!(guard.run(-1, || 7), 7);
+//! assert_eq!(guard.run(-1, || panic!("a plugin callback went wrong")), -1);
+//! assert_eq!(panics.get(), 1);
+//!
+//! // A body whose owner stops after one panic: the first panic blows the fuse.
+//! let fuse = Fuse::new();
+//! assert_eq!(fuse.run(|| 1), Fused::Ran(1));
+//! assert_eq!(fuse.run(|| -> i32 { panic!("half-written state") }), Fused::Panicked);
+//! assert_eq!(fuse.run(|| 2), Fused::Skipped); // the body does not run again
+//! assert!(fuse.is_blown());
+//! ```
 
 #![forbid(unsafe_code)]
 
@@ -165,3 +186,7 @@ fn drop_payload(mut payload: Box<dyn core::any::Any + Send>) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

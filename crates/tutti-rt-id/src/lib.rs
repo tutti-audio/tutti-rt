@@ -41,3 +41,7 @@ extern crate self as tutti_rt_id;
 
 #[cfg(test)]
 mod derive_tests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

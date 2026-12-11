@@ -32,6 +32,42 @@
 //!
 //! The loom model in `tests/fault_latch_loom.rs` runs this code, with a loom ring
 //! standing in for the one the items travel through.
+//!
+//! # Example
+//!
+//! ```
+//! use std::sync::{Arc, mpsc};
+//! use std::thread;
+//!
+//! use tutti_rt_fault_latch::{Drained, FaultLatch};
+//!
+//! let latch = Arc::new(FaultLatch::<()>::new());
+//! let (tx, rx) = mpsc::channel();
+//!
+//! // A capture callback pushes frames, then raises the latch when its device goes away.
+//! let producer = {
+//!     let latch = Arc::clone(&latch);
+//!     thread::spawn(move || {
+//!         for frame in 0..3 {
+//!             tx.send(frame).unwrap();
+//!         }
+//!         latch.raise(());
+//!     })
+//! };
+//!
+//! // The consumer drains: the latch is read before the pop, so `Failed` is only
+//! // answered once every frame pushed before the raise has been taken.
+//! let mut got = Vec::new();
+//! loop {
+//!     match latch.drain(|| rx.try_recv().ok()) {
+//!         Drained::Item(frame) => got.push(frame),
+//!         Drained::Empty => thread::yield_now(), // the producer is late, not gone
+//!         Drained::Failed(()) => break,
+//!     }
+//! }
+//! producer.join().unwrap();
+//! assert_eq!(got, [0, 1, 2]);
+//! ```
 
 #![forbid(unsafe_code)]
 
@@ -250,3 +286,7 @@ mod tests {
         assert_eq!(latch.drain(|| None::<u8>), Drained::Failed(()));
     }
 }
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
