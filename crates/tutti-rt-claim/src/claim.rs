@@ -1,9 +1,8 @@
 //! The claim word: one atomic that grants either any number of shared claims
 //! or one exclusive claim, never both.
 //!
-//! [`AudioThreadCell`](crate::AudioThreadCell) has one, and every element of a
-//! [`ClaimTable`](crate::ClaimTable) has one. The `loom` models in
-//! `tests/cell_loom.rs` and `tests/split_loom.rs` run this code through both.
+//! Every element of a [`ClaimTable`](crate::ClaimTable) has one. The `loom`
+//! models in `tests/split_loom.rs` run this code.
 //!
 //! # The word
 //!

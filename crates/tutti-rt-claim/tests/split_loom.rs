@@ -15,8 +15,9 @@
 //!   loom data-race report);
 //! - **release → acquire** — whatever a claim's holder wrote is visible to the
 //!   next claimer (a missing `Acquire`/`Release` is a causality violation);
-//! - **a refused claim leaves the word as it found it** — after every thread
-//!   is done, each element can be claimed exclusively again.
+//! - **a refused claim writes nothing** — after every thread is done, each
+//!   element can be claimed exclusively again, and a refused reader never
+//!   refuses a later writer, however it is preempted.
 
 #![cfg(loom)]
 
@@ -180,5 +181,35 @@ fn a_refused_upgrade_keeps_its_claim_and_leaves_the_word_free() {
         let theirs = t.join().unwrap();
         let mut v = split.view(&held);
         assert_eq!(v.get_mut(0)[0].read(), mine + theirs);
+    });
+}
+
+/// A refused shared claim leaves nothing behind: once the writer it met
+/// releases, the writer's next claim is granted, wherever the refused reader
+/// is preempted. A reader that is granted keeps its claim for good
+/// (`mem::forget`), so a later refusal of the writer is then legitimate.
+#[test]
+fn a_refused_reader_never_refuses_a_later_writer() {
+    loom::model(|| {
+        let data: &'static mut [Elem] = leak([Elem::new()]);
+        let table = leak(ClaimTable::new(1));
+        let split: &'static SplitRw<'static, Elem> = leak(SplitRw::new(data, 1, table));
+        let held = Held::new(1);
+        let mut writer = split.view(&held);
+        writer.try_get_mut(0).expect("a new split is free")[0].bump();
+        let reader = thread::spawn(move || {
+            let held = Held::new(1);
+            let v = split.view(&held);
+            let refused = v.try_get(0).is_err();
+            std::mem::forget(v);
+            refused
+        });
+        drop(writer);
+        let granted = split.view(&held).try_get_mut(0).is_ok();
+        let refused = reader.join().unwrap();
+        assert!(
+            !refused || granted,
+            "a refused reader left a claim on the word"
+        );
     });
 }

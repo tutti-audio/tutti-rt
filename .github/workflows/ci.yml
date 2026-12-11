@@ -72,7 +72,6 @@ jobs:
           LOOM_MAX_PREEMPTIONS=4 cargo test --locked -p tutti-rt-seq --release --test block_seq_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-seq --release --test seq_slots_loom
           cargo test --locked -p tutti-rt-claim --release --test claim_loom
-          LOOM_MAX_PREEMPTIONS=4 cargo test --locked -p tutti-rt-claim --release --test cell_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-claim --release --test split_loom
           cargo test --locked -p tutti-rt-atomic-cell --release --test atomic_cell_loom
           cargo test --locked -p tutti-rt-handoff --release --test handoff_loom
