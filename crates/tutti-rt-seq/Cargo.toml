@@ -1,0 +1,25 @@
+[package]
+name = "tutti-rt-seq"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Sequence locks for an audio thread: a value one thread overwrites in place and another copies whole, without either side allocating, locking or waiting"
+license.workspace = true
+repository.workspace = true
+keywords = ["audio", "real-time", "seqlock", "lock-free"]
+categories = ["multimedia::audio", "concurrency"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# A cell's value crosses as its bytes: `NoUninit + AnyBitPattern` (or `Pod`) to
+# and from `u64` words, with no `unsafe`. Re-exported at the root: the bounds
+# are in the public API.
+bytemuck = { version = "1.16", features = ["derive"] }
+thiserror = { version = "2", default-features = false }
+
+# Under `--cfg loom` the atomics and fences are loom's, so the models in
+# `tests/*_loom.rs` check the shipped code.
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"

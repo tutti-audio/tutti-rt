@@ -25,6 +25,13 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show
       # `--cfg loom` changes what the lints see, and no other job compiles it.
-      - run: cargo clippy --locked -p tutti-rt-wait --all-targets -- -D warnings
+      - run: cargo clippy --locked -p tutti-rt-wait -p tutti-rt-seq --all-targets -- -D warnings
       # Unbounded: the variant the model guards against needs 4 preemptions.
       - run: cargo test --locked -p tutti-rt-wait --release --test parker_loom
+      - run: cargo test --locked -p tutti-rt-seq --release --test seq_cell_loom
+      - run: cargo test --locked -p tutti-rt-seq --release --test block_seq_loom
+        env:
+          LOOM_MAX_PREEMPTIONS: 4
+      - run: cargo test --locked -p tutti-rt-seq --release --test seq_slots_loom
+        env:
+          LOOM_MAX_PREEMPTIONS: 3
