@@ -24,3 +24,5 @@ Small crates for code that runs on an audio thread, which must never wait, alloc
 Established crates cover the rest: `rtrb` for a one-producer ring, `crossbeam-queue`'s
 `ArrayQueue`, `arrayvec`, `sync_wrapper`, `parking_lot` or std for locks, and `arc-lend`
 for publishing non-scalar state.
+
+The decisions behind the split, and what tutti changes when it adopts these crates, are in [docs/decisions.md](docs/decisions.md).
