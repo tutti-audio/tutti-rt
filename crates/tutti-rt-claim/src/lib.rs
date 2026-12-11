@@ -1,9 +1,6 @@
 //! Claims for an audio thread: a value, or elements of a slice, taken without
 //! waiting by one holder or by many readers, and checked at run time.
 //!
-//! - [`AudioThreadCell`]: a `&self`-reachable value the audio callback borrows
-//!   mutably, with a claim word that turns an overlapping borrow into a refusal
-//!   instead of undefined behaviour.
 //! - [`Claim`]: a value one holder at a time, taken by the audio side without
 //!   waiting or by a control thread that waits; dead for good once a holder
 //!   panics.
@@ -17,13 +14,11 @@
 //! or one exclusive claim, never both. `loom` models check the shipped code.
 
 mod backoff;
-mod cell;
 mod claim;
 mod claim_lock;
 mod split;
 mod sync;
 
 pub use backoff::Backoff;
-pub use cell::{AudioThreadCell, BorrowGuard, BorrowRef};
 pub use claim_lock::{Claim, ClaimGuard};
 pub use split::{ClaimConflict, ClaimTable, Claimed, ClaimedRun, Held, RwView, SplitMut, SplitRw};

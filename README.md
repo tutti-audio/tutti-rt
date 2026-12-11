@@ -8,7 +8,7 @@ Small crates for code that runs on an audio thread, which must never wait, alloc
 |---|---|
 | `tutti-rt-scope` | `RtScope`, the region where the audio thread must not allocate, lock or wait; `ControlDrop`; the `rtsan` feature. |
 | `tutti-rt-seq` | Sequence locks: `SeqWriter`/`SeqReader`, `BlockSeq`, `seq_slots`, `Generation`. |
-| `tutti-rt-claim` | `AudioThreadCell`, `SplitMut`/`SplitRw`/`ClaimTable`, `Claim`. |
+| `tutti-rt-claim` | `SplitMut`/`SplitRw`/`ClaimTable`, `Claim`, `Backoff`. |
 | `tutti-rt-atomic-cell` | `AtomicCell<T>` and `AtomicWord` (with `#[derive(AtomicWord)]`, from `tutti-rt-atomic-cell-derive`). |
 | `tutti-rt-handoff` | One value lent to the audio thread and recalled. |
 | `tutti-rt-parallel` | `TaskGraph`, `JobGate`, `BlockWaits`: one block's work across threads. |
