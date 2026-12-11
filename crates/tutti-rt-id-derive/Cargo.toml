@@ -6,6 +6,8 @@ rust-version.workspace = true
 description = "#[derive(Id)] for tutti-rt-id: a minted, non-zero identity over a NonZeroU64"
 license.workspace = true
 repository.workspace = true
+keywords = ["id", "derive", "lock-free"]
+categories = ["concurrency", "rust-patterns"]
 
 [lib]
 proc-macro = true
