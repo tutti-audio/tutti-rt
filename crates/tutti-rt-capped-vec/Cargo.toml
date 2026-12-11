@@ -1,0 +1,19 @@
+[package]
+name = "tutti-rt-capped-vec"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "A Vec whose cap is fixed at construction: pushes past it are refused and counted, and nothing reallocates"
+license.workspace = true
+repository.workspace = true
+keywords = ["audio", "real-time", "vec", "no-alloc"]
+categories = ["multimedia::audio", "data-structures"]
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tutti-rt-scope = { path = "../tutti-rt-scope" }
+
+[features]
+rtsan = ["tutti-rt-scope/rtsan"]

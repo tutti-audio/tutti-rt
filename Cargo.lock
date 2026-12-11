@@ -407,6 +407,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-rt-capped-vec"
+version = "0.1.0"
+dependencies = [
+ "tutti-rt-scope",
+]
+
+[[package]]
 name = "tutti-rt-claim"
 version = "0.1.0"
 dependencies = [
@@ -422,6 +429,23 @@ dependencies = [
  "loom",
  "tutti-rt-atomic-cell",
  "tutti-rt-scope",
+]
+
+[[package]]
+name = "tutti-rt-id"
+version = "0.1.0"
+dependencies = [
+ "tutti-rt-id-derive",
+ "tutti-rt-scope",
+]
+
+[[package]]
+name = "tutti-rt-id-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

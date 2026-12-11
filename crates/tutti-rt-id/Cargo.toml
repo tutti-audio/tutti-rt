@@ -1,0 +1,23 @@
+[package]
+name = "tutti-rt-id"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "A lock-free counter that mints unique non-zero numbers, and #[derive(Id)] for the id types built on it"
+license.workspace = true
+repository.workspace = true
+keywords = ["audio", "real-time", "id", "lock-free"]
+categories = ["multimedia::audio", "concurrency"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `#[derive(Id)]`, re-exported at the root beside `Mint`.
+tutti-rt-id-derive = { version = "0.1.0", path = "../tutti-rt-id-derive" }
+
+[dev-dependencies]
+tutti-rt-scope = { path = "../tutti-rt-scope" }
+
+[features]
+rtsan = ["tutti-rt-scope/rtsan"]
