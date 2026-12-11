@@ -227,6 +227,69 @@ fn an_abort_ends_the_block() {
     assert_eq!(ran, 5);
 }
 
+/// **A task that panics on a helper ends the block for the caller.** Tasks 0
+/// and 1 both precede sink 2. Every task a helper takes panics; the caller
+/// runs a task only after the helper has begun one, so task 2 is never
+/// reachable and the caller would wait on `remaining` forever without the
+/// unwind abort. The caller's `work` returns with the block aborted and not
+/// done; the helper's thread ends in the panic. The watchdog only guards a
+/// hang: it fires after a generous bound and the test asserts it did not.
+#[test]
+fn a_panicking_helper_task_ends_the_block_for_the_caller() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let mut g = TaskGraph::new(&[0, 0, 2], &[0, 1, 2, 2], &[2, 2]);
+    g.begin();
+    let g = &g;
+    let helper_began = AtomicBool::new(false);
+    let timed_out = AtomicBool::new(false);
+    let timed_out = &timed_out;
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            if done_rx.recv_timeout(Duration::from_secs(10)).is_err() {
+                timed_out.store(true, Ordering::Relaxed);
+                g.abort();
+            }
+        });
+        let helper = s.spawn(|| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                g.work(Participant::Helper(1), waits(), |_| {
+                    helper_began.store(true, Ordering::Release);
+                    panic!("a task failed");
+                });
+            }))
+        });
+        g.work(Participant::Caller, waits(), |_| {
+            // Hold the caller inside its task until the helper's has begun,
+            // so the helper's panic is what stops the block.
+            while !helper_began.load(Ordering::Acquire) && !g.is_aborted() {
+                std::thread::yield_now();
+            }
+        });
+        let _ = done_tx.send(());
+        assert!(helper.join().expect("joined").is_err(), "the panic unwound");
+    });
+    assert!(!timed_out.load(Ordering::Relaxed), "the caller hung");
+    assert!(g.is_aborted());
+    assert!(!g.done(), "the sink never ran");
+}
+
+/// **A task that panics on the caller propagates out of `work` and aborts the
+/// block**, so a helper still inside leaves.
+#[test]
+fn a_panicking_caller_task_aborts_the_block() {
+    let mut g = diamond();
+    g.begin();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        g.work(Participant::Caller, waits(), |_| panic!("a task failed"));
+    }));
+    assert!(r.is_err());
+    assert!(g.is_aborted());
+    assert!(!g.done());
+}
+
 /// A cyclic graph is refused: its tasks would wait on each other forever.
 #[test]
 #[should_panic(expected = "cycle")]
