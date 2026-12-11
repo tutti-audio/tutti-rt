@@ -1,0 +1,30 @@
+//! Sequence locks for an audio thread: a value one thread overwrites in place
+//! and another copies whole, without either side allocating, locking or
+//! waiting.
+//!
+//! - [`BlockSeq`]: the sequence word alone, for a block of memory that one side
+//!   writes in place and another copies (shared memory between processes).
+//! - [`SeqWriter`] and [`SeqReader`]: one value of a `Pod`-like type, read by
+//!   copy from any thread.
+//! - [`seq_slots`]: an array of such cells keyed by slot, drained by one reader,
+//!   with an epoch that makes every earlier write stale and a [`Generation`]
+//!   that says how far the reader has swept.
+//!
+//! Every word is an atomic, so a read racing a write copies stale or mixed
+//! words that the sequence check discards: there is no data race, and the crate
+//! has no `unsafe`. `loom` models check the shipped code.
+
+#![forbid(unsafe_code)]
+
+mod block_seq;
+mod seq_cell;
+mod seq_slots;
+mod sync;
+
+pub use block_seq::{BlockSeq, SeqState};
+pub use bytemuck::{AnyBitPattern, NoUninit, Pod};
+pub use seq_cell::{Attempt, Contended, SeqReader, SeqWriter};
+pub use seq_slots::{
+    EpochWatch, Generation, GenerationPublisher, GenerationWatch, SeqSlotsReader, SeqSlotsWriter,
+    WriteHold, WriteHolds, generation_watch, seq_slots,
+};
