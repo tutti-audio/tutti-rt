@@ -1,0 +1,20 @@
+[package]
+name = "tutti-rt-panic"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Guards for a foreign callback's body: a panic is contained, counted or latched, and never unwinds into the caller"
+license.workspace = true
+repository.workspace = true
+keywords = ["audio", "real-time", "ffi", "panic"]
+categories = ["multimedia::audio", "concurrency"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# The count a `PanicTally` adds to.
+tutti-rt-gauge = { version = "0.1.0", path = "../tutti-rt-gauge" }
+
+[dev-dependencies]
+tutti-rt-scope = { path = "../tutti-rt-scope" }
