@@ -42,7 +42,7 @@
 #![cfg(loom)]
 
 use loom::sync::Arc;
-use loom::sync::atomic::{AtomicUsize, Ordering};
+use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use loom::thread;
 use tutti_rt_parker::{Unparker, parker};
 
@@ -138,5 +138,96 @@ fn unpark_first_wakes_every_parker_it_is_asked_to() {
         for t in threads {
             t.join().unwrap();
         }
+    });
+}
+
+/// `unpark_first(unparkers, n)` wakes at most `n` parkers, the first ones that are parked in
+/// slice order, skips one that is not parked without counting it, and returns how many it
+/// woke. A parker that parks on a closure that stays false returns only by being unparked, so
+/// its `returned` flag (set after `park` returns) shows whether a call woke it. The main
+/// thread waits (by yielding) for the parkers it needs parked and for the woken one to return.
+#[test]
+fn unpark_first_wakes_at_most_n_parked_parkers_in_order() {
+    loom::model(|| {
+        let (unparkers, mut parkers): (Vec<_>, Vec<_>) = (0..3).map(|_| parker()).unzip();
+        // Parker 1 never parks: `unpark_first` passes over it.
+        let _awake = parkers.remove(1);
+        let returned: Vec<_> = (0..2).map(|_| Arc::new(AtomicBool::new(false))).collect();
+        let threads: Vec<_> = parkers
+            .into_iter()
+            .zip(&returned)
+            .map(|(mut parker, returned)| {
+                let returned = Arc::clone(returned);
+                thread::spawn(move || {
+                    parker.park(|| false);
+                    returned.store(true, Ordering::Release);
+                })
+            })
+            .collect();
+        while !unparkers[0].is_parked() || !unparkers[2].is_parked() {
+            thread::yield_now();
+        }
+
+        assert_eq!(Unparker::unpark_first(&unparkers, 0), 0);
+        assert!(unparkers[0].is_parked() && unparkers[2].is_parked());
+
+        // Two parked parkers, n = 1: the first is woken and the second is not.
+        assert_eq!(Unparker::unpark_first(&unparkers, 1), 1);
+        while !returned[0].load(Ordering::Acquire) {
+            thread::yield_now();
+        }
+        assert!(!returned[1].load(Ordering::Acquire));
+        assert!(unparkers[2].is_parked());
+
+        // n larger than the parked count: only the one still parked is woken.
+        assert_eq!(Unparker::unpark_first(&unparkers, 3), 1);
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert!(returned[1].load(Ordering::Acquire));
+    });
+}
+
+/// When `unpark` returns `false`, the parker's closure sees the write made before it: the
+/// parker did not park on a stale read and needs no wake. When the closure missed the write,
+/// the parker parked and `unpark` found it (`true`), which is also why the model does not
+/// deadlock.
+#[test]
+fn an_unpark_that_returns_false_leaves_the_write_to_the_closure() {
+    loom::model(|| {
+        let (unparker, mut parker) = parker();
+        let work = Arc::new(AtomicUsize::new(0));
+        let closure_saw = Arc::new(AtomicBool::new(false));
+        let waker = {
+            let work = Arc::clone(&work);
+            thread::spawn(move || {
+                work.store(1, Ordering::Release);
+                unparker.unpark()
+            })
+        };
+        parker.park(|| {
+            let saw = work.load(Ordering::Acquire) != 0;
+            closure_saw.store(saw, Ordering::Relaxed);
+            saw
+        });
+        let woke = waker.join().unwrap();
+        assert!(woke || closure_saw.load(Ordering::Relaxed));
+    });
+}
+
+/// A parker known to be parked (its `parked` announcement observed, its closure false) is
+/// found by `unpark`, which reports `true` once: the parker it woke is no longer parked, so a
+/// second `unpark` reports `false`.
+#[test]
+fn an_unpark_of_a_parked_parker_returns_true_once() {
+    loom::model(|| {
+        let (unparker, mut parker) = parker();
+        let parked = thread::spawn(move || parker.park(|| false));
+        while !unparker.is_parked() {
+            thread::yield_now();
+        }
+        assert!(unparker.unpark());
+        parked.join().unwrap();
+        assert!(!unparker.unpark());
     });
 }
