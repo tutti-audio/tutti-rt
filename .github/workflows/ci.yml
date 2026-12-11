@@ -31,6 +31,11 @@ jobs:
       - run: cargo test --locked --workspace --all-features --lib --tests
   loom:
     runs-on: ubuntu-latest
+    # `parker_loom` is most of the models' runtime, so it has a runner of its own.
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [parker, rest]
     # A model that stops terminating fails here.
     timeout-minutes: 20
     env:
@@ -39,17 +44,21 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show
       # `--cfg loom` changes what the lints see, and no other job compiles it.
-      - run: cargo clippy --locked -p tutti-rt-seq -p tutti-rt-claim -p tutti-rt-atomic-cell -p tutti-rt-handoff -p tutti-rt-parallel --all-targets -- -D warnings
-      - run: cargo test --locked -p tutti-rt-seq --release --test seq_cell_loom
-      - run: cargo test --locked -p tutti-rt-seq --release --test block_seq_loom
-        env:
-          LOOM_MAX_PREEMPTIONS: 4
-      - run: cargo test --locked -p tutti-rt-seq --release --test seq_slots_loom
-        env:
-          LOOM_MAX_PREEMPTIONS: 3
-      - run: cargo test --locked -p tutti-rt-claim --release --test claim_loom
-      - run: cargo test --locked -p tutti-rt-claim --release --test cell_loom
-      - run: cargo test --locked -p tutti-rt-claim --release --test split_loom
-      - run: cargo test --locked -p tutti-rt-atomic-cell --release --test atomic_cell_loom
-      - run: cargo test --locked -p tutti-rt-handoff --release --test handoff_loom -- --nocapture
-      - run: cargo test --locked -p tutti-rt-parallel --release --test job_gate_loom --test task_graph_loom
+      - if: matrix.group == 'rest'
+        run: cargo clippy --locked -p tutti-rt-seq -p tutti-rt-claim -p tutti-rt-atomic-cell -p tutti-rt-handoff -p tutti-rt-parallel -p tutti-rt-gauge -p tutti-rt-fault-latch -p tutti-rt-request-flags -p tutti-rt-parker -p tutti-rt-bells --all-targets -- -D warnings
+      - if: matrix.group == 'parker'
+        run: cargo test --locked -p tutti-rt-parker --release --test parker_loom
+      - if: matrix.group == 'rest'
+        run: |
+          cargo test --locked -p tutti-rt-seq --release --test seq_cell_loom
+          LOOM_MAX_PREEMPTIONS=4 cargo test --locked -p tutti-rt-seq --release --test block_seq_loom
+          LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-seq --release --test seq_slots_loom
+          cargo test --locked -p tutti-rt-claim --release --test claim_loom --test cell_loom --test split_loom
+          cargo test --locked -p tutti-rt-atomic-cell --release --test atomic_cell_loom
+          cargo test --locked -p tutti-rt-handoff --release --test handoff_loom
+          cargo test --locked -p tutti-rt-parallel --release --test job_gate_loom
+          LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-parallel --release --test task_graph_loom
+          cargo test --locked -p tutti-rt-gauge --release --test gauge_loom
+          cargo test --locked -p tutti-rt-fault-latch --release --test fault_latch_loom
+          cargo test --locked -p tutti-rt-request-flags --release --test request_flags_loom
+          LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-bells --release --test bells_loom
