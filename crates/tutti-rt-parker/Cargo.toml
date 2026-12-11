@@ -1,0 +1,25 @@
+[package]
+name = "tutti-rt-parker"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "A parker the audio thread wakes without waiting: publish, fence, unpark, with a loom model over the shipped code"
+license.workspace = true
+repository.workspace = true
+keywords = ["audio", "real-time", "realtime", "parker", "lock-free"]
+categories = ["multimedia::audio", "concurrency"]
+
+[lints]
+workspace = true
+
+[features]
+rtsan = ["tutti-rt-scope/rtsan"]
+
+[dependencies]
+# The wake's `Thread::unpark` is sanctioned inside an `RtScope`: a wake-up, never a wait.
+tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
+
+# Under `--cfg loom` the parker's atomics, fences and park are loom's, so
+# `tests/parker_loom.rs` checks the shipped protocol.
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
