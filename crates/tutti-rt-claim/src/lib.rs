@@ -21,4 +21,7 @@ mod sync;
 
 pub use backoff::Backoff;
 pub use claim_lock::{Claim, ClaimGuard};
-pub use split::{ClaimConflict, ClaimTable, Claimed, ClaimedRun, Held, RwView, SplitMut, SplitRw};
+pub use split::{
+    Access, Chunk, ClaimConflict, ClaimTable, Claimed, ClaimedRun, Held, Request, RwView, SplitMut,
+    SplitRw,
+};
