@@ -23,6 +23,40 @@
 //! no store-then-load pair on either side, so no `SeqCst` fence is involved.
 //!
 //! The loom model in `tests/request_flags_loom.rs` runs this code.
+//!
+//! # Example
+//!
+//! ```
+//! use std::sync::Arc;
+//! use std::thread;
+//!
+//! use tutti_rt_request_flags::{AtomicRequestFlags, RequestFlag};
+//!
+//! const RESTART: RequestFlag = RequestFlag::of(0);
+//! const LATENCY_CHANGED: RequestFlag = RequestFlag::of(1);
+//!
+//! let flags = Arc::new(AtomicRequestFlags::new());
+//!
+//! // A plugin calls back from whatever thread it likes: raising is one wait-free write.
+//! let callback = {
+//!     let flags = Arc::clone(&flags);
+//!     thread::spawn(move || {
+//!         flags.raise(RESTART);
+//!         flags.raise(LATENCY_CHANGED);
+//!     })
+//! };
+//!
+//! // The control thread takes the whole set at its idle pass.
+//! let (mut restart, mut latency) = (false, false);
+//! while !(restart && latency) {
+//!     let taken = flags.take();
+//!     restart |= taken.contains(RESTART);
+//!     latency |= taken.contains(LATENCY_CHANGED);
+//!     thread::yield_now();
+//! }
+//! callback.join().unwrap();
+//! assert!(flags.take().is_empty(), "each request is returned once");
+//! ```
 
 #![forbid(unsafe_code)]
 
@@ -168,3 +202,7 @@ impl AtomicRequestFlags {
         RequestFlags(self.0.swap(0, Ordering::Acquire))
     }
 }
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
