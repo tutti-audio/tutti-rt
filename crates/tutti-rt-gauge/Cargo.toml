@@ -1,0 +1,25 @@
+[package]
+name = "tutti-rt-gauge"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Readings an audio thread writes and any thread reads: a latest-value gauge, a saturating counter and a many-writer tally, wait-free"
+license.workspace = true
+repository.workspace = true
+keywords = ["audio", "real-time", "lock-free", "metrics"]
+categories = ["multimedia::audio", "concurrency"]
+
+[lints]
+workspace = true
+
+[features]
+rtsan = ["tutti-rt-scope/rtsan"]
+
+[dependencies]
+# The writers' `ControlDrop`: dropped inside an audio block, it panics in a debug build.
+tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
+
+# Under `--cfg loom` the atomics and the `Arc` are loom's, so
+# `tests/gauge_loom.rs` checks the shipped code.
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"

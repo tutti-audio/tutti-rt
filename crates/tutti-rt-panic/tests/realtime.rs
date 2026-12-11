@@ -1,0 +1,37 @@
+//! A `PanicTally` and a `Fuse` running a body that does not panic inside an
+//! `RtScope`: under the scope's `rtsan` feature, RealtimeSanitizer aborts if
+//! either guard allocates, frees, locks or waits on the path that returns.
+
+use tutti_rt_gauge::{Count, tally};
+use tutti_rt_panic::{Fuse, Fused, PanicTally};
+use tutti_rt_scope::RtScope;
+
+/// A count of contained panics.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Panics(u64);
+
+impl Count for Panics {
+    type Words = [u64; 1];
+    fn to_words(self) -> [u64; 1] {
+        [self.0]
+    }
+    fn from_words([count]: [u64; 1]) -> Self {
+        Self(count)
+    }
+}
+
+/// A returning body keeps its value in both guards, and counts and blows
+/// nothing.
+#[test]
+fn a_returning_body_runs_inside_a_scope() {
+    let panics = tally::<Panics>();
+    let guard = PanicTally::new(panics.writer());
+    let fuse = Fuse::new();
+    {
+        let _block = RtScope::enter();
+        assert_eq!(guard.run(0_i32, || 41 + 1), 42);
+        assert_eq!(fuse.run(|| 7), Fused::Ran(7));
+        assert!(!fuse.is_blown());
+    }
+    assert_eq!(panics.get(), Panics(0));
+}
