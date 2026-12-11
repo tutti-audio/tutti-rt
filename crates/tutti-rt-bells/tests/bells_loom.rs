@@ -16,6 +16,8 @@
 //! - `two_rings_resolve_once_and_the_tick_parks`: two rings before the wait
 //!   resolves it once (a further poll is `Pending`), and the tick parks (the
 //!   model ends only if it does);
+//! - `a_ring_after_a_resolve_is_never_a_lost_wake`: the wait resolves, polls
+//!   again and parks, and a second ring, made once the first resolved, wakes it;
 //! - `a_rung_bell_with_no_waiter_lets_the_tick_park`: nobody waits, the tick
 //!   parks rather than spins, and a later wait resolves at once;
 //! - `a_waiter_racing_the_shutdown_is_woken_or_released`: a ring, then the
@@ -107,6 +109,35 @@ fn a_rung_bell_with_no_waiter_lets_the_tick_park() {
         // A later wait resolves at once: the tick left the flag.
         let waiter = thread::spawn(move || wait(listener));
         drop(waiter.join().unwrap());
+        drop(bell);
+    });
+}
+
+#[test]
+fn a_ring_after_a_resolve_is_never_a_lost_wake() {
+    loom::model(|| {
+        let (bells, mut ticker) = Bells::stepped();
+        let (bell, listener) = bells.bell();
+        let tick = thread::spawn(move || while ticker.tick_once() {});
+        let resolved = Arc::new(AtomicBool::new(false));
+        let waiter = {
+            let resolved = Arc::clone(&resolved);
+            thread::spawn(move || {
+                let listener = wait(listener);
+                resolved.store(true, Ordering::SeqCst);
+                // The second wait polls again, storing its waker anew.
+                wait(listener)
+            })
+        };
+        bell.ring();
+        // The second ring follows the first resolve.
+        while !resolved.load(Ordering::SeqCst) {
+            thread::yield_now();
+        }
+        bell.ring();
+        drop(waiter.join().unwrap());
+        bells.shut();
+        tick.join().unwrap();
         drop(bell);
     });
 }
