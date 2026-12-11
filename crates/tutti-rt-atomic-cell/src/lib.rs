@@ -6,10 +6,37 @@
 //! [`AtomicWord::from_word`] reads it back, so a load returns a value one store
 //! wrote, never fields of two. A `loom` model
 //! checks the shipped code.
-
 //!
 //! `AtomicWord` is implemented here for `()`, `bool`, the integers, `f32`, `f64`
 //! and `[u32; 2]`; a crate implements it for its own types.
+//!
+//! # Example
+//!
+//! ```
+//! use std::sync::Arc;
+//! use tutti_rt_atomic_cell::{AtomicCell, AtomicWord};
+//!
+//! #[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]
+//! enum Mode {
+//!     Off,
+//!     On,
+//! }
+//!
+//! let mode = Arc::new(AtomicCell::new(Mode::Off));
+//! let audio = std::thread::spawn({
+//!     let mode = Arc::clone(&mode);
+//!     move || {
+//!         // The audio thread reads it once per block.
+//!         while mode.load() == Mode::Off {
+//!             std::thread::yield_now();
+//!         }
+//!         mode.load()
+//!     }
+//! });
+//!
+//! mode.store(Mode::On);
+//! assert_eq!(audio.join().unwrap(), Mode::On);
+//! ```
 
 #![forbid(unsafe_code)]
 
@@ -281,3 +308,7 @@ impl<T: AtomicWord + std::fmt::Debug> std::fmt::Debug for AtomicCell<T> {
 
 #[cfg(all(test, not(loom)))]
 mod tests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
