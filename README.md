@@ -6,12 +6,6 @@
 
 Small crates for code that runs on an audio thread.
 
-An audio callback has a deadline every few milliseconds, so it must never wait on another
-thread, allocate, free or take a lock: any of them can miss the deadline and be heard as a
-click. These crates are the pieces a real-time audio engine needs to talk to the rest of the
-program under those rules. Each does one thing, has no dependency on an audio framework, and
-is published on its own, so you take only what you use.
-
 ## Crates
 
 | Crate | What it is |
@@ -30,29 +24,6 @@ is published on its own, so you take only what you use.
 | [`tutti-rt-request-flags`](crates/tutti-rt-request-flags) | `AtomicRequestFlags`: requests raised on any thread, taken all at once on one. |
 | [`tutti-rt-id`](crates/tutti-rt-id) | `Mint` and `#[derive(Id)]`: unique non-zero ids from a lock-free counter. |
 | [`tutti-rt-capped-vec`](crates/tutti-rt-capped-vec) | `CappedVec`: a vector whose capacity is fixed when it is built, refusing and counting past it. |
-
-For what these crates do not cover, use an established crate: [`rtrb`](https://crates.io/crates/rtrb)
-for a single-producer ring, [`crossbeam-queue`](https://crates.io/crates/crossbeam-queue)'s
-`ArrayQueue` for a bounded multi-producer queue, [`arrayvec`](https://crates.io/crates/arrayvec)
-for an inline vector, [`atomic_refcell`](https://crates.io/crates/atomic_refcell) for a
-run-time-checked cell, and [`arc-lend`](https://github.com/tutti-audio/arc-lend) for publishing
-non-scalar state to the audio thread.
-
-## How they are checked
-
-Every crate's claims are tested, not only documented:
-
-- **loom**: each lock-free protocol has [loom](https://crates.io/crates/loom) models that run
-  the shipped code (not a copy) over every interleaving, and fail when an ordering or a fence
-  it relies on is weakened.
-- **Miri**: the unit tests run under [Miri](https://github.com/rust-lang/miri), which catches
-  undefined behaviour and data races in the `unsafe` code (three crates have any; the rest are
-  `#![forbid(unsafe_code)]`).
-- **RealtimeSanitizer**: each crate's `tests/realtime.rs` makes its audio-side calls inside an
-  `RtScope` with LLVM's [RealtimeSanitizer](https://clang.llvm.org/docs/RealtimeSanitizer.html)
-  on, which aborts on any allocation, free, lock or blocking call.
-
-CI runs all three on every push (`.github/workflows/ci.yml`), which also has the exact commands.
 
 ## Minimum Rust version
 
