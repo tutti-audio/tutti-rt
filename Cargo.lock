@@ -398,6 +398,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-rt-ring"
+version = "0.1.0"
+dependencies = [
+ "loom",
+ "thiserror",
+ "tutti-rt-scope",
+]
+
+[[package]]
 name = "tutti-rt-scope"
 version = "0.1.0"
 dependencies = [
