@@ -414,14 +414,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tutti-rt-wait"
-version = "0.1.0"
-dependencies = [
- "loom",
- "tutti-rt-scope",
-]
-
-[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
