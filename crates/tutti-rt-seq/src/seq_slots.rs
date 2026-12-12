@@ -54,6 +54,8 @@ use std::sync::Arc;
 
 use crate::sync::{AtomicU32, Ordering, fence};
 use bytemuck::{Pod, Zeroable};
+use tutti_rt_atomic_cell::AtomicWord;
+use tutti_rt_gauge::{Gauge, GaugeWriter, gauge};
 
 use crate::{Attempt, SeqReader, SeqWriter};
 
@@ -74,15 +76,15 @@ const fn before(a: u32, b: u32) -> bool {
 /// A count of a slot array's writes, as a wrapping 32-bit serial.
 ///
 /// The writer's is [`SeqSlotsWriter::written`], the reader's
-/// [`SeqSlotsReader::swept`]. [`get`](Self::get) and [`new`](Self::new) carry one
-/// through an atomic word to another thread.
+/// [`SeqSlotsReader::swept`]. It is an [`AtomicWord`] (its serial in the low 32
+/// bits), so a `Gauge<Generation>` ([`tutti_rt_gauge::gauge`]) carries one to another thread: the holder of
+/// a reader publishes its `swept` there, and the writer's side reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Generation(u32);
 
 impl Generation {
     /// The generation a raw serial names: for the side that receives one
-    /// another thread published with [`get`](Self::get). The two ends make
-    /// their own.
+    /// another thread published. The two ends make their own.
     #[must_use]
     pub const fn new(raw: u32) -> Self {
         Self(raw)
@@ -105,8 +107,9 @@ impl Generation {
 /// A slot array's epoch: the number of [`SeqSlotsWriter::new_epoch`] calls so
 /// far, as a wrapping 32-bit serial.
 ///
-/// [`SeqSlotsReader::epoch`] and [`EpochWatch::get`] read it, and a drain's
-/// callback gets the one the drain checked its values against.
+/// [`SeqSlotsReader::epoch`] and a `Gauge<Epoch>` ([`SeqSlotsReader::epoch_watch`])
+/// read it, and a drain's callback gets the one the drain checked its values
+/// against. It is an [`AtomicWord`] (its serial in the low 32 bits).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Epoch(u32);
 
@@ -125,18 +128,38 @@ impl Epoch {
     }
 }
 
+impl AtomicWord for Generation {
+    fn to_word(self) -> u64 {
+        u64::from(self.0)
+    }
+
+    fn from_word(word: u64) -> Option<Self> {
+        u32::try_from(word).ok().map(Self)
+    }
+}
+
+impl AtomicWord for Epoch {
+    fn to_word(self) -> u64 {
+        u64::from(self.0)
+    }
+
+    fn from_word(word: u64) -> Option<Self> {
+        u32::try_from(word).ok().map(Self)
+    }
+}
+
 /// `len` empty slots holding a `T` each, as the writer and the reader.
 #[must_use]
 pub fn seq_slots<T: Pod>(len: usize) -> (SeqSlotsWriter<T>, SeqSlotsReader<T>) {
     let cells: Vec<SeqWriter<Stamped<T>>> = (0..len).map(|_| SeqWriter::new()).collect();
     let readers = cells.iter().map(SeqWriter::reader).collect();
-    let epoch = Arc::new(AtomicU32::new(0));
+    let (epoch_writer, epoch) = gauge(Epoch(0));
     let dirty = Arc::new(AtomicU32::new(0));
     (
         SeqSlotsWriter {
             cells,
             epoch: 0,
-            epoch_word: Arc::clone(&epoch),
+            epoch_word: epoch_writer,
             generation: 0,
             dirty: Arc::clone(&dirty),
         },
@@ -158,7 +181,7 @@ pub struct SeqSlotsWriter<T: Pod> {
     /// The epoch of the writes made now.
     epoch: u32,
     /// The epoch of the last [`new_epoch`](Self::new_epoch), which the reader loads.
-    epoch_word: Arc<AtomicU32>,
+    epoch_word: GaugeWriter<Epoch>,
     /// Counts the writes (wrapping), stored after each cell write.
     generation: u32,
     dirty: Arc<AtomicU32>,
@@ -196,85 +219,9 @@ impl<T: Pod> SeqSlotsWriter<T> {
     /// caller does after the call, and pairs with the reader's.
     pub fn new_epoch(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
-        self.epoch_word.store(self.epoch, Ordering::Release);
+        self.epoch_word.set(Epoch(self.epoch));
         // Synchronises with the reader's fence before its epoch load.
         fence(Ordering::SeqCst);
-    }
-}
-
-/// Reads the epoch of a slot array from any thread ([`SeqSlotsReader::epoch_watch`]).
-#[derive(Clone)]
-pub struct EpochWatch(Arc<AtomicU32>);
-
-impl std::fmt::Debug for EpochWatch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EpochWatch").finish_non_exhaustive()
-    }
-}
-
-impl EpochWatch {
-    /// The epoch now, as [`SeqSlotsReader::epoch`] reads it. Wait-free.
-    #[must_use]
-    pub fn get(&self) -> Epoch {
-        Epoch(self.0.load(Ordering::Acquire))
-    }
-}
-
-/// The generation a reader tells other threads its values have been processed
-/// at: a [`GenerationPublisher`] and the [`GenerationWatch`] that reads it.
-///
-/// [`SeqSlotsReader::swept`] says the values were handed to a drain's callback;
-/// a plugin takes them inside the call that follows, which can still be running.
-/// The holder of the reader publishes `swept` once that call has returned, so a
-/// watch that has reached a write shows the value processed.
-///
-/// A watch belongs to one counted sequence of writes, a slot array's or a
-/// table's: its order is that writer's count, from 0. A sequence built again
-/// counts from 0 again, so it takes a new watch.
-#[must_use]
-pub fn generation_watch() -> (GenerationPublisher, GenerationWatch) {
-    let word = Arc::new(AtomicU32::new(0));
-    (
-        GenerationPublisher {
-            word: Arc::clone(&word),
-            last: Generation(0),
-        },
-        GenerationWatch(word),
-    )
-}
-
-/// The one end of a [`generation_watch`] that publishes: it is not `Clone`, and
-/// [`publish`](Self::publish) takes it by `&mut`, so there is one publisher.
-#[derive(Debug)]
-pub struct GenerationPublisher {
-    word: Arc<AtomicU32>,
-    /// The generation last stored: the watch never reads one earlier than it.
-    last: Generation,
-}
-
-impl GenerationPublisher {
-    /// Publishes `generation` if it [has reached](Generation::has_reached) the last one
-    /// published, and keeps the last one otherwise, so a watch never moves back.
-    /// Everything the publisher did before a published call is visible to a watch that
-    /// reads it. Wait-free.
-    pub fn publish(&mut self, generation: Generation) {
-        if generation.has_reached(self.last) {
-            self.last = generation;
-            self.word.store(generation.0, Ordering::Release);
-        }
-    }
-}
-
-/// The reading end of a [`generation_watch`], from any thread.
-#[derive(Clone, Debug)]
-pub struct GenerationWatch(Arc<AtomicU32>);
-
-impl GenerationWatch {
-    /// The last generation published; what its publisher did before publishing
-    /// it is visible after this read. Wait-free.
-    #[must_use]
-    pub fn get(&self) -> Generation {
-        Generation(self.0.load(Ordering::Acquire))
     }
 }
 
@@ -318,7 +265,7 @@ pub struct SeqSlotsReader<T: Pod> {
     seen: Vec<u64>,
     /// The cells [`collect`](Self::collect) read, reserved for every slot.
     scratch: Vec<(usize, Stamped<T>)>,
-    epoch: Arc<AtomicU32>,
+    epoch: Gauge<Epoch>,
     /// The generation of the last sweep that no write overlapped.
     generation: u32,
     dirty: Arc<AtomicU32>,
@@ -362,15 +309,15 @@ impl<T: Pod> SeqSlotsReader<T> {
     /// calls so far, as a wrapping serial.
     #[must_use]
     pub fn epoch(&self) -> Epoch {
-        Epoch(self.epoch.load(Ordering::Acquire))
+        self.epoch.get()
     }
 
-    /// A handle that reads the epoch without the reader: the one word the writer's
-    /// `new_epoch` bumps, so a thread that does not hold the reader (the reader
+    /// A handle that reads the epoch without the reader: the gauge the writer's
+    /// `new_epoch` sets, so a thread that does not hold the reader (the reader
     /// is claimed elsewhere) still learns that a reset happened.
     #[must_use]
-    pub fn epoch_watch(&self) -> EpochWatch {
-        EpochWatch(Arc::clone(&self.epoch))
+    pub fn epoch_watch(&self) -> Gauge<Epoch> {
+        self.epoch.clone()
     }
 
     /// Phase one: reads every slot a write has changed into the scratch buffer.
@@ -408,7 +355,7 @@ impl<T: Pod> SeqSlotsReader<T> {
         // Synchronises with the fence that ends `new_epoch`: the reads are
         // ordered before the epoch load.
         fence(Ordering::SeqCst);
-        let epoch = Epoch(self.epoch.load(Ordering::Acquire));
+        let epoch = self.epoch.get();
         for (slot, stamped) in self.scratch.drain(..) {
             let (value, written) = (stamped.value, Epoch(stamped.epoch));
             if !written.is_before(epoch) {
