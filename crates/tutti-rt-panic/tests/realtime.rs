@@ -4,7 +4,8 @@
 
 #![cfg(not(loom))]
 
-use tutti_rt_gauge::{Count, tally};
+use tutti_rt_atomic_cell::Count;
+use tutti_rt_gauge::tally;
 use tutti_rt_panic::{Fuse, Fused, PanicTally};
 use tutti_rt_scope::RtScope;
 

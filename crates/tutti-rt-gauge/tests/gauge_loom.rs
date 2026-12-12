@@ -24,7 +24,8 @@
 
 use loom::thread;
 use tutti_rt_atomic_cell::AtomicWord;
-use tutti_rt_gauge::{Count, counter, gauge, tally};
+use tutti_rt_atomic_cell::Count;
+use tutti_rt_gauge::{counter, gauge, tally};
 
 /// Two halves of one word: a torn read would pair halves of two stores.
 #[derive(Clone, Copy, Debug, PartialEq)]

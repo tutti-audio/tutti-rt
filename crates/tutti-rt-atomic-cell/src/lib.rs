@@ -1,6 +1,10 @@
 //! [`AtomicCell`]: a value that is one word by its encoding (a mode, a switch
 //! set, a pair of counts), stored whole in one atomic, and
-//! `#[derive(AtomicWord)]`, the encoding of a fieldless enum.
+//! `#[derive(AtomicWord)]`, the encoding of a fieldless enum. Also [`Count`],
+//! the encoding of a value counted in tallies, which a counter holds.
+//!
+//! `no_std`, with no allocation: a crate of value types can implement
+//! [`AtomicWord`] and [`Count`] for its own types without std.
 //!
 //! A cell is stored by its encoding: [`AtomicWord::to_word`] writes the word and
 //! [`AtomicWord::from_word`] reads it back, so a load returns a value one store
@@ -38,6 +42,7 @@
 //! assert_eq!(audio.join().unwrap(), Mode::On);
 //! ```
 
+#![cfg_attr(not(any(test, loom)), no_std)]
 #![forbid(unsafe_code)]
 
 mod sync;
@@ -119,7 +124,7 @@ pub trait AtomicWord: Copy {
 /// ```
 pub struct AtomicCell<T> {
     word: AtomicU64,
-    _value: std::marker::PhantomData<fn() -> T>,
+    _value: core::marker::PhantomData<fn() -> T>,
 }
 
 impl<T: AtomicWord> AtomicCell<T> {
@@ -135,7 +140,7 @@ impl<T: AtomicWord> AtomicCell<T> {
         assert!(
             T::from_word(word).is_some(),
             "{}'s `from_word` refuses the word its `to_word` wrote",
-            std::any::type_name::<T>()
+            core::any::type_name::<T>()
         );
         word
     }
@@ -150,7 +155,7 @@ impl<T: AtomicWord> AtomicCell<T> {
     pub fn new(value: T) -> Self {
         Self {
             word: AtomicU64::new(Self::encode(value)),
-            _value: std::marker::PhantomData,
+            _value: core::marker::PhantomData,
         }
     }
 
@@ -300,8 +305,8 @@ impl AtomicWord for [u32; 2] {
     }
 }
 
-impl<T: AtomicWord + std::fmt::Debug> std::fmt::Debug for AtomicCell<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<T: AtomicWord + core::fmt::Debug> core::fmt::Debug for AtomicCell<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple("AtomicCell").field(&self.load()).finish()
     }
 }
@@ -312,3 +317,77 @@ mod tests;
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
+
+/// A [`Count`]'s tallies: `[u64; N]` with `N >= 1`, and nothing else. Sealed,
+/// so a count's width is fixed by its type and a counter's cells always
+/// match it.
+pub trait Words: words::Sealed + Copy {
+    /// The number of tallies: `N`, a compile error when `N` is 0.
+    const LEN: usize;
+    /// All tallies zero.
+    fn zeroed() -> Self;
+    /// The tallies as a slice of `LEN` words.
+    fn as_slice(&self) -> &[u64];
+    /// The tallies as a mutable slice of `LEN` words.
+    fn as_mut_slice(&mut self) -> &mut [u64];
+}
+
+mod words {
+    pub trait Sealed {}
+    impl<const N: usize> Sealed for [u64; N] {}
+}
+
+impl<const N: usize> Words for [u64; N] {
+    const LEN: usize = {
+        assert!(N >= 1, "a count has at least one tally");
+        N
+    };
+    #[inline]
+    fn zeroed() -> Self {
+        [0; N]
+    }
+    #[inline]
+    fn as_slice(&self) -> &[u64] {
+        self
+    }
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [u64] {
+        self
+    }
+}
+
+/// A quantity counted in one or several whole-number tallies: the value a
+/// counter (`tutti_rt_gauge::Counter`, `Tally`) holds, encoded as words.
+///
+/// A value is a fixed array of words, one per tally ([`Words`](Self::Words),
+/// `[u64; N]`). A counter keeps one atomic per word and adds word by word,
+/// each saturating at `u64::MAX` on its own, so a carry never crosses from
+/// one tally to the next. `from_words(u.to_words()) == u`.
+///
+/// The tallies are independent: each only grows, but a reader that races the
+/// writer may read word 0 at one instant and word 1 at a later one. A quantity whose words must agree at an instant is not
+/// a `Count`.
+///
+/// The owner of a measurement implements it for the type that names what is
+/// counted (a count of events, of frames), so a counter of it reads back that
+/// type and not a bare number.
+pub trait Count: Copy + Send + 'static {
+    /// The tallies: `[u64; N]`, one word per tally.
+    type Words: Words;
+    /// The value as its tallies.
+    fn to_words(self) -> Self::Words;
+    /// The value whose tallies `to_words` returned.
+    fn from_words(words: Self::Words) -> Self;
+}
+
+impl Count for u64 {
+    type Words = [u64; 1];
+    #[inline]
+    fn to_words(self) -> [u64; 1] {
+        [self]
+    }
+    #[inline]
+    fn from_words([count]: [u64; 1]) -> Self {
+        count
+    }
+}

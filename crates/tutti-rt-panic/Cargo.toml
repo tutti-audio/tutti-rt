@@ -13,6 +13,8 @@ categories = ["multimedia::audio", "concurrency"]
 workspace = true
 
 [dependencies]
+# `Count`, which a panic tally's calls implement.
+tutti-rt-atomic-cell = { version = "0.1.0", path = "../tutti-rt-atomic-cell" }
 # The count a `PanicTally` adds to.
 tutti-rt-gauge = { version = "0.1.0", path = "../tutti-rt-gauge" }
 

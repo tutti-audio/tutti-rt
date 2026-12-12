@@ -1,5 +1,6 @@
 use super::*;
-use tutti_rt_gauge::{Count, tally};
+use tutti_rt_atomic_cell::Count;
+use tutti_rt_gauge::tally;
 
 /// A count of calls, as an owner would name one.
 #[derive(Clone, Copy, Debug, PartialEq)]
