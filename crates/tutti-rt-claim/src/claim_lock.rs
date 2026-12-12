@@ -12,7 +12,7 @@
 //!   `FREE` to `HELD` (`Acquire`); a refusal writes nothing. Wait-free; never
 //!   locks or allocates.
 //! - [`claim`](Claim::claim) (control side): the same compare-exchange in a
-//!   loop with a `Backoff` between tries: a spin, yields, then sleeps of at
+//!   loop with a backoff between tries: a spin, yields, then sleeps of at
 //!   most a millisecond. It returns `None` on seeing `DEAD` or `GONE`.
 //! - **Release** is one `Release` store of `FREE`, or of `DEAD` for a guard
 //!   dropped by a panic that began while it was held (a `Mutex`'s poison rule:

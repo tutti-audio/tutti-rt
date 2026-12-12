@@ -170,12 +170,6 @@ impl<C: AtomicWord> FaultLatch<C> {
         stored.checked_sub(1).and_then(C::from_word)
     }
 
-    /// Whether the latch is raised.
-    #[must_use]
-    pub fn is_raised(&self) -> bool {
-        self.raised.load(Ordering::Acquire) != 0
-    }
-
     /// Reads the latch, **then** runs `pop`, and says what the pair means.
     ///
     /// See the crate docs for why the order is the whole point.
@@ -254,7 +248,7 @@ mod tests {
         let latch = FaultLatch::<Raw>::new();
         assert_eq!(latch.cause(), None);
         latch.raise(Raw(0));
-        assert!(latch.is_raised());
+        assert!(latch.cause().is_some());
         assert_eq!(latch.cause(), Some(Raw(0)));
         assert_eq!(latch.drain(|| None::<u8>), Drained::Failed(Raw(0)));
     }
@@ -276,7 +270,7 @@ mod tests {
     fn the_first_cause_stays_until_cleared() {
         let latch = FaultLatch::<Stop>::new();
         assert_eq!(latch.cause(), None);
-        assert!(!latch.is_raised());
+        assert!(latch.cause().is_none());
         latch.raise(Stop::WaitFailed(32));
         latch.raise(Stop::Died);
         assert_eq!(
@@ -284,7 +278,7 @@ mod tests {
             Some(Stop::WaitFailed(32)),
             "a later raise changes nothing"
         );
-        assert!(latch.is_raised());
+        assert!(latch.cause().is_some());
         latch.clear();
         assert_eq!(latch.cause(), None);
         latch.raise(Stop::Died);

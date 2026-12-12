@@ -2,11 +2,11 @@
 //! callback".
 //!
 //! A *marker*, not an owner: it records that the current thread is running a
-//! block right now, for as long as the returned guard lives. It does not pin
+//! block right now, for as long as the returned scope lives. It does not pin
 //! one thread as "the" audio thread, because some hosts (CoreAudio) move their
 //! callback between threads. What it answers is the question a destructor
 //! needs: "am I about to free memory inside a block?" Hence the
-//! name: it marks a *scope* (from [`RtScope::enter`] to its guard's drop), not
+//! name: it marks a *scope* (from [`RtScope::enter`] to its drop), not
 //! a thread.
 //!
 //! Cheap enough to set every block: a `const`-initialised thread-local `Cell`,
@@ -16,7 +16,7 @@
 //!   off the audio thread panics, in a debug build, when dropped inside a scope.
 //! - [`RtScope::is_inside`]: what a checking global allocator asks on every
 //!   allocation.
-//! - The `rtsan` feature (Linux and macOS): each guard also holds LLVM's
+//! - The `rtsan` feature (Linux and macOS): each scope also holds LLVM's
 //!   RealtimeSanitizer region, and [`sanctioned`] marks the syscalls the audio
 //!   thread makes by design.
 //!
@@ -63,8 +63,7 @@ thread_local! {
 /// A per-thread marker that says "this code is inside an audio callback".
 ///
 /// A *marker*, not an owner: it records that the current thread is running a
-/// block, for as long as the [`RtScopeGuard`] from [`enter`](Self::enter)
-/// lives. It does not pin one thread as "the" audio thread, because some hosts
+/// block, for as long as the value [`enter`](Self::enter) returns lives. It does not pin one thread as "the" audio thread, because some hosts
 /// (CoreAudio) move their callback between threads. What it answers is the
 /// question a destructor needs: "am I about to free memory inside a block?"
 /// [`check_outside`](Self::check_outside) is that question asked from
@@ -76,9 +75,9 @@ thread_local! {
 /// A render prepared for realtime runs inside the scope; one prepared offline
 /// does not, because an offline render may block and allocate.
 ///
-/// With the `rtsan` feature (a unix target; see the crate docs) each guard also
+/// With the `rtsan` feature (a unix target; see the crate docs) each scope also
 /// holds LLVM's RealtimeSanitizer region, so a C `malloc`, a pthread lock or file
-/// I/O inside the scope aborts with the interceptor's stack. Without it the guard
+/// I/O inside the scope aborts with the interceptor's stack. Without it the scope
 /// is the counter alone.
 ///
 /// # Examples
@@ -95,31 +94,25 @@ thread_local! {
 /// }
 /// assert!(outside());
 /// ```
+#[must_use = "the thread is marked only while the scope lives"]
 #[derive(Debug)]
-pub struct RtScope;
-
-/// Marks the current thread as running audio until dropped.
-///
-/// Returned by [`RtScope::enter`]. Guards nest: the thread stays marked
-/// until the last one drops. `!Send`, so it is dropped on the thread that
-/// made it.
-#[must_use = "the thread is marked only while the guard lives"]
-#[derive(Debug)]
-pub struct RtScopeGuard {
-    // `!Send`: the mark is per thread, so the guard must be dropped on the
+pub struct RtScope {
+    // `!Send`: the mark is per thread, so the scope must be dropped on the
     // thread that made it.
     _not_send: core::marker::PhantomData<*const ()>,
-    // Ends the sanitizer's region when the guard drops; zero-sized without `rtsan`.
+    // Ends the sanitizer's region when the scope drops; zero-sized without `rtsan`.
     _region: region::Region,
 }
 
 impl RtScope {
-    /// Marks the current thread as inside a block until the guard drops.
+    /// Marks the current thread as inside a block until the returned scope
+    /// drops. Scopes nest: the thread stays marked until the last one drops.
+    /// `!Send`, so a scope drops on the thread that made it.
     ///
     /// An executor calls this at the top of every block. Allocation-free.
-    pub fn enter() -> RtScopeGuard {
+    pub fn enter() -> Self {
         DEPTH.with(|d| d.set(d.get() + 1));
-        RtScopeGuard {
+        Self {
             _not_send: core::marker::PhantomData,
             _region: region::Region::enter(),
         }
@@ -183,7 +176,7 @@ pub fn sanctioned<R>(call: impl FnOnce() -> R) -> R {
     call()
 }
 
-impl Drop for RtScopeGuard {
+impl Drop for RtScope {
     fn drop(&mut self) {
         DEPTH.with(|d| d.set(d.get() - 1));
     }

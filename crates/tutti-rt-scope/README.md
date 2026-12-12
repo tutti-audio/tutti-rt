@@ -8,7 +8,7 @@ A per-thread marker for "this code is inside an audio callback". A destructor, a
 
 Reach for it when a value must never be freed on the audio thread, or when a checking allocator needs to know whether the current thread is inside a block.
 
-- `RtScope::enter` marks the thread for as long as its guard lives; it allocates nothing and guards nest.
+- `RtScope::enter` marks the thread for as long as the returned scope lives; it allocates nothing and scopes nest.
 - `ControlDrop` is a field that panics, in a debug build, when its owner is dropped inside a block.
 - The optional `rtsan` feature (Linux and macOS) also opens LLVM's RealtimeSanitizer region, so a stray `malloc` or lock inside the scope aborts with its stack.
 

@@ -2,7 +2,7 @@ use super::*;
 
 fn drained(reader: &mut SeqSlotsReader<f64>) -> Vec<(usize, f64)> {
     let mut out = Vec::new();
-    reader.drain_in_epoch(|slot, value, _| out.push((slot, value)));
+    reader.drain(|slot, value, _| out.push((slot, value)));
     out
 }
 
@@ -80,7 +80,7 @@ fn a_wide_value_round_trips() {
     let (mut writer, mut reader) = seq_slots::<[u32; 3]>(1);
     writer.write(0, [1, 2, 3]);
     let mut got = Vec::new();
-    reader.drain_in_epoch(|slot, value, _| got.push((slot, value)));
+    reader.drain(|slot, value, _| got.push((slot, value)));
     assert_eq!(got, [(0, [1, 2, 3])]);
 }
 
@@ -100,16 +100,16 @@ fn an_epoch_watch_sees_a_new_epoch_without_the_reader() {
 /// **A drain says which epoch it checked its values against**, so a value kept
 /// past it is known stale once the epoch moves on.
 #[test]
-fn a_drain_in_epoch_yields_the_epoch_it_checked() {
+fn a_drain_yields_the_epoch_it_checked() {
     let (mut writer, mut reader) = seq_slots::<f64>(1);
     writer.write(0, 1.0);
     let mut seen = Vec::new();
-    reader.drain_in_epoch(|slot, value, epoch| seen.push((slot, value, epoch.get())));
+    reader.drain(|slot, value, epoch| seen.push((slot, value, epoch.get())));
     assert_eq!(seen, [(0, 1.0, 0)]);
     writer.new_epoch();
     writer.write(0, 2.0);
     seen.clear();
-    reader.drain_in_epoch(|slot, value, epoch| seen.push((slot, value, epoch.get())));
+    reader.drain(|slot, value, epoch| seen.push((slot, value, epoch.get())));
     assert_eq!(seen, [(0, 2.0, 1)]);
 }
 

@@ -1,4 +1,4 @@
-//! [`Backoff`]: how a control thread waits for a word that another thread
+//! `Backoff`: how a control thread waits for a word that another thread
 //! changes, without a lock and without the other side signalling.
 
 #[cfg(not(loom))]
@@ -26,7 +26,7 @@ pub(crate) fn sleep_at(step: u32) -> Option<Duration> {
 /// to 1 ms. Control-side only: the sleep blocks. Under `loom` every
 /// step is a yield, which schedules another model thread.
 #[derive(Debug, Default)]
-pub struct Backoff {
+pub(crate) struct Backoff {
     #[cfg(not(loom))]
     step: u32,
 }
@@ -34,13 +34,13 @@ pub struct Backoff {
 impl Backoff {
     /// A wait at its first step.
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// Waits one step.
     #[cfg(not(loom))]
-    pub fn snooze(&mut self) {
+    pub(crate) fn snooze(&mut self) {
         match sleep_at(self.step) {
             Some(pause) => std::thread::sleep(pause),
             None if self.step < SPIN_STEPS => std::hint::spin_loop(),
@@ -51,7 +51,7 @@ impl Backoff {
 
     /// Waits one step.
     #[cfg(loom)]
-    pub fn snooze(&mut self) {
+    pub(crate) fn snooze(&mut self) {
         loom::thread::yield_now();
     }
 }

@@ -62,8 +62,6 @@
 
 mod sync;
 
-use core::fmt;
-
 use sync::{AtomicU32, Ordering};
 
 /// Flags in an [`AtomicRequestFlags`].
@@ -111,34 +109,6 @@ impl RequestFlag {
 
     const fn mask(self) -> u32 {
         1 << self.0
-    }
-}
-
-/// A raw value that is not a request flag below 32.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RequestFlagOutOfRange(pub u8);
-
-impl fmt::Display for RequestFlagOutOfRange {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?} is not a request flag below 32", self.0)
-    }
-}
-
-impl core::error::Error for RequestFlagOutOfRange {}
-
-impl TryFrom<u8> for RequestFlag {
-    type Error = RequestFlagOutOfRange;
-
-    #[inline]
-    fn try_from(raw: u8) -> Result<Self, RequestFlagOutOfRange> {
-        Self::new(raw).ok_or(RequestFlagOutOfRange(raw))
-    }
-}
-
-impl From<RequestFlag> for u8 {
-    #[inline]
-    fn from(flag: RequestFlag) -> u8 {
-        flag.0
     }
 }
 
