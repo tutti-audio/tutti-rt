@@ -20,8 +20,8 @@ use std::thread;
 
 use tutti_rt_request_flags::{AtomicRequestFlags, RequestFlag};
 
-const RESTART: RequestFlag = RequestFlag::of(0);
-const LATENCY_CHANGED: RequestFlag = RequestFlag::of(1);
+const RESTART: RequestFlag = RequestFlag::new(0).unwrap();
+const LATENCY_CHANGED: RequestFlag = RequestFlag::new(1).unwrap();
 
 let flags = Arc::new(AtomicRequestFlags::new());
 

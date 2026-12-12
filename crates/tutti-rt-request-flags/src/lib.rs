@@ -32,8 +32,8 @@
 //!
 //! use tutti_rt_request_flags::{AtomicRequestFlags, RequestFlag};
 //!
-//! const RESTART: RequestFlag = RequestFlag::of(0);
-//! const LATENCY_CHANGED: RequestFlag = RequestFlag::of(1);
+//! const RESTART: RequestFlag = RequestFlag::new(0).unwrap();
+//! const LATENCY_CHANGED: RequestFlag = RequestFlag::new(1).unwrap();
 //!
 //! let flags = Arc::new(AtomicRequestFlags::new());
 //!
@@ -73,6 +73,8 @@ pub struct RequestFlag(u8);
 
 impl RequestFlag {
     /// The flag, or `None` unless the raw is a request flag below 32. Never clamps.
+    /// `const`, so a constant is `RequestFlag::new(0).unwrap()`, a compile error
+    /// when the raw is out of range.
     #[inline]
     #[must_use]
     pub const fn new(raw: u8) -> Option<Self> {
@@ -80,23 +82,6 @@ impl RequestFlag {
             Some(Self(raw))
         } else {
             None
-        }
-    }
-
-    /// The flag for a literal or a constant. For a value that arrives from
-    /// outside, use [`new`](Self::new).
-    ///
-    /// # Panics
-    ///
-    /// When the raw is refused by [`new`](Self::new); in a `const` that is a
-    /// compile error.
-    #[inline]
-    #[must_use]
-    #[track_caller]
-    pub const fn of(raw: u8) -> Self {
-        match Self::new(raw) {
-            Some(flag) => flag,
-            None => panic!("not a request flag below 32"),
         }
     }
 
@@ -138,7 +123,7 @@ impl RequestFlags {
 /// ```
 /// use tutti_rt_request_flags::{AtomicRequestFlags, RequestFlag};
 ///
-/// const RESTART: RequestFlag = RequestFlag::of(0);
+/// const RESTART: RequestFlag = RequestFlag::new(0).unwrap();
 /// let flags = AtomicRequestFlags::new();
 /// flags.raise(RESTART);
 /// flags.raise(RESTART);

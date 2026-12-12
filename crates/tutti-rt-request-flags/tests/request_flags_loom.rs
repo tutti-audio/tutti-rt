@@ -24,8 +24,8 @@ use loom::sync::atomic::{AtomicU32, Ordering};
 use loom::thread;
 use tutti_rt_request_flags::{AtomicRequestFlags, RequestFlag};
 
-const A: RequestFlag = RequestFlag::of(0);
-const B: RequestFlag = RequestFlag::of(5);
+const A: RequestFlag = RequestFlag::new(0).unwrap();
+const B: RequestFlag = RequestFlag::new(5).unwrap();
 
 #[test]
 fn raises_from_two_threads_are_all_taken_once() {
