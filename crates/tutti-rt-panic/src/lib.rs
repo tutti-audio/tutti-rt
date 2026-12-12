@@ -53,7 +53,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tutti_rt_gauge::{Count, TallyWriter};
+use tutti_rt_atomic_cell::Count;
+use tutti_rt_gauge::TallyWriter;
 
 /// Runs a foreign callback's body that may be called again after a panic: a
 /// panic answers the fallback and counts one call. A callback whose owner

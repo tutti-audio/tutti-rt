@@ -79,6 +79,7 @@ pub use tally::{Tally, TallyWriter, tally};
 
 use sync::{Arc, AtomicBool, AtomicU64, Ordering};
 use tutti_rt_atomic_cell::AtomicWord;
+use tutti_rt_atomic_cell::{Count, Words};
 use tutti_rt_scope::ControlDrop;
 
 /// The word `value` encodes, checked to decode: a gauge holds only such
@@ -100,15 +101,12 @@ fn encode<U: AtomicWord + Send + Sync + 'static>(value: U) -> u64 {
     word
 }
 
-/// A [`Count`]'s tallies: `[u64; N]` with `N >= 1`, and nothing else. Sealed,
-/// so a count's width is fixed by its type and the counter's cells always
-/// match it.
-///
-/// A count of no tallies is refused when its counter is built, at compile
-/// time.
+/// A [`Count`] of no tallies is refused when its counter or tally is built, at
+/// compile time.
 ///
 /// ```compile_fail,E0080
-/// use tutti_rt_gauge::{Count, counter};
+/// use tutti_rt_atomic_cell::Count;
+/// use tutti_rt_gauge::counter;
 ///
 /// #[derive(Clone, Copy)]
 /// struct ZeroCount;
@@ -129,7 +127,8 @@ fn encode<U: AtomicWord + Send + Sync + 'static>(value: U) -> u64 {
 /// A tally refuses it the same way.
 ///
 /// ```compile_fail,E0080
-/// use tutti_rt_gauge::{Count, tally};
+/// use tutti_rt_atomic_cell::Count;
+/// use tutti_rt_gauge::tally;
 ///
 /// #[derive(Clone, Copy)]
 /// struct ZeroCount;
@@ -146,76 +145,8 @@ fn encode<U: AtomicWord + Send + Sync + 'static>(value: U) -> u64 {
 ///
 /// let _ = tally::<ZeroCount>();
 /// ```
-pub trait Words: words::Sealed + Copy {
-    /// The number of tallies: `N`, a compile error when `N` is 0.
-    const LEN: usize;
-    /// All tallies zero.
-    fn zeroed() -> Self;
-    /// The tallies as a slice of `LEN` words.
-    fn as_slice(&self) -> &[u64];
-    /// The tallies as a mutable slice of `LEN` words.
-    fn as_mut_slice(&mut self) -> &mut [u64];
-}
-
-mod words {
-    pub trait Sealed {}
-    impl<const N: usize> Sealed for [u64; N] {}
-}
-
-impl<const N: usize> Words for [u64; N] {
-    const LEN: usize = {
-        assert!(N >= 1, "a count has at least one tally");
-        N
-    };
-    #[inline]
-    fn zeroed() -> Self {
-        [0; N]
-    }
-    #[inline]
-    fn as_slice(&self) -> &[u64] {
-        self
-    }
-    #[inline]
-    fn as_mut_slice(&mut self) -> &mut [u64] {
-        self
-    }
-}
-
-/// A quantity a [`Counter`] counts: one or several whole-number tallies.
-///
-/// A value is a fixed array of words, one per tally ([`Words`](Self::Words),
-/// `[u64; N]`). The counter keeps one atomic per word and adds word by word,
-/// each saturating at `u64::MAX` on its own, so a carry never crosses from
-/// one tally to the next. `from_words(u.to_words()) == u`.
-///
-/// The tallies are independent: each only grows, but a reader that races the
-/// writer may read word 0 at one instant and word 1 at a later one (see
-/// [`Counter::get`]). A quantity whose words must agree at an instant is not
-/// a `Count`.
-///
-/// The owner of a measurement implements it for the type that names what is
-/// counted (a count of events, of frames), so a `Counter<U>` reads back a `U`
-/// and not a bare number.
-pub trait Count: Copy + Send + 'static {
-    /// The tallies: `[u64; N]`, one word per tally.
-    type Words: Words;
-    /// The value as its tallies.
-    fn to_words(self) -> Self::Words;
-    /// The value whose tallies `to_words` returned.
-    fn from_words(words: Self::Words) -> Self;
-}
-
-impl Count for u64 {
-    type Words = [u64; 1];
-    #[inline]
-    fn to_words(self) -> [u64; 1] {
-        [self]
-    }
-    #[inline]
-    fn from_words([count]: [u64; 1]) -> Self {
-        count
-    }
-}
+#[cfg(doctest)]
+struct NoTallies;
 
 /// The cell both shapes read: the value's word and the writer's gone flag.
 #[derive(Debug)]
