@@ -531,7 +531,6 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "loom",
- "thiserror",
  "tutti-rt-atomic-cell",
  "tutti-rt-gauge",
  "tutti-rt-scope",

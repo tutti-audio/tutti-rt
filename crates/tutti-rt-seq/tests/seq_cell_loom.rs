@@ -11,9 +11,9 @@
 //! elements. It asserts, over every interleaving of one writer and one
 //! reader, with the writer on either thread:
 //!
-//! - **no mixed copy**: a read returns "never written", `Contended`, or the
-//!   value of one write, never bytes of two;
-//! - **no going back**: two reads in program order never return an older
+//! - **no mixed copy**: a `read` returns `None` (never written, or every
+//!   copy overlapped a write) or the value of one write, never bytes of two;
+//! - **no going back**: two `try_read`s in program order never return an older
 //!   write after a newer one, nor "never written" after a write;
 //! - **the last write is read**, on the first copy, once the writer is done;
 //! - **a `try_read` is one whole write or not stable**, and its sequence is the
@@ -22,7 +22,7 @@
 #![cfg(loom)]
 
 use loom::thread;
-use tutti_rt_seq::{Attempt, Contended, SeqReader, SeqWriter};
+use tutti_rt_seq::{Attempt, SeqReader, SeqWriter};
 
 type Value = [u32; 3];
 
@@ -30,42 +30,56 @@ type Value = [u32; 3];
 /// written".
 const WRITES: [u32; 2] = [1, 2];
 
-/// The retries a read is allowed: as many copies as the VST2 host allows.
-const RETRIES: usize = 7;
-
-/// What a read saw.
+/// What one `try_read` saw.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Seen {
     Never,
-    GaveUp,
+    Torn,
     Write(u32),
 }
 
-/// What a read returned, or a panic on a mixed copy.
-fn which(read: Result<Option<Value>, Contended>) -> Seen {
-    match read {
-        Ok(None) => Seen::Never,
-        Err(Contended) => Seen::GaveUp,
-        Ok(Some([a, b, c])) if a == b && b == c && WRITES.contains(&a) => Seen::Write(a),
+/// What an attempt returned, or a panic on a mixed copy.
+fn which(attempt: Attempt<Value>) -> Seen {
+    match attempt {
+        Attempt::Never => Seen::Never,
+        Attempt::Torn => Seen::Torn,
+        Attempt::Stable(seq, [a, b, c]) if a == b && b == c && WRITES.contains(&a) => {
+            assert_eq!(seq, u64::from(a), "the sequence is the write's own");
+            Seen::Write(a)
+        }
         // Unequal elements, or elements no write stored.
-        Ok(Some(value)) => panic!("a mixed copy: {value:?}"),
+        Attempt::Stable(_, value) => panic!("a mixed copy: {value:?}"),
     }
 }
 
-/// Two reads in program order: the second never older than the first, and
-/// never "never written" after a write.
+/// Two attempts in program order: the second never older than the first, and
+/// never "never written" after a write or a write in flight.
 fn two_reads(reader: &SeqReader<Value>) {
-    let first = which(reader.read(RETRIES));
-    let second = which(reader.read(RETRIES));
+    let first = which(reader.try_read());
+    let second = which(reader.try_read());
     match (first, second) {
         (Seen::Write(a), Seen::Write(b)) => {
             assert!(b >= a, "a read went back from {a} to {b}");
         }
-        (Seen::Write(_) | Seen::GaveUp, Seen::Never) => {
+        (Seen::Write(_) | Seen::Torn, Seen::Never) => {
             panic!("\"never written\" after {first:?}");
         }
-        // A `Contended` is a read that gave up, not an older write.
+        // A `Torn` is an attempt that lost to a write, not an older write.
         _ => {}
+    }
+}
+
+/// `read` is `None` or the value of one whole write, never bytes of two.
+fn read_is_none_or_one_write(reader: &SeqReader<Value>) {
+    match reader.read() {
+        None => {}
+        Some([a, b, c]) => {
+            assert!(
+                a == b && b == c && WRITES.contains(&a),
+                "a mixed copy: {:?}",
+                [a, b, c]
+            );
+        }
     }
 }
 
@@ -97,7 +111,7 @@ fn a_spawned_reader_never_sees_a_mixed_or_older_copy() {
             writer.write([w, w, w]);
         }
         handle.join().unwrap();
-        assert_eq!(reader.read(0), Ok(Some([2; 3])), "the last write is read");
+        assert_eq!(reader.read(), Some([2; 3]), "the last write is read");
     });
 }
 
@@ -114,7 +128,26 @@ fn a_reader_beside_a_spawned_writer_never_sees_a_mixed_or_older_copy() {
         });
         two_reads(&reader);
         handle.join().unwrap();
-        assert_eq!(reader.read(0), Ok(Some([2; 3])), "the last write is read");
+        assert_eq!(reader.read(), Some([2; 3]), "the last write is read");
+    });
+}
+
+/// `read` against two writes, the writer on the main thread: `None` or one
+/// whole write.
+#[test]
+fn a_read_is_none_or_one_whole_write() {
+    loom::model(|| {
+        let mut writer = SeqWriter::<Value>::new();
+        let reader = writer.reader();
+        let handle = {
+            let reader = reader.clone();
+            thread::spawn(move || read_is_none_or_one_write(&reader))
+        };
+        for w in WRITES {
+            writer.write([w, w, w]);
+        }
+        handle.join().unwrap();
+        assert_eq!(reader.read(), Some([2; 3]), "the last write is read");
     });
 }
 

@@ -18,7 +18,6 @@ workspace = true
 # and from `u64` words, with no `unsafe`. Re-exported at the root: the bounds
 # are in the public API.
 bytemuck = { version = "1.16", features = ["derive"] }
-thiserror = { version = "2", default-features = false }
 
 # `Generation` and `Epoch` are `AtomicWord`s, and the epoch a writer sets is a
 # `Gauge<Epoch>`.

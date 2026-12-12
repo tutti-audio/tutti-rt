@@ -48,6 +48,9 @@ use crate::sync::{AtomicU64, Ordering};
 use crate::{BlockSeq, SeqState};
 use bytemuck::{AnyBitPattern, NoUninit};
 
+/// The copies [`SeqReader::read`] makes before it gives up.
+const READ_ATTEMPTS: usize = 64;
+
 /// Bytes per storage word.
 const WORD: usize = std::mem::size_of::<u64>();
 
@@ -92,9 +95,9 @@ fn word_of(chunk: &[u8]) -> u64 {
 ///
 /// let mut writer = SeqWriter::<[f64; 2]>::new();
 /// let reader = writer.reader();
-/// assert_eq!(reader.read(0), Ok(None), "never written");
+/// assert_eq!(reader.read(), None, "never written");
 /// writer.write([1.0, 2.0]);
-/// assert_eq!(reader.read(0), Ok(Some([1.0, 2.0])));
+/// assert_eq!(reader.read(), Some([1.0, 2.0]));
 /// ```
 ///
 /// A second writer cannot be made:
@@ -189,13 +192,6 @@ impl<T: NoUninit + AnyBitPattern + std::fmt::Debug> std::fmt::Debug for SeqWrite
     }
 }
 
-/// A [`SeqReader::read`] gave up: every copy it was allowed overlapped a
-/// write. A write has begun (perhaps only the first, still in flight); a
-/// later read can succeed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("every copy of the sequence cell overlapped a write")]
-pub struct Contended;
-
 /// A read side of a sequence cell: copies the value of one completed
 /// [`SeqWriter::write`], never bytes of two. `Clone` for more readers; any
 /// thread.
@@ -207,29 +203,26 @@ pub struct SeqReader<T> {
 }
 
 impl<T: NoUninit + AnyBitPattern> SeqReader<T> {
-    /// The value of the last completed write. Wait-free: at most
-    /// `1 + retries` copies, each discarded if a write overlapped it.
+    /// The value of the last completed write, or `None` if nothing has been
+    /// written yet or every copy it was allowed overlapped a write. Wait-free:
+    /// at most 64 copies, each discarded if a write overlapped it; the bound is
+    /// fixed, so no caller picks a retry count.
     ///
-    /// - `Ok(None)`: nothing has been written yet (decided on the first
-    ///   load; no retry is spent on it).
-    /// - `Ok(Some(value))`: the value one write stored.
-    /// - `Err(Contended)`: every copy overlapped a write. A write is a few
-    ///   relaxed stores, so a reader that loses this often was descheduled
-    ///   rather than raced; the caller chooses how long that is worth trying
-    ///   on its thread. A reader on the writer's own thread never sees it.
-    ///
-    /// # Errors
-    ///
-    /// [`Contended`], as above.
-    pub fn read(&self, retries: usize) -> Result<Option<T>, Contended> {
-        for _ in 0..=retries {
+    /// A write is a few relaxed stores, so a reader that loses all 64 copies
+    /// was descheduled rather than raced, and a later read succeeds. A reader
+    /// on the writer's own thread never loses. A caller that must tell "never
+    /// written" from "a write in flight" calls [`try_read`](Self::try_read),
+    /// which makes one attempt and says which.
+    #[must_use]
+    pub fn read(&self) -> Option<T> {
+        for _ in 0..READ_ATTEMPTS {
             match self.try_read() {
-                Attempt::Never => return Ok(None),
-                Attempt::Stable(_, copy) => return Ok(Some(copy)),
+                Attempt::Never => return None,
+                Attempt::Stable(_, copy) => return Some(copy),
                 Attempt::Torn => crate::sync::spin_loop(),
             }
         }
-        Err(Contended)
+        None
     }
 
     /// One copy attempt at the value of the last completed write, with that
@@ -242,7 +235,7 @@ impl<T: NoUninit + AnyBitPattern> SeqReader<T> {
     /// value it applied tells "already seen" by comparing, and applies a value
     /// only when the sequence differs.
     ///
-    /// [`read`](Self::read) is this attempt repeated.
+    /// [`read`](Self::read) is this attempt repeated a fixed number of times.
     pub fn try_read(&self) -> Attempt<T> {
         let before = match self.cell.seq.state() {
             SeqState::Unwritten => return Attempt::Never,
