@@ -436,6 +436,7 @@ name = "tutti-rt-fault-latch"
 version = "0.1.0"
 dependencies = [
  "loom",
+ "tutti-rt-atomic-cell",
  "tutti-rt-scope",
 ]
 

@@ -7,6 +7,7 @@ description = "A per-thread marker for \"this code is inside an audio callback\"
 license.workspace = true
 repository.workspace = true
 keywords = ["audio", "real-time", "realtime"]
+readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]
 
 [lints]

@@ -7,6 +7,7 @@ description = "#[derive(AtomicWord)] for tutti-rt-atomic-cell: a fieldless enum'
 license.workspace = true
 repository.workspace = true
 keywords = ["atomic", "derive", "real-time", "audio"]
+readme = "README.md"
 categories = ["concurrency", "rust-patterns"]
 
 [lib]

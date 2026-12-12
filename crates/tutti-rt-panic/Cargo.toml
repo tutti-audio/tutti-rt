@@ -7,6 +7,7 @@ description = "Guards for a foreign callback's body: a panic is contained, count
 license.workspace = true
 repository.workspace = true
 keywords = ["audio", "real-time", "ffi", "panic"]
+readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]
 
 [lints]

@@ -1,5 +1,5 @@
 //! [`FaultLatch`]: a flag a producer raises when it stops for good, with the
-//! [`Cause`] it stopped for, read by a consumer that must see every item pushed
+//! cause it stopped for, read by a consumer that must see every item pushed
 //! before the raise before it believes the stop.
 //!
 //! A live source (a capture callback) pushes frames into a ring and, when its
@@ -14,7 +14,7 @@
 //! # The protocol
 //!
 //! - **Raise** ([`FaultLatch::raise`]): a `Release` compare-exchange from "not
-//!   raised" to the cause's code. The producer pushes its items first, then
+//!   raised" to the cause's stored word. The producer pushes its items first, then
 //!   raises. The first cause stays: a raise on a raised latch changes nothing,
 //!   so a later failure never overwrites the one that stopped the producer.
 //! - **Drain** ([`FaultLatch::drain`]): an `Acquire` load of the flag **first**,
@@ -27,7 +27,7 @@
 //!
 //! There is no fence: it is one load and one read-modify-write on one word, a
 //! release/acquire pair, not a store-load pair. The cause rides on that word
-//! (`0` is not raised, any other value a [`Cause::code`]), so reading the cause
+//! (`0` is not raised, any other value a cause's word plus one), so reading the cause
 //! is the same `Acquire` load.
 //!
 //! The loom model in `tests/fault_latch_loom.rs` runs this code, with a loom ring
@@ -73,35 +73,8 @@
 
 mod sync;
 
-use core::num::NonZeroU32;
-use sync::{AtomicU32, Ordering};
-
-/// Why a producer stopped: a value that packs into a [`NonZeroU32`] and back,
-/// so a [`FaultLatch`] carries it in its one atomic word. `0` is the latch's
-/// "not raised"; every non-zero code is the cause's own, so a cause can pack a
-/// kind and a payload (an errno) into it.
-///
-/// **The law:** `from_code(c.code()) == Some(c)` for every `c`. A cause that
-/// breaks it reads back as no cause: [`FaultLatch::cause`] answers `None` and a
-/// drain answers [`Drained::Empty`] while the latch is raised, a hidden failure.
-pub trait Cause: Copy {
-    /// The code this cause is stored as.
-    fn code(self) -> NonZeroU32;
-    /// The cause a code stands for; `None` for a code no cause of this type
-    /// packs to.
-    fn from_code(code: NonZeroU32) -> Option<Self>;
-}
-
-/// A latch that only says that the producer stopped: code `1`.
-impl Cause for () {
-    fn code(self) -> NonZeroU32 {
-        NonZeroU32::MIN
-    }
-
-    fn from_code(_: NonZeroU32) -> Option<Self> {
-        Some(())
-    }
-}
+use sync::{AtomicU64, Ordering};
+use tutti_rt_atomic_cell::AtomicWord;
 
 /// What one [`FaultLatch::drain`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,25 +91,33 @@ pub enum Drained<T, C = ()> {
 }
 
 /// A flag that a producer raises when it stops for good, carrying the first
-/// [`Cause`] it was raised with.
+/// cause it was raised with: any [`AtomicWord`] type, `()` for a latch that only
+/// says the producer stopped.
+///
+/// The word holds `0` while the latch is not raised and the cause's
+/// [`to_word`](AtomicWord::to_word) plus one once it is, so a cause's word must
+/// be below `u64::MAX`; [`raise`](Self::raise) panics on one that is not. The
+/// cause must keep the [`AtomicWord`] law (`from_word(to_word(c)) == Some(c)`):
+/// one that breaks it reads back as no cause, [`cause`](Self::cause) answers
+/// `None` and a drain answers [`Drained::Empty`] while the latch is raised.
 #[derive(Debug)]
-pub struct FaultLatch<C: Cause = ()> {
-    raised: AtomicU32,
+pub struct FaultLatch<C: AtomicWord = ()> {
+    raised: AtomicU64,
     cause: core::marker::PhantomData<fn() -> C>,
 }
 
-impl<C: Cause> Default for FaultLatch<C> {
+impl<C: AtomicWord> Default for FaultLatch<C> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<C: Cause> FaultLatch<C> {
+impl<C: AtomicWord> FaultLatch<C> {
     /// A latch that is not raised.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            raised: AtomicU32::new(0),
+            raised: AtomicU64::new(0),
             cause: core::marker::PhantomData,
         }
     }
@@ -147,14 +128,24 @@ impl<C: Cause> FaultLatch<C> {
     /// changes nothing to the cause, and every raiser's pushes are published by
     /// its own raise. One compare-exchange (and on a raised latch one
     /// value-preserving RMW); never waits.
+    ///
+    /// # Panics
+    ///
+    /// When `cause`'s word is `u64::MAX`, which the stored `word + 1` cannot
+    /// hold.
+    #[track_caller]
     pub fn raise(&self, cause: C) {
+        let stored = cause
+            .to_word()
+            .checked_add(1)
+            .expect("a cause's word is below u64::MAX");
         // `Release` on success pairs with the reader's `Acquire`. A raise that
         // finds the latch already raised keeps the first cause and still joins
         // the word's modification order with a value-preserving `Release`
         // RMW, so a reader whose load reads it sees this producer's pushes too.
         if self
             .raised
-            .compare_exchange(0, cause.code().get(), Ordering::Release, Ordering::Relaxed)
+            .compare_exchange(0, stored, Ordering::Release, Ordering::Relaxed)
             .is_err()
         {
             self.raised.fetch_or(0, Ordering::Release);
@@ -172,7 +163,11 @@ impl<C: Cause> FaultLatch<C> {
     /// orders the read before its pop.
     #[must_use]
     pub fn cause(&self) -> Option<C> {
-        NonZeroU32::new(self.raised.load(Ordering::Acquire)).and_then(C::from_code)
+        Self::decode(self.raised.load(Ordering::Acquire))
+    }
+
+    fn decode(stored: u64) -> Option<C> {
+        stored.checked_sub(1).and_then(C::from_word)
     }
 
     /// Whether the latch is raised.
@@ -185,11 +180,11 @@ impl<C: Cause> FaultLatch<C> {
     ///
     /// See the crate docs for why the order is the whole point.
     pub fn drain<T>(&self, pop: impl FnOnce() -> Option<T>) -> Drained<T, C> {
-        let code = self.raised.load(Ordering::Acquire);
-        let cause = NonZeroU32::new(code).and_then(C::from_code);
+        let stored = self.raised.load(Ordering::Acquire);
+        let cause = Self::decode(stored);
         debug_assert!(
-            code == 0 || cause.is_some(),
-            "a raised latch holds code {code:#x}, which its Cause does not read back"
+            stored == 0 || cause.is_some(),
+            "a raised latch holds word {stored:#x}, which its cause type does not read back"
         );
         match pop() {
             Some(item) => Drained::Item(item),
@@ -200,10 +195,10 @@ impl<C: Cause> FaultLatch<C> {
 
 #[cfg(all(test, not(loom)))]
 mod tests {
-    use super::{Cause, Drained, FaultLatch};
-    use core::num::NonZeroU32;
+    use super::{Drained, FaultLatch};
+    use tutti_rt_atomic_cell::AtomicWord;
 
-    /// A cause with a payload packed into the code: a kind byte and a 24-bit
+    /// A cause with a payload packed into the word: a kind byte and a 24-bit
     /// number.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Stop {
@@ -211,22 +206,34 @@ mod tests {
         WaitFailed(u32),
     }
 
-    impl Cause for Stop {
-        fn code(self) -> NonZeroU32 {
-            let raw = match self {
+    impl AtomicWord for Stop {
+        fn to_word(self) -> u64 {
+            match self {
                 Stop::Died => 1 << 24,
-                Stop::WaitFailed(errno) => (2 << 24) | (errno & 0x00FF_FFFF),
-            };
-            NonZeroU32::new(raw).expect("a kind byte above 0")
+                Stop::WaitFailed(errno) => (2 << 24) | u64::from(errno & 0x00FF_FFFF),
+            }
         }
 
-        fn from_code(code: NonZeroU32) -> Option<Self> {
-            let raw = code.get();
-            match raw >> 24 {
-                1 => Some(Stop::Died),
-                2 => Some(Stop::WaitFailed(raw & 0x00FF_FFFF)),
+        fn from_word(word: u64) -> Option<Self> {
+            match word >> 24 {
+                1 if word & 0x00FF_FFFF == 0 => Some(Stop::Died),
+                2 => Some(Stop::WaitFailed((word & 0x00FF_FFFF) as u32)),
                 _ => None,
             }
+        }
+    }
+
+    /// A cause that is its own word.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Raw(u64);
+
+    impl AtomicWord for Raw {
+        fn to_word(self) -> u64 {
+            self.0
+        }
+
+        fn from_word(word: u64) -> Option<Self> {
+            Some(Raw(word))
         }
     }
 
@@ -238,9 +245,31 @@ mod tests {
             Stop::WaitFailed(0x00FF_FFFF),
             Stop::WaitFailed(32),
         ] {
-            assert_eq!(Stop::from_code(c.code()), Some(c));
+            assert_eq!(Stop::from_word(c.to_word()), Some(c));
         }
-        assert_eq!(<() as Cause>::from_code(().code()), Some(()));
+    }
+
+    #[test]
+    fn a_cause_whose_word_is_zero_is_a_raised_latch() {
+        let latch = FaultLatch::<Raw>::new();
+        assert_eq!(latch.cause(), None);
+        latch.raise(Raw(0));
+        assert!(latch.is_raised());
+        assert_eq!(latch.cause(), Some(Raw(0)));
+        assert_eq!(latch.drain(|| None::<u8>), Drained::Failed(Raw(0)));
+    }
+
+    #[test]
+    fn the_largest_storable_word_round_trips() {
+        let latch = FaultLatch::<Raw>::new();
+        latch.raise(Raw(u64::MAX - 1));
+        assert_eq!(latch.cause(), Some(Raw(u64::MAX - 1)));
+    }
+
+    #[test]
+    #[should_panic(expected = "below u64::MAX")]
+    fn a_cause_word_of_u64_max_is_refused() {
+        FaultLatch::<Raw>::new().raise(Raw(u64::MAX));
     }
 
     #[test]

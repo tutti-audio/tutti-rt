@@ -541,7 +541,7 @@ impl<'v, T> RwView<'v, T> {
     }
 
     /// Several chunks at once: each [`Request`] is claimed as a write or a
-    /// read by its [`Access`], and handed to `f` with its tag as a
+    /// read as the request says, and handed to `f` with its tag as a
     /// [`Chunk::Write`] or [`Chunk::Read`].
     ///
     /// `requests` must be **sorted by chunk**. Several reads of one chunk
@@ -625,7 +625,7 @@ impl<'v, T> RwView<'v, T> {
 
 /// How a [`Request`] takes its chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Access {
+enum Access {
     /// A shared claim: any number of views read the chunk at once.
     Read,
     /// An exclusive claim: one view alone holds the chunk.

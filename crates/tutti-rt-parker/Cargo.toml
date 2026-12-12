@@ -7,6 +7,7 @@ description = "A parker the audio thread wakes without waiting: publish, fence, 
 license.workspace = true
 repository.workspace = true
 keywords = ["audio", "real-time", "realtime", "parker", "lock-free"]
+readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]
 
 [lints]

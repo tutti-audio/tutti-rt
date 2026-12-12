@@ -7,6 +7,7 @@ description = "Claims for an audio thread: a value or slice elements taken witho
 license.workspace = true
 repository.workspace = true
 keywords = ["audio", "real-time", "lock-free", "claim"]
+readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]
 
 [lints]

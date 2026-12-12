@@ -7,6 +7,7 @@ description = "Sequence locks for an audio thread: a value one thread overwrites
 license.workspace = true
 repository.workspace = true
 keywords = ["audio", "real-time", "seqlock", "lock-free"]
+readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]
 
 [lints]
