@@ -8,7 +8,7 @@ A small value (a mode, a set of switches, a pair of counts) stored whole in one 
 
 Reach for it when a setting is more than one number but still fits in a word, and the audio thread reads it once per block.
 
-- `AtomicWord` is the encoding to and from a `u64`; `#[derive(AtomicWord)]` writes it for a fieldless enum, and it is implemented for `bool`, the integers, `f32`, `f64` and `[u32; 2]`.
+- `AtomicWord` is the encoding to and from a `u64`; `#[derive(AtomicWord)]` writes it for a fieldless enum, and it is implemented for `()` and `[u32; 2]`. A bare number is a std atomic.
 - `AtomicCell::store` is one `Release` store and `load` one `Acquire` load: wait-free, no allocation.
 - A cell only ever holds a word its type decodes, so `load` cannot fail.
 

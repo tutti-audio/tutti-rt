@@ -11,8 +11,9 @@
 //! wrote, never fields of two. A `loom` model
 //! checks the shipped code.
 //!
-//! `AtomicWord` is implemented here for `()`, `bool`, the integers, `f32`, `f64`
-//! and `[u32; 2]`; a crate implements it for its own types.
+//! `AtomicWord` is implemented here for `()` and `[u32; 2]`; a crate implements it
+//! for its own types. A bare number is a std atomic (`AtomicU64`, `AtomicBool`),
+//! or the `atomic_float` crate's for a float.
 //!
 //! # Example
 //!
@@ -204,66 +205,6 @@ impl<T: AtomicWord> AtomicCell<T> {
     }
 }
 
-/// Writes [`AtomicWord`] for the unsigned integers: the word is the value, and a
-/// word past the type's range decodes to `None`.
-macro_rules! word_of_uint {
-    ($($ty:ty),+) => {$(
-        impl AtomicWord for $ty {
-            fn to_word(self) -> u64 {
-                u64::from(self)
-            }
-
-            fn from_word(word: u64) -> Option<Self> {
-                Self::try_from(word).ok()
-            }
-        }
-    )+};
-}
-word_of_uint!(u8, u16, u32, u64);
-
-/// Writes [`AtomicWord`] for the signed integers: the word is the value's
-/// two's-complement bits zero-extended from its width, and a word that is not
-/// a zero-extended value of that width decodes to `None`.
-macro_rules! word_of_int {
-    ($($ty:ty => $unsigned:ty),+) => {$(
-        impl AtomicWord for $ty {
-            fn to_word(self) -> u64 {
-                u64::from(self.cast_unsigned())
-            }
-
-            fn from_word(word: u64) -> Option<Self> {
-                <$unsigned>::try_from(word).ok().map(<$unsigned>::cast_signed)
-            }
-        }
-    )+};
-}
-word_of_int!(i8 => u8, i16 => u16, i32 => u32, i64 => u64);
-
-/// The word is the 32 bits of the float, zero-extended; a word above
-/// `u32::MAX` decodes to `None`. Every float round-trips bit for bit, a NaN's
-/// payload included.
-impl AtomicWord for f32 {
-    fn to_word(self) -> u64 {
-        u64::from(self.to_bits())
-    }
-
-    fn from_word(word: u64) -> Option<Self> {
-        u32::try_from(word).ok().map(f32::from_bits)
-    }
-}
-
-/// The word is the 64 bits of the float; every word decodes. Every float
-/// round-trips bit for bit, a NaN's payload included.
-impl AtomicWord for f64 {
-    fn to_word(self) -> u64 {
-        self.to_bits()
-    }
-
-    fn from_word(word: u64) -> Option<Self> {
-        Some(f64::from_bits(word))
-    }
-}
-
 /// The one value, as word `0`: a cell with nothing to say (a handoff that
 /// recalls for no stated reason).
 impl AtomicWord for () {
@@ -273,21 +214,6 @@ impl AtomicWord for () {
 
     fn from_word(word: u64) -> Option<Self> {
         (word == 0).then_some(())
-    }
-}
-
-/// `0` is `false` and `1` is `true`; any other word decodes to `None`.
-impl AtomicWord for bool {
-    fn to_word(self) -> u64 {
-        u64::from(self)
-    }
-
-    fn from_word(word: u64) -> Option<Self> {
-        match word {
-            0 => Some(false),
-            1 => Some(true),
-            _ => None,
-        }
     }
 }
 

@@ -18,16 +18,23 @@ Reach for it to get a measurement out of audio code without a mutex:
 ```rust
 use std::thread;
 
+use tutti_rt_atomic_cell::AtomicWord;
 use tutti_rt_gauge::{counter, gauge};
 
+#[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]
+enum Level {
+    Quiet,
+    Loud,
+}
+
 // Built once, on the control side.
-let (mut level_writer, level) = gauge(0.0_f64);
+let (mut level_writer, level) = gauge(Level::Quiet);
 let (mut dropped_writer, dropped) = counter::<u64>();
 
 // The audio thread writes: no allocation, no lock, no wait.
 let audio = thread::spawn(move || {
-    for block in 0..4 {
-        level_writer.set(-6.0 + f64::from(block));
+    for _block in 0..4 {
+        level_writer.set(Level::Loud);
         dropped_writer.add(2);
     }
     (level_writer, dropped_writer)
@@ -40,7 +47,7 @@ let _now = (level.get(), dropped.get());
 let writers = audio.join().unwrap();
 drop(writers);
 assert!(level.is_closed() && dropped.is_closed());
-assert_eq!(level.get(), -3.0); // the latest value
+assert_eq!(level.get(), Level::Loud); // the latest value
 assert_eq!(dropped.get(), 8); // the cumulative count
 ```
 

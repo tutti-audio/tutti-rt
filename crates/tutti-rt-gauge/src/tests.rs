@@ -45,14 +45,12 @@ impl AtomicWord for Pair {
     }
 }
 
-#[test]
-fn a_gauge_holds_a_float() {
-    let (mut writer, reduction) = gauge(0.0_f32);
-    writer.set(-12.5);
-    assert_eq!(reduction.get(), -12.5);
-    let (mut writer, cursor) = gauge(0.0_f64);
-    writer.set(48_000.25);
-    assert_eq!(cursor.get(), 48_000.25, "an f64 reading keeps its width");
+/// A reading of an owner's own, three levels.
+#[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]
+enum Level {
+    Quiet,
+    Loud,
+    Clipping,
 }
 
 #[test]
@@ -72,18 +70,26 @@ fn a_counter_counts_frames() {
 
 #[test]
 fn a_gauge_reads_the_latest_value_written() {
-    let (mut writer, reading) = gauge(1.0_f64);
-    assert_eq!(reading.get(), 1.0, "before any write: the initial value");
-    writer.set(-4.5);
-    writer.set(2.5);
-    assert_eq!(reading.get(), 2.5);
-    assert_eq!(reading.clone().get(), 2.5, "a clone reads the same cell");
+    let (mut writer, reading) = gauge(Level::Loud);
+    assert_eq!(
+        reading.get(),
+        Level::Loud,
+        "before any write: the initial value"
+    );
+    writer.set(Level::Quiet);
+    writer.set(Level::Clipping);
+    assert_eq!(reading.get(), Level::Clipping);
+    assert_eq!(
+        reading.clone().get(),
+        Level::Clipping,
+        "a clone reads the same cell"
+    );
 }
 
 #[test]
 fn a_gauge_moves_both_ways() {
-    let (mut writer, reading) = gauge(0.0);
-    for level in [3.0, -3.0, 0.5, -9.0] {
+    let (mut writer, reading) = gauge(Level::Quiet);
+    for level in [Level::Clipping, Level::Quiet, Level::Loud, Level::Quiet] {
         writer.set(level);
         assert_eq!(reading.get(), level);
     }
@@ -163,9 +169,9 @@ fn a_counter_is_final_when_the_writer_drops() {
 const _: () = {
     const fn send<T: Send>() {}
     const fn send_sync<T: Send + Sync>() {}
-    send::<GaugeWriter<f64>>();
+    send::<GaugeWriter<Level>>();
     send::<CounterWriter<u64>>();
-    send_sync::<Gauge<f64>>();
+    send_sync::<Gauge<Level>>();
     send_sync::<Counter<u64>>();
 };
 
@@ -211,13 +217,13 @@ fn a_counter_stays_cumulative_across_writers() {
 
 #[test]
 fn a_gauge_holds_its_last_reading_across_writers() {
-    let (mut first, level) = gauge(0.0);
-    first.set(-9.0);
+    let (mut first, level) = gauge(Level::Quiet);
+    first.set(Level::Clipping);
     drop(first);
     let mut second = level.reopen().unwrap();
-    assert_eq!(level.get(), -9.0);
-    second.set(-2.0);
-    assert_eq!(level.get(), -2.0);
+    assert_eq!(level.get(), Level::Clipping);
+    second.set(Level::Loud);
+    assert_eq!(level.get(), Level::Loud);
 }
 
 #[test]

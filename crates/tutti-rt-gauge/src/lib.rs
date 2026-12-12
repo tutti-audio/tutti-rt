@@ -44,16 +44,23 @@
 //! ```
 //! use std::thread;
 //!
+//! use tutti_rt_atomic_cell::AtomicWord;
 //! use tutti_rt_gauge::{counter, gauge};
 //!
+//! #[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]
+//! enum Level {
+//!     Quiet,
+//!     Loud,
+//! }
+//!
 //! // Built once, on the control side.
-//! let (mut level_writer, level) = gauge(0.0_f64);
+//! let (mut level_writer, level) = gauge(Level::Quiet);
 //! let (mut dropped_writer, dropped) = counter::<u64>();
 //!
 //! // The audio thread writes: no allocation, no lock, no wait.
 //! let audio = thread::spawn(move || {
-//!     for block in 0..4 {
-//!         level_writer.set(-6.0 + f64::from(block));
+//!     for _block in 0..4 {
+//!         level_writer.set(Level::Loud);
 //!         dropped_writer.add(2);
 //!     }
 //!     (level_writer, dropped_writer)
@@ -66,7 +73,7 @@
 //! let writers = audio.join().unwrap();
 //! drop(writers);
 //! assert!(level.is_closed() && dropped.is_closed());
-//! assert_eq!(level.get(), -3.0); // the latest value
+//! assert_eq!(level.get(), Level::Loud); // the latest value
 //! assert_eq!(dropped.get(), 8); // the cumulative count
 //! ```
 
@@ -212,13 +219,20 @@ impl Shared {
 /// audio code writes, never a control another thread sets.
 ///
 /// ```
+/// use tutti_rt_atomic_cell::AtomicWord;
 /// use tutti_rt_gauge::gauge;
 ///
-/// let (mut writer, reduction) = gauge(0.0_f64);
-/// writer.set(-6.0);
-/// assert_eq!(reduction.get(), -6.0);
-/// writer.set(-3.0); // a level moves both ways
-/// assert_eq!(reduction.clone().get(), -3.0);
+/// #[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]
+/// enum Level {
+///     Quiet,
+///     Loud,
+/// }
+///
+/// let (mut writer, reduction) = gauge(Level::Quiet);
+/// writer.set(Level::Loud);
+/// assert_eq!(reduction.get(), Level::Loud);
+/// writer.set(Level::Quiet); // a level moves both ways
+/// assert_eq!(reduction.clone().get(), Level::Quiet);
 /// ```
 pub struct Gauge<U: AtomicWord> {
     cell: Arc<Shared>,
@@ -266,16 +280,23 @@ impl<U: AtomicWord> Gauge<U> {
     /// cell is open again, and closes again when the new writer drops.
     ///
     /// ```
+    /// use tutti_rt_atomic_cell::AtomicWord;
     /// use tutti_rt_gauge::gauge;
     ///
-    /// let (mut writer, level) = gauge(0.0_f64);
-    /// writer.set(-6.0);
+    /// #[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]
+    /// enum Level {
+    ///     Quiet,
+    ///     Loud,
+    /// }
+    ///
+    /// let (mut writer, level) = gauge(Level::Quiet);
+    /// writer.set(Level::Loud);
     /// assert!(level.reopen().is_none()); // the writer is live
     /// drop(writer);
     /// let mut again = level.reopen().expect("the writer dropped");
-    /// assert_eq!(level.get(), -6.0); // the last value stays
-    /// again.set(-1.0);
-    /// assert_eq!(level.get(), -1.0);
+    /// assert_eq!(level.get(), Level::Loud); // the last value stays
+    /// again.set(Level::Quiet);
+    /// assert_eq!(level.get(), Level::Quiet);
     /// ```
     pub fn reopen(&self) -> Option<GaugeWriter<U>> {
         self.cell.reopen().then(|| GaugeWriter {
