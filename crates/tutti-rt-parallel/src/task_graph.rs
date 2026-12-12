@@ -87,6 +87,19 @@ pub enum Participant {
     Helper(usize),
 }
 
+impl Participant {
+    /// The participant's index among a pool's participants: `0` for the
+    /// caller, the helper's own index otherwise. Indexes a per-participant
+    /// table.
+    #[must_use]
+    pub fn index(self) -> usize {
+        match self {
+            Self::Caller => 0,
+            Self::Helper(i) => i,
+        }
+    }
+}
+
 /// A DAG of tasks run once per block by any number of
 /// participating threads — activation counters, a ready list, and the first
 /// ready successor run inline.

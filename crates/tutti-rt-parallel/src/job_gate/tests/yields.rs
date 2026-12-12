@@ -27,10 +27,10 @@ fn the_close_yields_while_a_helper_is_inside() {
         crate::spin::tests::yielding::count_yields_into(&YIELDED);
         crate::spin::tests::step_clock(crate::spin::tests::waits().caller_yield_after / 4);
         let joined = gate.run(
-            &|i| {
+            &|who| {
                 let deadline = Instant::now() + Duration::from_secs(10);
-                if i == 0 {
-                    // Hold participant 0 until the helper is inside, so
+                if who == Participant::Caller {
+                    // Hold the caller until the helper is inside, so
                     // the close has a helper to wait for.
                     while !inside.load(Ordering::Acquire) && Instant::now() < deadline {
                         std::thread::yield_now();
@@ -84,9 +84,9 @@ fn the_close_yields_after_the_gates_budget() {
         crate::spin::tests::count_clock_reads_into(&READ);
         crate::spin::tests::step_clock(crate::spin::tests::waits().caller_yield_after);
         let joined = gate.run(
-            &|i| {
-                if i == 0 {
-                    // Hold participant 0 until the helper is inside, so
+            &|who| {
+                if who == Participant::Caller {
+                    // Hold the caller until the helper is inside, so
                     // the close has a helper to wait for.
                     let deadline = std::time::Instant::now() + Duration::from_secs(10);
                     while !inside.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
