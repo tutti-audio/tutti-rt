@@ -66,14 +66,15 @@ fn a_helper_never_outlives_the_call() {
             // through `Borrowed`'s impl.
             let bb = &b;
             gate.run(
-                &move |i| {
+                &move |who| {
                     // SAFETY (test): a shared read of the borrowed cell.
                     let v = bb.value.with(|p| unsafe { *p });
                     assert_eq!(v, round, "a job read another call's state");
                     assert_eq!(
-                        bb.ran[i].fetch_add(1, Ordering::Relaxed),
+                        bb.ran[who.index()].fetch_add(1, Ordering::Relaxed),
                         0,
-                        "index {i} ran twice"
+                        "index {} ran twice",
+                        who.index()
                     );
                 },
                 || {},
@@ -166,14 +167,19 @@ fn two_helpers(participants: usize) {
         };
         let bb = &b;
         gate.run(
-            &move |i| {
-                assert!(i < participants, "index {i} is outside the gate");
+            &move |who| {
+                assert!(
+                    who.index() < participants,
+                    "index {} is outside the gate",
+                    who.index()
+                );
                 // SAFETY (test): a shared read of the borrowed cell.
                 assert_eq!(bb.value.with(|p| unsafe { *p }), 7);
                 assert_eq!(
-                    bb.ran[i].fetch_add(1, Ordering::Relaxed),
+                    bb.ran[who.index()].fetch_add(1, Ordering::Relaxed),
                     0,
-                    "index {i} ran twice"
+                    "index {} ran twice",
+                    who.index()
                 );
             },
             || {},

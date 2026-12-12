@@ -1,5 +1,6 @@
 use crate::sync::{AtomicBool, AtomicU32, AtomicU64, Ordering, UnsafeCell, fence};
 
+use crate::Participant;
 use crate::spin::{BlockWaits, SpinThenYield};
 
 /// A helper's record of the last generation of a [`JobGate`] it served.
@@ -12,7 +13,7 @@ pub struct Served(u64);
 
 /// The job, with its lifetime erased. Only ever dereferenced between a
 /// helper's successful entry and its exit, both inside one `run`.
-type Job = *const (dyn Fn(usize) + Sync + 'static);
+type Job = *const (dyn Fn(Participant) + Sync + 'static);
 
 /// A gate that lends one borrowed job at a time to helper threads, for one
 /// call, and knows when every helper that took it has let go.
@@ -34,9 +35,9 @@ type Job = *const (dyn Fn(usize) + Sync + 'static);
 ///
 /// 1. takes the gate (`busy`; a caller that finds it taken — another
 ///    executor, or a re-entrant call from inside a job — runs the job alone
-///    as participant 0 and returns, or with `try_run` returns at once);
+///    as the caller and returns, or with `try_run` returns at once);
 /// 2. writes the job, then opens the next generation (`Release`);
-/// 3. runs the job as participant 0;
+/// 3. runs the job as the caller;
 /// 4. closes the gate, issues a `SeqCst` fence, then waits (`Acquire`) until
 ///    `entered` is zero.
 ///
@@ -116,9 +117,9 @@ impl JobGate {
         self.participants as usize
     }
 
-    /// Run `job` on this thread as participant 0 and on every helper that
-    /// [`help`](Self::help)s before it ends, each with its own index in
-    /// `1..participants`. `opened` runs right after the gate opens (a pool
+    /// Run `job` on this thread as [`Participant::Caller`] and on every helper
+    /// that [`help`](Self::help)s before it ends, each as its own
+    /// [`Participant::Helper`] with an index in `1..participants`. `opened` runs right after the gate opens (a pool
     /// wakes its sleeping helpers there). Returns once no helper is inside
     /// `job`, and whether helpers could join: `false` if the gate was busy
     /// (another caller holds it, or this is a call from inside a job), in
@@ -127,18 +128,18 @@ impl JobGate {
     /// Never waits for a helper that has not entered. If `job` panics, the
     /// gate still closes and waits for the helpers inside before the panic
     /// continues.
-    pub fn run(&self, job: &(dyn Fn(usize) + Sync), opened: impl FnOnce()) -> bool {
+    pub fn run(&self, job: &(dyn Fn(Participant) + Sync), opened: impl FnOnce()) -> bool {
         if self.try_run(job, opened) {
             return true;
         }
-        job(0);
+        job(Participant::Caller);
         false
     }
 
     /// [`run`](Self::run), except that a busy gate runs nothing: returns
     /// `false` at once, without calling `job`, so the caller can try another
     /// gate. Returns `true` once `job` has run as in `run`.
-    pub fn try_run(&self, job: &(dyn Fn(usize) + Sync), opened: impl FnOnce()) -> bool {
+    pub fn try_run(&self, job: &(dyn Fn(Participant) + Sync), opened: impl FnOnce()) -> bool {
         if self
             .busy
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -152,8 +153,8 @@ impl JobGate {
         // `entered` to reach zero before this function returns or unwinds,
         // so no helper dereferences it after `job`'s borrow ends.
         let erased: Job = unsafe {
-            std::mem::transmute::<*const (dyn Fn(usize) + Sync + '_), Job>(
-                job as *const (dyn Fn(usize) + Sync),
+            std::mem::transmute::<*const (dyn Fn(Participant) + Sync + '_), Job>(
+                job as *const (dyn Fn(Participant) + Sync),
             )
         };
         // SAFETY: we hold `busy`, the gate is closed and `entered` was zero
@@ -166,7 +167,7 @@ impl JobGate {
         self.state.store(open, Ordering::Release);
         let _close = Close(self);
         opened();
-        job(0);
+        job(Participant::Caller);
         true
     }
 
@@ -178,7 +179,7 @@ impl JobGate {
     }
 
     /// As a helper, take part in the open generation if there is one this
-    /// helper has not served: run the job with a participant index, then
+    /// helper has not served: run the job as a [`Participant::Helper`], then
     /// leave. `served` is this helper's own record of the last generation it
     /// served: a helper keeps one [`Served`] for its life, starting from
     /// `Served::default()`. Returns whether it ran the job.
@@ -216,7 +217,7 @@ impl JobGate {
             unreachable!("an open gate holds its job");
         };
         // SAFETY: as above: the job's borrow outlives this call.
-        unsafe { (*job)(idx as usize) };
+        unsafe { (*job)(Participant::Helper(idx as usize)) };
         true
     }
 }

@@ -26,10 +26,10 @@ fn helpers_join_and_the_caller_waits_for_them() {
         let hits = AtomicUsize::new(0);
         let mask = AtomicUsize::new(0);
         let joined = gate.run(
-            &|i| {
-                mask.fetch_or(1 << i, Ordering::Relaxed);
-                // Hold participant 0 long enough for helpers to join.
-                if i == 0 {
+            &|who| {
+                mask.fetch_or(1 << who.index(), Ordering::Relaxed);
+                // Hold the caller long enough for helpers to join.
+                if who == Participant::Caller {
                     for _ in 0..if cfg!(miri) { 20 } else { 2_000 } {
                         std::hint::spin_loop();
                     }
@@ -57,8 +57,8 @@ fn a_nested_call_runs_alone() {
     assert!(gate.run(
         &|_| {
             assert!(!gate.run(
-                &|i| {
-                    inner.fetch_add(1 + i, Ordering::Relaxed);
+                &|who| {
+                    inner.fetch_add(1 + who.index(), Ordering::Relaxed);
                 },
                 || {}
             ));
@@ -128,9 +128,9 @@ fn run_waits_for_a_helper_still_inside() {
             }
         });
         let joined = gate.run(
-            &|i| {
-                if i == 0 {
-                    // Hold participant 0 until the helper is inside.
+            &|who| {
+                if who == Participant::Caller {
+                    // Hold the caller until the helper is inside.
                     let deadline = Instant::now() + Duration::from_secs(10);
                     while !inside.load(Ordering::Acquire) && Instant::now() < deadline {
                         std::thread::yield_now();
@@ -179,9 +179,9 @@ fn a_panicking_caller_share_waits_for_a_helper_still_inside() {
         });
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             gate.run(
-                &|i| {
+                &|who| {
                     let deadline = Instant::now() + Duration::from_secs(10);
-                    if i == 0 {
+                    if who == Participant::Caller {
                         while !inside.load(Ordering::Acquire) && Instant::now() < deadline {
                             std::thread::yield_now();
                         }
@@ -225,8 +225,8 @@ fn a_panicking_helper_job_still_leaves() {
             // The caller's share waits for the helper to be inside, so the
             // helper is counted in `entered` when `Close` waits.
             gate.run(
-                &|i| {
-                    if i == 0 {
+                &|who| {
+                    if who == Participant::Caller {
                         while !inside.load(Ordering::Acquire) {
                             std::thread::yield_now();
                         }
@@ -285,7 +285,7 @@ fn a_panicking_opened_callback_closes_the_gate() {
 
 /// **Every generation hands a helper an index**, not only the first: `run`
 /// restarts the index counter. The helper is the caller's own thread, calling
-/// `help` from inside participant 0's share, so no timing is involved.
+/// `help` from inside the caller's share, so no timing is involved.
 #[test]
 fn every_generation_hands_a_helper_an_index() {
     let gate = JobGate::new(2, waits());
@@ -293,9 +293,9 @@ fn every_generation_hands_a_helper_an_index() {
     for generation in 0..3 {
         let mask = AtomicUsize::new(0);
         assert!(gate.run(
-            &|i| {
-                mask.fetch_or(1 << i, Ordering::Relaxed);
-                if i == 0 {
+            &|who| {
+                mask.fetch_or(1 << who.index(), Ordering::Relaxed);
+                if who == Participant::Caller {
                     let helped = gate.help(&mut served.lock().unwrap());
                     assert!(helped, "generation {generation}: the helper ran no share");
                 }
