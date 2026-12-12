@@ -7,6 +7,7 @@ description = "Up to 32 kinds of request, raised wait-free on any thread and tak
 license.workspace = true
 repository.workspace = true
 keywords = ["audio", "real-time", "lock-free"]
+readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]
 
 [lints]
@@ -15,9 +16,6 @@ workspace = true
 [dev-dependencies]
 # `tests/realtime.rs` raises and takes inside an `RtScope`.
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
-
-[features]
-rtsan = ["tutti-rt-scope/rtsan"]
 
 # Under `--cfg loom` the flag word is loom's, so `tests/request_flags_loom.rs`
 # checks the shipped code.

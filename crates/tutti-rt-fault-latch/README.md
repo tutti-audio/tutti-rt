@@ -10,7 +10,7 @@ Use it beside a ring or queue fed by a live source (a capture callback) whose de
 
 - `raise` is one compare-exchange; the first cause stays.
 - `drain` reads the flag, then pops, and answers `Failed` only for a raised flag and an empty pop.
-- The cause is any type that packs into a non-zero `u32`. Nothing allocates, locks or waits.
+- The cause is any `AtomicWord` type whose word is below `u64::MAX`. Nothing allocates, locks or waits.
 
 ## Example
 

@@ -9,7 +9,7 @@ jobs:
   # Publishes every crate whose version on main is not on crates.io yet.
   # Needs the repository secret CARGO_REGISTRY_TOKEN.
   release:
-    # Off while the repository is private: the crates' links point into it.
+    # Held until RELEASE_ENABLED is set.
     if: ${{ vars.RELEASE_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     concurrency:

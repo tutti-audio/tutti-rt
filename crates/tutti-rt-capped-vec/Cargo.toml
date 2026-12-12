@@ -7,6 +7,7 @@ description = "A Vec whose cap is fixed at construction: pushes past it are refu
 license.workspace = true
 repository.workspace = true
 keywords = ["audio", "real-time", "vec", "no-alloc"]
+readme = "README.md"
 categories = ["multimedia::audio", "data-structures"]
 
 [lints]
@@ -14,6 +15,3 @@ workspace = true
 
 [dev-dependencies]
 tutti-rt-scope = { path = "../tutti-rt-scope" }
-
-[features]
-rtsan = ["tutti-rt-scope/rtsan"]

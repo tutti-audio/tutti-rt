@@ -7,6 +7,7 @@ description = "A lock-free counter that mints unique non-zero numbers, and #[der
 license.workspace = true
 repository.workspace = true
 keywords = ["audio", "real-time", "id", "lock-free"]
+readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]
 
 [lints]
@@ -14,10 +15,7 @@ workspace = true
 
 [dependencies]
 # `#[derive(Id)]`, re-exported at the root beside `Mint`.
-tutti-rt-id-derive = { version = "0.1.0", path = "../tutti-rt-id-derive" }
+tutti-rt-id-derive = { version = "=0.1.0", path = "../tutti-rt-id-derive" }
 
 [dev-dependencies]
 tutti-rt-scope = { path = "../tutti-rt-scope" }
-
-[features]
-rtsan = ["tutti-rt-scope/rtsan"]

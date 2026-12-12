@@ -7,6 +7,7 @@ description = "#[derive(Id)] for tutti-rt-id: a minted, non-zero identity over a
 license.workspace = true
 repository.workspace = true
 keywords = ["id", "derive", "lock-free"]
+readme = "README.md"
 categories = ["concurrency", "rust-patterns"]
 
 [lib]

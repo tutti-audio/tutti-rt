@@ -7,6 +7,7 @@ description = "One audio block's work across threads: a task graph and a job gat
 license.workspace = true
 repository.workspace = true
 keywords = ["audio", "real-time", "parallel", "lock-free"]
+readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]
 
 [lints]

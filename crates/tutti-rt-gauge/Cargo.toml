@@ -7,6 +7,7 @@ description = "Readings an audio thread writes and any thread reads: a latest-va
 license.workspace = true
 repository.workspace = true
 keywords = ["audio", "real-time", "lock-free", "metrics"]
+readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]
 
 [lints]

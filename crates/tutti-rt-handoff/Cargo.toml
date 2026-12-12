@@ -7,6 +7,7 @@ description = "One value that moves between a control thread and the audio threa
 license.workspace = true
 repository.workspace = true
 keywords = ["audio", "real-time", "lock-free"]
+readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]
 
 [lints]

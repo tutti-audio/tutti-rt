@@ -29,7 +29,8 @@
 use loom::sync::Arc;
 use loom::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use loom::thread;
-use tutti_rt_fault_latch::{Cause, Drained, FaultLatch};
+use tutti_rt_atomic_cell::AtomicWord;
+use tutti_rt_fault_latch::{Drained, FaultLatch};
 
 /// A ring of `N` slots with one writer and one reader: the writer fills a slot
 /// and publishes the tail with `Release`; the reader reads the tail with
@@ -153,13 +154,13 @@ fn an_unraised_latch_never_reads_as_failed() {
 #[test]
 fn the_first_cause_raised_is_the_one_every_reader_sees() {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct Code(u32);
-    impl Cause for Code {
-        fn code(self) -> core::num::NonZeroU32 {
-            core::num::NonZeroU32::new(self.0).expect("non-zero")
+    struct Code(u64);
+    impl AtomicWord for Code {
+        fn to_word(self) -> u64 {
+            self.0
         }
-        fn from_code(code: core::num::NonZeroU32) -> Option<Self> {
-            Some(Code(code.get()))
+        fn from_word(word: u64) -> Option<Self> {
+            Some(Code(word))
         }
     }
     loom::model(|| {
