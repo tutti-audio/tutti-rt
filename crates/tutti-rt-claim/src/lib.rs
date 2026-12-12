@@ -7,8 +7,6 @@
 //! - [`SplitMut`] and [`SplitRw`]: one slice split across threads, with
 //!   exclusive claims on single elements, or shared and exclusive claims on
 //!   fixed-size chunks through a per-thread [`RwView`].
-//! - [`Backoff`]: how a control thread waits for a word another thread changes,
-//!   without a lock and without the other side signalling.
 //!
 //! The claim word is one atomic that grants either any number of shared claims
 //! or one exclusive claim, never both. `loom` models check the shipped code.
@@ -44,7 +42,6 @@ mod claim_lock;
 mod split;
 mod sync;
 
-pub use backoff::Backoff;
 pub use claim_lock::{Claim, ClaimGuard};
 pub use split::{
     Chunk, ClaimConflict, ClaimTable, Claimed, ClaimedRun, Held, Request, RwView, SplitMut, SplitRw,

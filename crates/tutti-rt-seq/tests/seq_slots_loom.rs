@@ -45,7 +45,7 @@ fn a_value_before_an_observed_epoch_is_never_yielded_and_a_later_write_never_dro
 
         let mut yielded = Vec::new();
         let observed = loaded.load(Ordering::Relaxed);
-        reader.drain_in_epoch(|_, value, _| yielded.push(value));
+        reader.drain(|_, value, _| yielded.push(value));
         if observed {
             assert!(
                 !yielded.contains(&1),
@@ -62,7 +62,7 @@ fn a_value_before_an_observed_epoch_is_never_yielded_and_a_later_write_never_dro
         }
         handle.join().unwrap();
 
-        reader.drain_in_epoch(|_, value, _| yielded.push(value));
+        reader.drain(|_, value, _| yielded.push(value));
         assert_eq!(reader.swept(), Generation::new(2), "a quiet drain");
         assert_eq!(
             yielded.last(),
@@ -72,7 +72,7 @@ fn a_value_before_an_observed_epoch_is_never_yielded_and_a_later_write_never_dro
         assert_eq!(yielded.iter().filter(|&&v| v == 2).count(), 1);
 
         let mut after = 0;
-        reader.drain_in_epoch(|_, _, _| after += 1);
+        reader.drain(|_, _, _| after += 1);
         assert_eq!(after, 0, "nothing was written since");
     });
 }
@@ -90,7 +90,7 @@ fn a_watch_that_reached_a_write_shows_it_applied() {
         writer.write(0, 7);
         let reader_applied = Arc::clone(&applied);
         let drainer = thread::spawn(move || {
-            reader.drain_in_epoch(|_, value, _| reader_applied.store(value, Ordering::Relaxed));
+            reader.drain(|_, value, _| reader_applied.store(value, Ordering::Relaxed));
             publisher.set(reader.swept());
         });
         if watch.get().has_reached(Generation::new(1)) {
@@ -147,7 +147,7 @@ fn a_torn_sweep_does_not_record_its_generation_and_loses_no_write() {
         });
 
         let mut yielded = Vec::new();
-        reader.drain_in_epoch(|_, value, _| yielded.push(value));
+        reader.drain(|_, value, _| yielded.push(value));
         for (generation, value) in [(1, 1), (2, 2)] {
             if reader.swept().has_reached(Generation::new(generation)) {
                 assert!(
@@ -158,7 +158,7 @@ fn a_torn_sweep_does_not_record_its_generation_and_loses_no_write() {
         }
         handle.join().unwrap();
 
-        reader.drain_in_epoch(|_, value, _| yielded.push(value));
+        reader.drain(|_, value, _| yielded.push(value));
         assert_eq!(reader.swept(), Generation::new(2), "a quiet drain");
         assert_eq!(yielded.last(), Some(&2), "the last write: {yielded:?}");
         assert_eq!(yielded.iter().filter(|&&v| v == 2).count(), 1);

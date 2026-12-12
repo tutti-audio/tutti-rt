@@ -24,7 +24,7 @@ fn the_audio_side_of_the_sequence_locks_runs_inside_a_scope() {
 
         slots.write(1, 5);
         slots.write(3, 6);
-        drain.drain_in_epoch(|_, value, _| drained += value);
+        drain.drain(|_, value, _| drained += value);
 
         block.begin();
         block.publish(1);

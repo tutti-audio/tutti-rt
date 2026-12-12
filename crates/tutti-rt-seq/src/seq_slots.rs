@@ -281,18 +281,18 @@ impl<T: Pod> SeqSlotsReader<T> {
     /// one every value it yields was checked against, so a caller that keeps a
     /// value past the drain knows which epoch it is valid in
     /// ([`epoch`](Self::epoch) says which is current later).
-    pub fn drain_in_epoch(&mut self, apply: impl FnMut(usize, T, Epoch)) {
+    pub fn drain(&mut self, apply: impl FnMut(usize, T, Epoch)) {
         self.collect();
         self.finish(apply);
     }
 
-    /// [`drain_in_epoch`](Self::drain_in_epoch), then whether a hold of `holds`
+    /// [`drain`](Self::drain), then whether a hold of `holds`
     /// is in force **after** the drain's reads: a write the drain yields that
     /// was made after a hold began ([`WriteHolds::begin`], then the write) finds
     /// the hold in force here, so the caller keeps it rather than sending it
     /// past the hold.
     pub fn drain_held(&mut self, holds: &WriteHolds, apply: impl FnMut(usize, T, Epoch)) -> bool {
-        self.drain_in_epoch(apply);
+        self.drain(apply);
         holds.in_force()
     }
 

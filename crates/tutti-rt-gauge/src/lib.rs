@@ -92,7 +92,7 @@ use tutti_rt_scope::ControlDrop;
 /// [`AtomicWord`] impl, named at the write, never at a read.
 #[inline]
 #[track_caller]
-fn encode<U: AtomicWord + Send + Sync + 'static>(value: U) -> u64 {
+fn encode<U: AtomicWord>(value: U) -> u64 {
     let word = value.to_word();
     assert!(
         U::from_word(word).is_some(),
@@ -220,12 +220,12 @@ impl Shared {
 /// writer.set(-3.0); // a level moves both ways
 /// assert_eq!(reduction.clone().get(), -3.0);
 /// ```
-pub struct Gauge<U: AtomicWord + Send + Sync + 'static> {
+pub struct Gauge<U: AtomicWord> {
     cell: Arc<Shared>,
     _reading: PhantomData<fn() -> U>,
 }
 
-impl<U: AtomicWord + Send + Sync + 'static> Clone for Gauge<U> {
+impl<U: AtomicWord> Clone for Gauge<U> {
     fn clone(&self) -> Self {
         Self {
             cell: Arc::clone(&self.cell),
@@ -234,7 +234,7 @@ impl<U: AtomicWord + Send + Sync + 'static> Clone for Gauge<U> {
     }
 }
 
-impl<U: AtomicWord + Send + Sync + 'static> Gauge<U> {
+impl<U: AtomicWord> Gauge<U> {
     /// The latest value written, or the initial one if none was. Wait-free.
     ///
     /// # Panics
@@ -288,13 +288,13 @@ impl<U: AtomicWord + Send + Sync + 'static> Gauge<U> {
 
 /// The writing end of a [`Gauge`]. Not `Clone`: one writer.
 #[must_use]
-pub struct GaugeWriter<U: AtomicWord + Send + Sync + 'static> {
+pub struct GaugeWriter<U: AtomicWord> {
     _control: ControlDrop<Self>,
     cell: Arc<Shared>,
     _reading: PhantomData<fn(U)>,
 }
 
-impl<U: AtomicWord + Send + Sync + 'static> GaugeWriter<U> {
+impl<U: AtomicWord> GaugeWriter<U> {
     /// Replaces the reading. Wait-free; allocates nothing. Takes `&mut self`:
     /// the one writer is not shared.
     ///
@@ -308,7 +308,7 @@ impl<U: AtomicWord + Send + Sync + 'static> GaugeWriter<U> {
     }
 }
 
-impl<U: AtomicWord + Send + Sync + 'static> Drop for GaugeWriter<U> {
+impl<U: AtomicWord> Drop for GaugeWriter<U> {
     fn drop(&mut self) {
         self.cell.close();
     }
@@ -321,7 +321,7 @@ impl<U: AtomicWord + Send + Sync + 'static> Drop for GaugeWriter<U> {
 /// When `U`'s [`AtomicWord`] impl does not decode its own encoding.
 #[must_use = "the writer is the only way to set the reading"]
 #[track_caller]
-pub fn gauge<U: AtomicWord + Send + Sync + 'static>(initial: U) -> (GaugeWriter<U>, Gauge<U>) {
+pub fn gauge<U: AtomicWord>(initial: U) -> (GaugeWriter<U>, Gauge<U>) {
     let cell = Shared::new(encode(initial), 0);
     (
         GaugeWriter {
@@ -520,7 +520,7 @@ pub fn counter<U: Count>() -> (CounterWriter<U>, Counter<U>) {
     )
 }
 
-impl<U: AtomicWord + Send + Sync + 'static> std::fmt::Debug for GaugeWriter<U> {
+impl<U: AtomicWord> std::fmt::Debug for GaugeWriter<U> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GaugeWriter").finish_non_exhaustive()
     }
@@ -532,7 +532,7 @@ impl<U: Count> std::fmt::Debug for CounterWriter<U> {
     }
 }
 
-impl<U: AtomicWord + Send + Sync + 'static> std::fmt::Debug for Gauge<U> {
+impl<U: AtomicWord> std::fmt::Debug for Gauge<U> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Gauge")
             .field("closed", &self.is_closed())

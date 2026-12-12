@@ -21,6 +21,6 @@ fn raise_and_drain_run_inside_a_scope() {
         latch.raise(());
         assert_eq!(latch.drain(|| queue.pop_front()), Drained::Item(7));
         assert_eq!(latch.drain(|| queue.pop_front()), Drained::Failed(()));
-        assert!(latch.is_raised());
+        assert!(latch.cause().is_some());
     }
 }
