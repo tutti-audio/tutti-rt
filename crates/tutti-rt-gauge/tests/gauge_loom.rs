@@ -25,7 +25,7 @@
 use loom::thread;
 use tutti_rt_atomic_cell::AtomicWord;
 use tutti_rt_atomic_cell::Count;
-use tutti_rt_gauge::{counter, gauge, tally};
+use tutti_rt_gauge::{Tally, counter, gauge};
 
 /// Two halves of one word: a torn read would pair halves of two stores.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -225,8 +225,8 @@ fn of_two_concurrent_reopens_exactly_one_wins() {
 #[test]
 fn a_two_writer_tally_never_goes_back_and_is_exact_once_joined() {
     loom::model(|| {
-        let total = tally::<u64>();
-        let (a, b) = (total.writer(), total.writer());
+        let total = Tally::<u64>::new();
+        let (a, b) = (total.clone(), total.clone());
         let observer = {
             let total = total.clone();
             thread::spawn(move || {
@@ -248,8 +248,8 @@ fn a_two_writer_tally_never_goes_back_and_is_exact_once_joined() {
 #[test]
 fn a_two_word_tally_reads_prefix_totals_and_is_exact_once_joined() {
     loom::model(|| {
-        let total = tally::<Two>();
-        let (a, b) = (total.writer(), total.writer());
+        let total = Tally::<Two>::new();
+        let (a, b) = (total.clone(), total.clone());
         let observer = {
             let total = total.clone();
             thread::spawn(move || {

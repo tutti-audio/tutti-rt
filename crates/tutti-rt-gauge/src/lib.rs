@@ -12,8 +12,9 @@
 //!   ([`Count`]). [`CounterWriter::add`] adds to each and saturates it;
 //!   no tally of [`Counter::get`] is less than in an earlier `get`.
 //!
-//! A [`Tally<U>`] is a count with many writers ([`tally()`]): `Clone` writers
-//! that `fetch_add`, wrapping rather than saturating, with no closed flag.
+//! A [`Tally<U>`] is a count with many adders ([`Tally::new`]): `Clone` shares
+//! the count, `add` takes `&self` and saturates each word like a counter's,
+//! and there is no closed flag.
 //!
 //! Nothing resets on read, and a reader never blocks: one load per word (one
 //! word for a gauge).
@@ -75,7 +76,7 @@ use std::marker::PhantomData;
 
 mod sync;
 mod tally;
-pub use tally::{Tally, TallyWriter, tally};
+pub use tally::Tally;
 
 use sync::{Arc, AtomicBool, AtomicU64, Ordering};
 use tutti_rt_atomic_cell::AtomicWord;
@@ -128,7 +129,7 @@ fn encode<U: AtomicWord + Send + Sync + 'static>(value: U) -> u64 {
 ///
 /// ```compile_fail,E0080
 /// use tutti_rt_atomic_cell::Count;
-/// use tutti_rt_gauge::tally;
+/// use tutti_rt_gauge::Tally;
 ///
 /// #[derive(Clone, Copy)]
 /// struct ZeroCount;
@@ -143,7 +144,7 @@ fn encode<U: AtomicWord + Send + Sync + 'static>(value: U) -> u64 {
 ///     }
 /// }
 ///
-/// let _ = tally::<ZeroCount>();
+/// let _ = Tally::<ZeroCount>::new();
 /// ```
 #[cfg(doctest)]
 struct NoTallies;

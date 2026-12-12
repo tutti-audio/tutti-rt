@@ -29,12 +29,12 @@
 //! # Example
 //!
 //! ```
-//! use tutti_rt_gauge::tally;
+//! use tutti_rt_gauge::Tally;
 //! use tutti_rt_panic::{Fuse, Fused, PanicTally};
 //!
 //! // A callback that may be called again: a panic answers the fallback and is counted.
-//! let panics = tally::<u64>();
-//! let guard = PanicTally::new(panics.writer());
+//! let panics = Tally::<u64>::new();
+//! let guard = PanicTally::new(panics.clone());
 //! assert_eq!(guard.run(-1, || 7), 7);
 //! assert_eq!(guard.run(-1, || panic!("a plugin callback went wrong")), -1);
 //! assert_eq!(panics.get(), 1);
@@ -54,7 +54,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tutti_rt_atomic_cell::Count;
-use tutti_rt_gauge::TallyWriter;
+use tutti_rt_gauge::Tally;
 
 /// Runs a foreign callback's body that may be called again after a panic: a
 /// panic answers the fallback and counts one call. A callback whose owner
@@ -67,7 +67,7 @@ use tutti_rt_gauge::TallyWriter;
 /// included. The panic hook runs before the guard sees the panic, and the
 /// default one writes to stderr; an app picks its own.
 pub struct PanicTally<C: Count<Words = [u64; 1]>> {
-    panics: TallyWriter<C>,
+    panics: Tally<C>,
 }
 
 impl<C: Count<Words = [u64; 1]>> Clone for PanicTally<C> {
@@ -89,7 +89,7 @@ impl<C: Count<Words = [u64; 1]>> std::fmt::Debug for PanicTally<C> {
 impl<C: Count<Words = [u64; 1]>> PanicTally<C> {
     /// A guard that counts each contained panic into `panics`.
     #[must_use]
-    pub fn new(panics: TallyWriter<C>) -> Self {
+    pub fn new(panics: Tally<C>) -> Self {
         Self { panics }
     }
 
