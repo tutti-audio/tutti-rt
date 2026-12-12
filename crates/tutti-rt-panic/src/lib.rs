@@ -185,6 +185,22 @@ fn drop_payload(mut payload: Box<dyn core::any::Any + Send>) {
     }
 }
 
+/// A panic's message: the payload's text when it is a `&str` or a `String`, or
+/// `(not a string)` for a payload of another type.
+///
+/// ```
+/// let payload = std::panic::catch_unwind(|| panic!("lost the {}", "device")).unwrap_err();
+/// assert_eq!(tutti_rt_panic::panic_message(payload.as_ref()), "lost the device");
+/// ```
+#[must_use]
+pub fn panic_message(payload: &(dyn core::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "(not a string)".to_owned())
+}
+
 #[cfg(test)]
 mod tests;
 
