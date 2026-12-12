@@ -19,7 +19,7 @@ fn the_audio_side_of_the_sequence_locks_runs_inside_a_scope() {
     {
         let _block = RtScope::enter();
         writer.write(7);
-        assert_eq!(reader.read(4), Ok(Some(7)));
+        assert_eq!(reader.read(), Some(7));
         assert_eq!(writer.last(), Some(7));
 
         slots.write(1, 5);

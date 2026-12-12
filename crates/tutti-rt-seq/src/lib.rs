@@ -22,13 +22,13 @@
 //!
 //! let mut writer = SeqWriter::<[f32; 2]>::new();
 //! let reader = writer.reader();
-//! assert_eq!(reader.read(0), Ok(None), "nothing written yet");
+//! assert_eq!(reader.read(), None, "nothing written yet");
 //!
 //! writer.write([0.25, -0.5]);
 //!
 //! // Any thread can copy the value whole; this one stands in for the audio thread.
-//! let audio = std::thread::spawn(move || reader.read(8));
-//! assert_eq!(audio.join().unwrap(), Ok(Some([0.25, -0.5])));
+//! let audio = std::thread::spawn(move || reader.read());
+//! assert_eq!(audio.join().unwrap(), Some([0.25, -0.5]));
 //! ```
 
 #![forbid(unsafe_code)]
@@ -40,7 +40,7 @@ mod sync;
 
 pub use block_seq::{BlockSeq, SeqState};
 pub use bytemuck::{AnyBitPattern, NoUninit, Pod};
-pub use seq_cell::{Attempt, Contended, SeqReader, SeqWriter};
+pub use seq_cell::{Attempt, SeqReader, SeqWriter};
 pub use seq_slots::{
     Epoch, Generation, SeqSlotsReader, SeqSlotsWriter, WriteHold, WriteHolds, seq_slots,
 };
