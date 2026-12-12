@@ -4,7 +4,7 @@
 [![docs.rs](https://docs.rs/tutti-rt-panic/badge.svg)](https://docs.rs/tutti-rt-panic)
 [![license](https://img.shields.io/crates/l/tutti-rt-panic.svg)](#license)
 
-Guards for the body of a callback that C, the OS or a plugin calls, so a panic in it never unwinds into the caller (which aborts the process). `PanicTally` answers a fallback and counts the panic; `Fuse` stops running the body after the first one.
+Guards for the body of a callback that C, the OS or a plugin calls, so a panic in it never unwinds into the caller (which aborts the process). `PanicTally` answers a fallback and counts the panic; `Fuse` stops running the body after the first one. `panic_message` reads a caught panic's text.
 
 Use `PanicTally` when the callback may be called again and each call stands alone, and `Fuse` when whatever the body held may be half-written, so its owner must stop:
 

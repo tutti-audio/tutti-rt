@@ -123,3 +123,13 @@ fn a_payload_whose_drop_panics_stays_inside_the_guard() {
         Fused::Panicked
     );
 }
+
+#[test]
+fn a_panic_message_is_the_payload_text_or_names_a_non_string() {
+    let literal: Box<dyn std::any::Any + Send> = Box::new("static text");
+    let owned: Box<dyn std::any::Any + Send> = Box::new(String::from("owned text"));
+    let other: Box<dyn std::any::Any + Send> = Box::new(7_u32);
+    assert_eq!(panic_message(literal.as_ref()), "static text");
+    assert_eq!(panic_message(owned.as_ref()), "owned text");
+    assert_eq!(panic_message(other.as_ref()), "(not a string)");
+}
