@@ -29,4 +29,4 @@ loom = "0.7"
 # `tests/spin_starvation.rs` (an ignored probe) pins its threads to one core
 # and sets their scheduling policy: `sched_setaffinity`, `pthread_setschedparam`.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-libc = "0.2"
+libc = "0.2.100"

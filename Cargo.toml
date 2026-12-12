@@ -4,8 +4,8 @@ members = ["crates/*"]
 
 [workspace.package]
 edition = "2024"
-# The pinned toolchain's minor (`rust-toolchain.toml`); the two move together.
-rust-version = "1.100"
+# The lowest toolchain the crates build with, measured by CI's msrv job; `rust-toolchain.toml` pins a newer one.
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/tutti-audio/tutti-rt"
 

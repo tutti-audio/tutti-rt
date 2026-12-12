@@ -15,7 +15,7 @@ workspace = true
 
 # `pthread_main_np`, and the thread and process ids.
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = "0.2.100"
 
 # The primary thread's id.
 [target.'cfg(windows)'.dependencies]
