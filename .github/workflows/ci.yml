@@ -101,18 +101,6 @@ jobs:
       - run: rustup show
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo check -p tutti-rt-main-thread --target wasm32-unknown-unknown --locked
-  # The declared `rust-version` is the lowest toolchain the crates build with; `rust-toolchain.toml`
-  # pins a newer one, so this job installs the declared one and overrides the file.
-  msrv:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
-          rustup toolchain install "$msrv" --profile minimal
-          echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
-      - run: cargo build --workspace --all-features --locked
-      - run: cargo test --workspace --all-features --locked --no-run
   # Each dependency's declared lower bound is a version that builds: resolve every direct
   # dependency to its minimum and check all targets.
   min-versions:

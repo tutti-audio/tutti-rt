@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/tutti-audio/tutti-rt/actions/workflows/ci.yml/badge.svg)](https://github.com/tutti-audio/tutti-rt/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](Cargo.toml)
 
 Small crates for code that runs on an audio thread.
 
@@ -28,7 +28,7 @@ Small crates for code that runs on an audio thread.
 
 ## Minimum Rust version
 
-Rust 1.88, built and tested by the `msrv` CI job. `rust-toolchain.toml` pins a newer toolchain for development. Raising it is a minor release.
+Rust 1.100, the toolchain `rust-toolchain.toml` pins. Raising it is a minor release.
 
 ## License
 
