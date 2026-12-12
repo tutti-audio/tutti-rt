@@ -5,7 +5,7 @@
 #![cfg(not(loom))]
 
 use tutti_rt_atomic_cell::Count;
-use tutti_rt_gauge::tally;
+use tutti_rt_gauge::Tally;
 use tutti_rt_panic::{Fuse, Fused, PanicTally};
 use tutti_rt_scope::RtScope;
 
@@ -27,8 +27,8 @@ impl Count for Panics {
 /// nothing.
 #[test]
 fn a_returning_body_runs_inside_a_scope() {
-    let panics = tally::<Panics>();
-    let guard = PanicTally::new(panics.writer());
+    let panics = Tally::<Panics>::new();
+    let guard = PanicTally::new(panics.clone());
     let fuse = Fuse::new();
     {
         let _block = RtScope::enter();

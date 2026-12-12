@@ -1,4 +1,4 @@
-use super::{Count, Counter, CounterWriter, Gauge, GaugeWriter, counter, gauge, tally};
+use super::{Count, Counter, CounterWriter, Gauge, GaugeWriter, Tally, counter, gauge};
 use tutti_rt_atomic_cell::AtomicWord;
 
 /// A count of dropped events, as an owner would name one.
@@ -284,10 +284,10 @@ fn a_reader_of_a_two_tally_counter_never_sees_a_tally_go_back() {
 
 #[test]
 fn two_tally_writers_add_to_one_exact_total() {
-    let total = tally::<u64>();
+    let total = Tally::<u64>::new();
     let handles: Vec<_> = (0..2)
         .map(|_| {
-            let writer = total.writer();
+            let writer = total.clone();
             std::thread::spawn(move || {
                 for _ in 0..50_000 {
                     writer.add(1);
@@ -303,18 +303,18 @@ fn two_tally_writers_add_to_one_exact_total() {
 
 #[test]
 fn a_tally_adds_each_tally_of_a_two_tally_count() {
-    let total = tally::<Two>();
-    let a = total.writer();
+    let total = Tally::<Two>::new();
+    let a = total.clone();
     let b = a.clone();
     a.add(Two { lost: 1, late: 10 });
     b.add(Two { lost: 2, late: 0 });
-    assert_eq!(total.clone().get(), Two { lost: 3, late: 10 });
+    assert_eq!(total.get(), Two { lost: 3, late: 10 });
 }
 
 #[test]
 fn a_tally_reader_never_sees_a_tally_go_back() {
-    let total = tally::<Two>();
-    let writers = [total.writer(), total.writer()];
+    let total = Tally::<Two>::new();
+    let writers = [total.clone(), total.clone()];
     let reader = std::thread::spawn({
         let total = total.clone();
         move || {
@@ -342,23 +342,42 @@ fn a_tally_reader_never_sees_a_tally_go_back() {
 }
 
 #[test]
-fn a_tally_outlives_every_writer_and_mints_more() {
-    let total = tally::<u64>();
-    let first = total.writer();
+fn a_tally_outlives_every_clone_but_one_and_keeps_its_total() {
+    let total = Tally::<u64>::new();
+    let first = total.clone();
     first.add(2);
     drop(first);
-    total.writer().add(3);
+    total.clone().add(3);
     assert_eq!(total.get(), 5);
 }
 
 #[test]
-fn a_tally_writer_reads_its_own_total_and_mints_a_reader_of_it() {
-    let lost = tally::<u64>().writer();
+fn a_tally_clone_reads_and_adds_to_the_same_cell() {
+    let lost = Tally::<u64>::new();
     lost.add(4);
-    let report = lost.tally();
+    let report = lost.clone();
     lost.add(3);
     assert_eq!(lost.get(), 7);
-    assert_eq!(report.get(), 7, "the minted reader reads the same cell");
+    assert_eq!(report.get(), 7, "a clone reads the same cell");
+}
+
+#[test]
+fn a_tally_saturates_each_word_without_carrying_into_the_next() {
+    let total = Tally::<Two>::new();
+    total.add(Two {
+        lost: u64::MAX - 1,
+        late: 4,
+    });
+    total.add(Two { lost: 5, late: 1 });
+    total.add(Two { lost: 1, late: 1 });
+    assert_eq!(
+        total.get(),
+        Two {
+            lost: u64::MAX,
+            late: 6
+        },
+        "the full word stops at the top and the other goes on"
+    );
 }
 
 /// A four-tally count, as an owner's per-port losses would be.

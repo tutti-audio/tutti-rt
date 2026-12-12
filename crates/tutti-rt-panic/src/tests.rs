@@ -1,6 +1,6 @@
 use super::*;
 use tutti_rt_atomic_cell::Count;
-use tutti_rt_gauge::tally;
+use tutti_rt_gauge::Tally;
 
 /// A count of calls, as an owner would name one.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,8 +26,8 @@ impl Count for Calls {
 /// panic does not unwind out of `run`.
 #[test]
 fn a_panicking_body_answers_the_fallback_and_counts_one() {
-    let panics = tally::<Calls>();
-    let guard = PanicTally::new(panics.writer());
+    let panics = Tally::<Calls>::new();
+    let guard = PanicTally::new(panics.clone());
     let answered: i32 = guard.run(-1, || panic!("a callback body"));
     assert_eq!(answered, -1);
     assert_eq!(panics.get(), Calls::new(1));
@@ -37,8 +37,8 @@ fn a_panicking_body_answers_the_fallback_and_counts_one() {
 /// again after a contained panic.
 #[test]
 fn a_returning_body_keeps_its_value_and_counts_nothing() {
-    let panics = tally::<Calls>();
-    let guard = PanicTally::new(panics.writer());
+    let panics = Tally::<Calls>::new();
+    let guard = PanicTally::new(panics.clone());
     assert_eq!(guard.run(0_i32, || 41 + 1), 42);
     assert_eq!(panics.get(), Calls::new(0));
     let _: () = guard.run((), || panic!("once"));
@@ -111,8 +111,8 @@ fn a_payload_whose_drop_panics_stays_inside_the_guard() {
             panic!("the payload's drop");
         }
     }
-    let panics = tally::<Calls>();
-    let guard = PanicTally::new(panics.writer());
+    let panics = Tally::<Calls>::new();
+    let guard = PanicTally::new(panics.clone());
     let answered: i32 = guard.run(-1, || std::panic::panic_any(Bomb));
     assert_eq!(answered, -1);
     assert_eq!(panics.get(), Calls::new(1));
