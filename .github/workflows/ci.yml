@@ -81,3 +81,23 @@ jobs:
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-fault-latch --release --test fault_latch_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-request-flags --release --test request_flags_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-bells --release --test bells_loom
+  # `tutti-rt-main-thread` is per-OS code (`pthread_main_np`, the primary thread's id), and the
+  # jobs above run on Linux only.
+  main-thread:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo clippy -p tutti-rt-main-thread --all-targets --locked -- -D warnings
+      - run: cargo test -p tutti-rt-main-thread --locked
+  main-thread-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo check -p tutti-rt-main-thread --target wasm32-unknown-unknown --locked

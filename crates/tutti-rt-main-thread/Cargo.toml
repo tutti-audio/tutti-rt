@@ -1,0 +1,29 @@
+[package]
+name = "tutti-rt-main-thread"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "MainThreadMarker: a !Send proof that the holder is on the process's main thread, made only where the OS says so"
+license.workspace = true
+repository.workspace = true
+keywords = ["main-thread", "thread", "ui", "audio"]
+readme = "README.md"
+categories = ["os", "concurrency", "no-std"]
+
+[lints]
+workspace = true
+
+# `pthread_main_np`, and the thread and process ids.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The primary thread's id.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_Threading"] }
+
+# The default harness runs every test on a spawned thread, so the cases that need the
+# process's main thread are a `harness = false` target.
+[[test]]
+name = "main_thread"
+path = "tests/main_thread.rs"
+harness = false

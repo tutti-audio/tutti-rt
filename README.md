@@ -24,6 +24,7 @@ Small crates for code that runs on an audio thread.
 | [`tutti-rt-request-flags`](crates/tutti-rt-request-flags) | `AtomicRequestFlags`: requests raised on any thread, taken all at once on one. |
 | [`tutti-rt-id`](crates/tutti-rt-id) | `Mint` and `#[derive(Id)]`: unique non-zero ids from a lock-free counter. |
 | [`tutti-rt-capped-vec`](crates/tutti-rt-capped-vec) | `CappedVec`: a vector whose capacity is fixed when it is built, refusing and counting past it. |
+| [`tutti-rt-main-thread`](crates/tutti-rt-main-thread) | `MainThreadMarker`: a `!Send` proof that the holder is on the process's main thread, made only where the OS says so. |
 
 ## Minimum Rust version
 
