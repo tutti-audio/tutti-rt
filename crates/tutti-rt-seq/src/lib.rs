@@ -8,7 +8,8 @@
 //!   copy from any thread.
 //! - [`seq_slots`]: an array of such cells keyed by slot, drained by one reader,
 //!   with an epoch that makes every earlier write stale and a [`Generation`]
-//!   that says how far the reader has swept.
+//!   that says how far the reader has swept. `Generation` and `Epoch` are
+//!   `AtomicWord`s, so a `tutti_rt_gauge::Gauge` carries either to any thread.
 //!
 //! Every word is an atomic, so a read racing a write copies stale or mixed
 //! words that the sequence check discards: there is no data race, and the crate
@@ -41,8 +42,7 @@ pub use block_seq::{BlockSeq, SeqState};
 pub use bytemuck::{AnyBitPattern, NoUninit, Pod};
 pub use seq_cell::{Attempt, Contended, SeqReader, SeqWriter};
 pub use seq_slots::{
-    Epoch, EpochWatch, Generation, GenerationPublisher, GenerationWatch, SeqSlotsReader,
-    SeqSlotsWriter, WriteHold, WriteHolds, generation_watch, seq_slots,
+    Epoch, Generation, SeqSlotsReader, SeqSlotsWriter, WriteHold, WriteHolds, seq_slots,
 };
 
 #[cfg(doctest)]

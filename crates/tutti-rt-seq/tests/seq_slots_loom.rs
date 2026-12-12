@@ -27,7 +27,8 @@
 use loom::sync::Arc;
 use loom::sync::atomic::{AtomicBool, Ordering};
 use loom::thread;
-use tutti_rt_seq::{Generation, WriteHolds, generation_watch, seq_slots};
+use tutti_rt_gauge::gauge;
+use tutti_rt_seq::{Generation, WriteHolds, seq_slots};
 
 #[test]
 fn a_value_before_an_observed_epoch_is_never_yielded_and_a_later_write_never_dropped() {
@@ -84,13 +85,13 @@ fn a_value_before_an_observed_epoch_is_never_yielded_and_a_later_write_never_dro
 fn a_watch_that_reached_a_write_shows_it_applied() {
     loom::model(|| {
         let (mut writer, mut reader) = seq_slots::<u32>(1);
-        let (mut publisher, watch) = generation_watch();
+        let (mut publisher, watch) = gauge(Generation::new(0));
         let applied = Arc::new(loom::sync::atomic::AtomicU32::new(0));
         writer.write(0, 7);
         let reader_applied = Arc::clone(&applied);
         let drainer = thread::spawn(move || {
             reader.drain_in_epoch(|_, value, _| reader_applied.store(value, Ordering::Relaxed));
-            publisher.publish(reader.swept());
+            publisher.set(reader.swept());
         });
         if watch.get().has_reached(Generation::new(1)) {
             assert_eq!(applied.load(Ordering::Relaxed), 7, "swept, not applied");

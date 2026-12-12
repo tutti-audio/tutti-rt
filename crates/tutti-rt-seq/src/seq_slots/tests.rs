@@ -143,34 +143,34 @@ fn a_generation_has_reached_an_earlier_one_across_the_wrap() {
     assert!(late.has_reached(late));
 }
 
+/// **A generation and an epoch are a 32-bit serial in a word**: every `u32`
+/// round-trips and a word above `u32::MAX` is refused.
 #[test]
-fn a_published_generation_never_moves_back() {
-    let (mut publisher, watch) = generation_watch();
-    publisher.publish(Generation::new(5));
-    publisher.publish(Generation::new(3));
-    assert_eq!(
-        watch.get(),
-        Generation::new(5),
-        "an earlier generation is kept out"
-    );
-    publisher.publish(Generation::new(u32::MAX));
-    assert_eq!(
-        watch.get(),
-        Generation::new(5),
-        "2^32 - 1 is before 5 in serial order"
-    );
-    publisher.publish(Generation::new(6));
-    assert_eq!(watch.get(), Generation::new(6), "a later one is published");
+fn a_generation_and_an_epoch_are_u32_words() {
+    for raw in [0, 1, u32::MAX] {
+        let generation = Generation::new(raw);
+        assert_eq!(
+            Generation::from_word(generation.to_word()),
+            Some(generation)
+        );
+        assert_eq!(Epoch::from_word(u64::from(raw)), Some(Epoch(raw)));
+        assert_eq!(Epoch(raw).to_word(), u64::from(raw));
+    }
+    let above = u64::from(u32::MAX) + 1;
+    assert_eq!(Generation::from_word(above), None);
+    assert_eq!(Epoch::from_word(above), None);
+    assert_eq!(Generation::from_word(u64::MAX), None);
 }
 
+/// **A generation gauge shows the latest generation set, across the 32-bit
+/// wrap.**
 #[test]
-fn a_published_generation_advances_across_the_wrap() {
-    let (mut publisher, watch) = generation_watch();
-    publisher.publish(Generation::new(u32::MAX - 1));
-    publisher.publish(Generation::new(1));
-    assert_eq!(
-        watch.get(),
-        Generation::new(1),
-        "1 follows 2^32 - 2 in serial order"
-    );
+fn a_generation_gauge_reads_the_latest_set() {
+    let (mut writer, watch) = tutti_rt_gauge::gauge(Generation::new(0));
+    assert_eq!(watch.get(), Generation::new(0));
+    writer.set(Generation::new(u32::MAX - 1));
+    assert_eq!(watch.get(), Generation::new(u32::MAX - 1));
+    writer.set(Generation::new(1));
+    assert_eq!(watch.get(), Generation::new(1));
+    assert!(watch.get().has_reached(Generation::new(u32::MAX - 1)));
 }
