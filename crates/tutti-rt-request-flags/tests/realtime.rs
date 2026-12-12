@@ -7,8 +7,8 @@
 use tutti_rt_request_flags::{AtomicRequestFlags, RequestFlag};
 use tutti_rt_scope::RtScope;
 
-const RESTART: RequestFlag = RequestFlag::of(0);
-const LATENCY: RequestFlag = RequestFlag::of(31);
+const RESTART: RequestFlag = RequestFlag::new(0).unwrap();
+const LATENCY: RequestFlag = RequestFlag::new(31).unwrap();
 
 /// A callee raises, and the taker takes, each inside a scope: the empty take is
 /// one load, the full take one swap.
