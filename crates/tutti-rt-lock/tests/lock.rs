@@ -1,5 +1,9 @@
 //! The locks recover poison everywhere, panic on a wait inside an `RtScope` in a debug
 //! build, and let the `try_*` calls through.
+//!
+//! The tests of the debug panic are compiled out with the `rtsan` feature: raising a panic
+//! allocates, and RealtimeSanitizer aborts on an allocation inside an `RtScope`. The default
+//! test run, without the feature, runs them.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
@@ -15,7 +19,7 @@ fn panic_text(result: std::thread::Result<()>) -> String {
         .expect("a formatted panic message")
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(feature = "rtsan")))]
 #[test]
 fn locking_inside_a_scope_panics_naming_the_lock_call() {
     let m = Mutex::new(0);
@@ -24,7 +28,7 @@ fn locking_inside_a_scope_panics_naming_the_lock_call() {
     assert!(text.contains("Mutex::lock on the audio thread"), "{text}");
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(feature = "rtsan")))]
 #[test]
 fn waiting_on_a_condvar_inside_a_scope_panics_for_every_wait() {
     let m = Mutex::new(false);
@@ -54,7 +58,7 @@ fn waiting_on_a_condvar_inside_a_scope_panics_for_every_wait() {
     drop(block);
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(feature = "rtsan")))]
 #[test]
 fn reading_or_writing_an_rwlock_inside_a_scope_panics_naming_the_call() {
     let l = RwLock::new(0);
@@ -173,7 +177,7 @@ fn a_condvar_wait_outside_a_scope_returns_when_the_condition_clears() {
     });
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(feature = "rtsan")))]
 #[test]
 fn condvar_wait_inside_a_scope_panics_naming_the_call() {
     let m = Mutex::new(false);
@@ -184,7 +188,7 @@ fn condvar_wait_inside_a_scope_panics_naming_the_call() {
     assert!(text.contains("Condvar::wait on the audio thread"), "{text}");
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(feature = "rtsan")))]
 #[test]
 fn condvar_wait_timeout_while_inside_a_scope_panics_naming_the_call() {
     let m = Mutex::new(false);
