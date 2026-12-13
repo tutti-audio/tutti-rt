@@ -35,6 +35,7 @@ The **audio thread** is the thread a sound driver calls to fill each buffer. It 
 | [`tutti-rt-id-derive`](crates/tutti-rt-id-derive) | The `#[derive(Id)]` macro. `tutti-rt-id` re-exports it; depend on that crate. |
 | [`tutti-rt-capped-vec`](crates/tutti-rt-capped-vec) | `CappedVec`: a vector whose capacity is fixed when it is built, refusing and counting past it. |
 | [`tutti-rt-main-thread`](crates/tutti-rt-main-thread) | `MainThreadMarker`: a `!Send` proof that the holder is on the process's main thread, made only where the OS says so. |
+| [`tutti-rt-lock`](crates/tutti-rt-lock) | `Mutex`, `RwLock`, `Condvar`: std's locks that recover a poisoned lock and, in a debug build, panic on a wait inside an `RtScope`. |
 
 ## Minimum Rust version
 

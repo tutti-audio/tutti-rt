@@ -1,0 +1,174 @@
+//! The locks recover poison everywhere, panic on a wait inside an `RtScope` in a debug
+//! build, and let the `try_*` calls through.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Duration;
+
+use tutti_rt_lock::{Condvar, Mutex, RwLock};
+use tutti_rt_scope::RtScope;
+
+fn panic_text(result: std::thread::Result<()>) -> String {
+    let payload = result.expect_err("the call panicked");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .expect("a formatted panic message")
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn locking_inside_a_scope_panics_naming_the_lock_call() {
+    let m = Mutex::new(0);
+    let _block = RtScope::enter();
+    let text = panic_text(catch_unwind(AssertUnwindSafe(|| drop(m.lock()))));
+    assert!(text.contains("Mutex::lock on the audio thread"), "{text}");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn waiting_on_a_condvar_inside_a_scope_panics_for_every_wait() {
+    let m = Mutex::new(false);
+    let cv = Condvar::new();
+    let _block = RtScope::enter();
+    let text = panic_text(catch_unwind(AssertUnwindSafe(|| {
+        drop(cv.wait(m.lock()));
+    })));
+    // The panic comes from the lock call first; take the guard outside the scope.
+    assert!(text.contains("Mutex::lock"), "{text}");
+    drop(_block);
+
+    let guard = m.lock();
+    let block = RtScope::enter();
+    let text = panic_text(catch_unwind(AssertUnwindSafe(|| {
+        drop(cv.wait_timeout(guard, Duration::ZERO));
+    })));
+    assert!(text.contains("Condvar::wait_timeout"), "{text}");
+    drop(block);
+
+    let guard = m.lock();
+    let block = RtScope::enter();
+    let text = panic_text(catch_unwind(AssertUnwindSafe(|| {
+        drop(cv.wait_while(guard, |ready| !*ready));
+    })));
+    assert!(text.contains("Condvar::wait_while"), "{text}");
+    drop(block);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn reading_or_writing_an_rwlock_inside_a_scope_panics_naming_the_call() {
+    let l = RwLock::new(0);
+    let _block = RtScope::enter();
+    let read = panic_text(catch_unwind(AssertUnwindSafe(|| drop(l.read()))));
+    assert!(read.contains("RwLock::read on the audio thread"), "{read}");
+    let write = panic_text(catch_unwind(AssertUnwindSafe(|| drop(l.write()))));
+    assert!(
+        write.contains("RwLock::write on the audio thread"),
+        "{write}"
+    );
+}
+
+#[test]
+fn try_lock_inside_a_scope_answers_without_panicking() {
+    let m = Mutex::new(1);
+    let _block = RtScope::enter();
+    {
+        let held = m.try_lock().expect("the lock is free");
+        assert_eq!(*held, 1);
+        assert!(m.try_lock().is_none(), "a held lock is not taken twice");
+    }
+    assert!(m.try_lock().is_some());
+}
+
+#[test]
+fn try_read_and_try_write_inside_a_scope_answer_without_panicking() {
+    let l = RwLock::new(1);
+    let _block = RtScope::enter();
+    {
+        let a = l.try_read().expect("free");
+        let b = l.try_read().expect("readers share");
+        assert_eq!((*a, *b), (1, 1));
+        assert!(l.try_write().is_none(), "a reader excludes a writer");
+    }
+    {
+        let mut w = l.try_write().expect("free");
+        *w = 2;
+        assert!(l.try_read().is_none(), "a writer excludes a reader");
+    }
+    assert_eq!(*l.try_read().expect("free"), 2);
+}
+
+#[test]
+fn a_poisoned_mutex_answers_its_guard_with_the_last_store() {
+    let m = Mutex::new(1);
+    let held = catch_unwind(AssertUnwindSafe(|| {
+        let mut g = m.lock();
+        *g = 2;
+        panic!("holder panics");
+    }));
+    assert!(held.is_err());
+    assert_eq!(*m.lock(), 2);
+    assert_eq!(*m.try_lock().expect("free"), 2);
+    assert_eq!(m.into_inner(), 2);
+}
+
+#[test]
+fn a_poisoned_mutex_get_mut_answers_the_value() {
+    let mut m = Mutex::new(1);
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let mut g = m.lock();
+        *g = 5;
+        panic!("holder panics");
+    }));
+    assert_eq!(*m.get_mut(), 5);
+}
+
+#[test]
+fn a_poisoned_rwlock_answers_its_guards_with_the_last_store() {
+    let l = RwLock::new(0);
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let mut g = l.write();
+        *g = 7;
+        panic!("poison the lock");
+    }));
+    assert_eq!(*l.read(), 7);
+    assert_eq!(*l.try_read().expect("free"), 7);
+    *l.write() = 8;
+    assert_eq!(*l.try_write().expect("free"), 8);
+}
+
+#[test]
+fn a_condvar_wait_recovers_a_lock_poisoned_while_waiting() {
+    let m = Mutex::new(false);
+    let cv = Condvar::new();
+    std::thread::scope(|s| {
+        let guard = m.lock();
+        let panicker = s.spawn(|| {
+            let mut g = m.lock();
+            *g = true;
+            cv.notify_all();
+            panic!("holder panics");
+        });
+        let guard = cv.wait_while(guard, |done| !*done);
+        assert!(*guard);
+        drop(guard);
+        assert!(panicker.join().is_err());
+    });
+    assert!(*m.lock());
+    let (guard, timeout) = cv.wait_timeout(m.lock(), Duration::from_millis(1));
+    assert!(*guard && timeout.timed_out());
+}
+
+#[test]
+fn a_condvar_wait_outside_a_scope_returns_when_the_condition_clears() {
+    let m = Mutex::new(false);
+    let cv = Condvar::new();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            *m.lock() = true;
+            cv.notify_all();
+        });
+        let guard = cv.wait_while(m.lock(), |done| !*done);
+        assert!(*guard);
+    });
+}
