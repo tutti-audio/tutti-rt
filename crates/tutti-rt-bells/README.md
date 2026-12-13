@@ -42,7 +42,7 @@ let audio = thread::spawn(move || bell.ring());
 // A future waits for the ring (a real program awaits it on an executor).
 let waker = Waker::from(Arc::new(Unpark(thread::current())));
 let mut cx = Context::from_waker(&waker);
-let mut rung = pin!(listener.rung());
+let mut rung = pin!(listener.notified());
 while rung.as_mut().poll(&mut cx) == Poll::Pending {
     thread::park();
 }

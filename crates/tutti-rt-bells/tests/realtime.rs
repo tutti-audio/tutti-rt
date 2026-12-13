@@ -36,7 +36,7 @@ fn ringing_a_bell_runs_inside_a_scope() {
     let waker = Waker::from(Arc::new(Notify(tx)));
     let mut cx = Context::from_waker(&waker);
 
-    assert_eq!(pin!(listener.rung()).poll(&mut cx), Poll::Pending);
+    assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Pending);
     {
         let _block = RtScope::enter();
         bell.ring();
@@ -44,15 +44,15 @@ fn ringing_a_bell_runs_inside_a_scope() {
     // A guard against a hang, never a speed claim.
     rx.recv_timeout(Duration::from_secs(60))
         .expect("the tick woke the waiting future");
-    assert_eq!(pin!(listener.rung()).poll(&mut cx), Poll::Ready(()));
+    assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
 
     {
         let _block = RtScope::enter();
         bell.ring();
         bell.ring();
     }
-    assert_eq!(pin!(listener.rung()).poll(&mut cx), Poll::Ready(()));
-    assert_eq!(pin!(listener.rung()).poll(&mut cx), Poll::Pending);
+    assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
+    assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Pending);
 
     drop(bell);
     drop(bells);

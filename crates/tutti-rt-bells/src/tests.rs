@@ -51,7 +51,7 @@ fn untick() -> Bells {
 }
 
 fn poll_once(listener: &mut Listener, waker: &Waker) -> Poll<()> {
-    pin!(listener.rung()).poll(&mut Context::from_waker(waker))
+    pin!(listener.notified()).poll(&mut Context::from_waker(waker))
 }
 
 /// Polls the future on this thread, parking between polls: a minimal executor

@@ -58,7 +58,7 @@
 //! // A future waits for the ring (a real program awaits it on an executor).
 //! let waker = Waker::from(Arc::new(Unpark(thread::current())));
 //! let mut cx = Context::from_waker(&waker);
-//! let mut rung = pin!(listener.rung());
+//! let mut rung = pin!(listener.notified());
 //! while rung.as_mut().poll(&mut cx) == Poll::Pending {
 //!     thread::park();
 //! }
@@ -321,10 +321,10 @@ impl Bells {
     /// let (bells, _tick) = Bells::new();
     /// let (bell, mut listener) = bells.bell();
     /// let mut cx = Context::from_waker(Waker::noop());
-    /// assert_eq!(pin!(listener.rung()).poll(&mut cx), Poll::Pending);
+    /// assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Pending);
     /// bell.ring();
     /// bells.tick(); // a no-op where a `Tick` thread runs
-    /// assert_eq!(pin!(listener.rung()).poll(&mut cx), Poll::Ready(()));
+    /// assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
     /// ```
     pub fn tick(&self) {
         tick::inline_pass(&self.shared);
@@ -438,8 +438,8 @@ impl Bell {
     /// bell.ring();
     /// bell.ring(); // two rings before the future resolves count once
     /// let mut cx = Context::from_waker(Waker::noop());
-    /// assert_eq!(pin!(listener.rung()).poll(&mut cx), Poll::Ready(()));
-    /// assert_eq!(pin!(listener.rung()).poll(&mut cx), Poll::Pending);
+    /// assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
+    /// assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Pending);
     /// ```
     #[inline]
     pub fn ring(&self) {
@@ -485,10 +485,10 @@ impl Listener {
     /// let (bell, mut listener) = bells.bell();
     /// bell.ring();
     /// let mut cx = Context::from_waker(Waker::noop());
-    /// assert_eq!(pin!(listener.rung()).poll(&mut cx), Poll::Ready(()));
-    /// assert_eq!(pin!(listener.rung()).poll(&mut cx), Poll::Pending);
+    /// assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
+    /// assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Pending);
     /// ```
-    pub fn rung(&mut self) -> impl Future<Output = ()> + '_ {
+    pub fn notified(&mut self) -> impl Future<Output = ()> + '_ {
         std::future::poll_fn(|cx| self.poll_rung(cx))
     }
 

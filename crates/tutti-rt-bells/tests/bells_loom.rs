@@ -48,7 +48,7 @@ impl Wake for Unpark {
 }
 
 fn poll_once(listener: &mut Listener, waker: &Waker) -> Poll<()> {
-    pin!(listener.rung()).poll(&mut Context::from_waker(waker))
+    pin!(listener.notified()).poll(&mut Context::from_waker(waker))
 }
 
 /// Polls until ready, parking between polls, then returns the listener.
