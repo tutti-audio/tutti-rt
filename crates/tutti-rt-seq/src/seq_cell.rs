@@ -205,13 +205,13 @@ impl<T: NoUninit + AnyBitPattern> SeqReader<T> {
     /// A write is a few relaxed stores, so a reader that loses all 64 copies
     /// was descheduled rather than raced, and a later read succeeds. A reader
     /// on the writer's own thread never loses. A caller that must tell "never
-    /// written" from "a write in flight" calls [`try_read`](Self::try_read),
+    /// written" from "a write in flight" calls [`read_once`](Self::read_once),
     /// which makes one attempt and says which.
     #[must_use]
     pub fn read(&self) -> Option<T> {
         for _ in 0..READ_ATTEMPTS {
-            match self.try_read() {
-                Attempt::Never => return None,
+            match self.read_once() {
+                Attempt::Unwritten => return None,
                 Attempt::Stable(_, copy) => return Some(copy),
                 Attempt::Torn => crate::sync::spin_loop(),
             }
@@ -230,9 +230,9 @@ impl<T: NoUninit + AnyBitPattern> SeqReader<T> {
     /// only when the sequence differs.
     ///
     /// [`read`](Self::read) is this attempt repeated a fixed number of times.
-    pub fn try_read(&self) -> Attempt<T> {
+    pub fn read_once(&self) -> Attempt<T> {
         let before = match self.cell.seq.state() {
-            SeqState::Unwritten => return Attempt::Never,
+            SeqState::Unwritten => return Attempt::Unwritten,
             SeqState::Busy => return Attempt::Torn,
             SeqState::Published(before) => before,
         };
@@ -252,11 +252,11 @@ impl<T: NoUninit + AnyBitPattern> SeqReader<T> {
     }
 }
 
-/// What one [`SeqReader::try_read`] found.
+/// What one [`SeqReader::read_once`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Attempt<T> {
     /// Nothing has been written yet.
-    Never,
+    Unwritten,
     /// A write overlapped the copy, so it was discarded; try again.
     Torn,
     /// A complete value and the number of the write that produced it.

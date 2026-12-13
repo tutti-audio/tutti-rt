@@ -388,7 +388,7 @@ impl<T: Pod> SeqSlotsReader<T> {
         }
         let mut contended = false;
         for (slot, cell) in self.cells.iter().enumerate() {
-            match cell.try_read() {
+            match cell.read_once() {
                 Attempt::Stable(sequence, stamped) => {
                     if sequence != self.seen[slot] {
                         self.seen[slot] = sequence;
@@ -396,7 +396,7 @@ impl<T: Pod> SeqSlotsReader<T> {
                         self.scratch.push((slot, stamped));
                     }
                 }
-                Attempt::Never => {}
+                Attempt::Unwritten => {}
                 Attempt::Torn => contended = true,
             }
         }

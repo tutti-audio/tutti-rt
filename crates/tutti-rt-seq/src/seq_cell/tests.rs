@@ -43,19 +43,19 @@ fn a_value_short_of_a_whole_word_round_trips() {
 }
 
 /// A cell whose write never completes (a writer preempted mid-write) reads
-/// `None` after the fixed attempts and `Torn` on one attempt, never `Never`;
-/// a cell never written reads `None` and is `Never` on one attempt.
+/// `None` after the fixed attempts and `Torn` on one attempt, never `Unwritten`;
+/// a cell never written reads `None` and is `Unwritten` on one attempt.
 #[test]
 fn a_read_tells_never_written_from_contended_by_its_attempt() {
     let mut writer = SeqWriter::<u64>::new();
     let reader = writer.reader();
     assert_eq!(reader.read(), None);
-    assert_eq!(reader.try_read(), Attempt::Never);
+    assert_eq!(reader.read_once(), Attempt::Unwritten);
     writer.write(7);
     // What a write leaves between its busy mark and its closing store.
     reader.cell.seq.begin();
     assert_eq!(reader.read(), None, "every copy overlapped the write");
-    assert_eq!(reader.try_read(), Attempt::Torn);
+    assert_eq!(reader.read_once(), Attempt::Torn);
     reader.cell.seq.publish(1);
     assert_eq!(reader.read(), Some(7), "settled again");
 }
@@ -92,26 +92,26 @@ fn a_concurrent_reader_never_sees_a_mixed_copy() {
     assert_eq!(reader.join().unwrap(), 0, "a reader accepted a mixed copy");
 }
 
-/// `try_read` returns the sequence of the last write, the same until the
-/// next write and greater after it; `Never` before the first write; `Torn`
+/// `read_once` returns the sequence of the last write, the same until the
+/// next write and greater after it; `Unwritten` before the first write; `Torn`
 /// while a write is in progress, never a retry.
 #[test]
-fn a_try_read_returns_a_sequence_unique_per_write() {
+fn a_read_once_returns_a_sequence_unique_per_write() {
     let mut writer = SeqWriter::<u64>::new();
     let reader = writer.reader();
-    assert_eq!(reader.try_read(), Attempt::Never, "never written");
+    assert_eq!(reader.read_once(), Attempt::Unwritten, "never written");
     writer.write(7);
-    let Attempt::Stable(first, value) = reader.try_read() else {
+    let Attempt::Stable(first, value) = reader.read_once() else {
         panic!("a completed write");
     };
     assert_eq!(value, 7);
     assert_eq!(
-        reader.try_read(),
+        reader.read_once(),
         Attempt::Stable(first, 7),
         "the same until a write"
     );
     writer.write(7);
-    let Attempt::Stable(second, _) = reader.try_read() else {
+    let Attempt::Stable(second, _) = reader.read_once() else {
         panic!("a completed write");
     };
     assert!(
@@ -120,10 +120,10 @@ fn a_try_read_returns_a_sequence_unique_per_write() {
     );
     // What a write leaves between its busy mark and its closing store.
     reader.cell.seq.begin();
-    assert_eq!(reader.try_read(), Attempt::Torn, "a write in progress");
+    assert_eq!(reader.read_once(), Attempt::Torn, "a write in progress");
     reader.cell.seq.publish(second);
     assert_eq!(
-        reader.try_read(),
+        reader.read_once(),
         Attempt::Stable(second, 7),
         "settled again"
     );

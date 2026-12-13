@@ -13,10 +13,10 @@
 //!
 //! - **no mixed copy**: a `read` returns `None` (never written, or every
 //!   copy overlapped a write) or the value of one write, never bytes of two;
-//! - **no going back**: two `try_read`s in program order never return an older
+//! - **no going back**: two `read_once`s in program order never return an older
 //!   write after a newer one, nor "never written" after a write;
 //! - **the last write is read**, on the first copy, once the writer is done;
-//! - **a `try_read` is one whole write or not stable**, and its sequence is the
+//! - **a `read_once` is one whole write or not stable**, and its sequence is the
 //!   write's own: write `i` is sequence `i`.
 
 #![cfg(loom)]
@@ -30,10 +30,10 @@ type Value = [u32; 3];
 /// written".
 const WRITES: [u32; 2] = [1, 2];
 
-/// What one `try_read` saw.
+/// What one `read_once` saw.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Seen {
-    Never,
+    Unwritten,
     Torn,
     Write(u32),
 }
@@ -41,7 +41,7 @@ enum Seen {
 /// What an attempt returned, or a panic on a mixed copy.
 fn which(attempt: Attempt<Value>) -> Seen {
     match attempt {
-        Attempt::Never => Seen::Never,
+        Attempt::Unwritten => Seen::Unwritten,
         Attempt::Torn => Seen::Torn,
         Attempt::Stable(seq, [a, b, c]) if a == b && b == c && WRITES.contains(&a) => {
             assert_eq!(seq, u64::from(a), "the sequence is the write's own");
@@ -55,13 +55,13 @@ fn which(attempt: Attempt<Value>) -> Seen {
 /// Two attempts in program order: the second never older than the first, and
 /// never "never written" after a write or a write in flight.
 fn two_reads(reader: &SeqReader<Value>) {
-    let first = which(reader.try_read());
-    let second = which(reader.try_read());
+    let first = which(reader.read_once());
+    let second = which(reader.read_once());
     match (first, second) {
         (Seen::Write(a), Seen::Write(b)) => {
             assert!(b >= a, "a read went back from {a} to {b}");
         }
-        (Seen::Write(_) | Seen::Torn, Seen::Never) => {
+        (Seen::Write(_) | Seen::Torn, Seen::Unwritten) => {
             panic!("\"never written\" after {first:?}");
         }
         // A `Torn` is an attempt that lost to a write, not an older write.
@@ -151,17 +151,17 @@ fn a_read_is_none_or_one_whole_write() {
     });
 }
 
-/// One `try_read` against two writes: not stable, or exactly one whole write
+/// One `read_once` against two writes: not stable, or exactly one whole write
 /// whose sequence is its own.
 #[test]
-fn a_try_read_is_unstable_or_one_whole_write_with_its_own_sequence() {
+fn a_read_once_is_unstable_or_one_whole_write_with_its_own_sequence() {
     loom::model(|| {
         let mut writer = SeqWriter::<Value>::new();
         let reader = writer.reader();
         let handle = {
             let reader = reader.clone();
-            thread::spawn(move || match reader.try_read() {
-                Attempt::Never | Attempt::Torn => {}
+            thread::spawn(move || match reader.read_once() {
+                Attempt::Unwritten | Attempt::Torn => {}
                 Attempt::Stable(seq, [a, b, c]) => {
                     assert!(a == b && b == c, "a mixed copy: {:?}", [a, b, c]);
                     assert!(WRITES.contains(&a), "a value no write stored: {a}");
@@ -174,7 +174,7 @@ fn a_try_read_is_unstable_or_one_whole_write_with_its_own_sequence() {
         }
         handle.join().unwrap();
         assert_eq!(
-            reader.try_read(),
+            reader.read_once(),
             Attempt::Stable(2, [2; 3]),
             "the last write is read"
         );
