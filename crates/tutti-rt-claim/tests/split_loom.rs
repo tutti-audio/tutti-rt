@@ -23,7 +23,7 @@
 
 use loom::cell::UnsafeCell;
 use loom::thread;
-use tutti_rt_claim::{ClaimTable, ClaimBuffer, SplitMut, SplitRw};
+use tutti_rt_claim::{ClaimBuffer, ClaimTable, SplitMut, SplitRw};
 
 struct Elem(UnsafeCell<u32>);
 

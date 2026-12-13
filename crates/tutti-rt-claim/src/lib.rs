@@ -47,7 +47,8 @@ mod sync;
 
 pub use claim_lock::{Claim, ClaimGuard};
 pub use split::{
-    Chunk, ClaimConflict, ClaimTable, Claimed, ClaimedRun, ClaimBuffer, ChunkRequest, RwView, SplitMut, SplitRw,
+    Chunk, ChunkRequest, ClaimBuffer, ClaimConflict, ClaimElementGuard, ClaimRunGuard, ClaimTable,
+    RwView, SplitMut, SplitRw,
 };
 
 #[cfg(doctest)]

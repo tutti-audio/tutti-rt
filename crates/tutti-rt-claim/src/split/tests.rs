@@ -80,7 +80,10 @@ fn split_refuses_a_write_that_aliases() {
     let s = SplitRw::new(&mut v, 1, &mut t);
     let h = ClaimBuffer::new(4);
     let mut view = s.view(&h);
-    view.split(&[ChunkRequest::write(1, ()), ChunkRequest::read(1, ())], |(), _| {});
+    view.split(
+        &[ChunkRequest::write(1, ()), ChunkRequest::read(1, ())],
+        |(), _| {},
+    );
 }
 
 /// Reads of one chunk share it; a write after a read of the same chunk is
@@ -93,18 +96,24 @@ fn split_shares_reads_and_refuses_a_write_after_a_read() {
     let h = ClaimBuffer::new(2);
     let mut view = s.view(&h);
     let mut reads = 0;
-    view.split(&[ChunkRequest::read(0, ()), ChunkRequest::read(0, ())], |(), c| {
-        assert!(matches!(c, Chunk::Read(_)));
-        reads += 1;
-    });
+    view.split(
+        &[ChunkRequest::read(0, ()), ChunkRequest::read(0, ())],
+        |(), c| {
+            assert!(matches!(c, Chunk::Read(_)));
+            reads += 1;
+        },
+    );
     assert_eq!(reads, 2);
     let mut writes = 0;
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        view.split(&[ChunkRequest::read(0, ()), ChunkRequest::write(0, ())], |(), c| {
-            if matches!(c, Chunk::Write(_)) {
-                writes += 1;
-            }
-        });
+        view.split(
+            &[ChunkRequest::read(0, ()), ChunkRequest::write(0, ())],
+            |(), c| {
+                if matches!(c, Chunk::Write(_)) {
+                    writes += 1;
+                }
+            },
+        );
     }));
     assert!(r.is_err());
     assert_eq!(writes, 0, "no chunk is handed out as `&mut` and `&`");
@@ -119,7 +128,10 @@ fn split_refuses_unsorted_requests() {
     let s = SplitRw::new(&mut v, 1, &mut t);
     let h = ClaimBuffer::new(2);
     let mut view = s.view(&h);
-    view.split(&[ChunkRequest::read(1, ()), ChunkRequest::read(0, ())], |(), _| {});
+    view.split(
+        &[ChunkRequest::read(1, ()), ChunkRequest::read(0, ())],
+        |(), _| {},
+    );
 }
 
 /// A full `ClaimBuffer` refuses a claim before taking it, so the panic leaves
@@ -132,7 +144,10 @@ fn a_full_held_leaves_no_claim_behind() {
     let h = ClaimBuffer::new(1);
     let mut view = s.view(&h);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        view.split(&[ChunkRequest::read(0, ()), ChunkRequest::read(1, ())], |(), _| {});
+        view.split(
+            &[ChunkRequest::read(0, ()), ChunkRequest::read(1, ())],
+            |(), _| {},
+        );
     }));
     assert!(r.is_err(), "the second claim does not fit");
     drop(view);
@@ -150,7 +165,10 @@ fn a_full_held_leaves_no_write_claim_behind() {
     let h = ClaimBuffer::new(1);
     let mut view = s.view(&h);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        view.split(&[ChunkRequest::write(0, ()), ChunkRequest::write(1, ())], |(), _| {});
+        view.split(
+            &[ChunkRequest::write(0, ()), ChunkRequest::write(1, ())],
+            |(), _| {},
+        );
     }));
     assert!(r.is_err(), "the second claim does not fit");
     drop(view);

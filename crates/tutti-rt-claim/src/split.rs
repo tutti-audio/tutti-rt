@@ -196,7 +196,7 @@ impl<'a, T> SplitMut<'a, T> {
     /// If `i` is out of range, or claimed elsewhere ([`ClaimConflict`]).
     #[inline]
     #[track_caller]
-    pub fn claim(&self, i: usize) -> Claimed<'_, T> {
+    pub fn claim(&self, i: usize) -> ClaimElementGuard<'_, T> {
         self.try_claim(i).unwrap_or_else(|e| panic!("{e}"))
     }
 
@@ -211,15 +211,15 @@ impl<'a, T> SplitMut<'a, T> {
     ///
     /// If `i` is out of range.
     #[inline]
-    pub fn try_claim(&self, i: usize) -> Result<Claimed<'_, T>, ClaimConflict> {
+    pub fn try_claim(&self, i: usize) -> Result<ClaimElementGuard<'_, T>, ClaimConflict> {
         assert!(i < self.len, "index {i} of {}", self.len);
         claim_exclusive(&self.words[i], i)?;
         // SAFETY: `i < len`, so the pointer is inside the slice the split
         // borrows mutably for `'a`; the exclusive claim just taken is the
-        // only one on element `i` until `Claimed` drops, so this is the only
+        // only one on element `i` until `ClaimElementGuard` drops, so this is the only
         // reference to it.
         let elem = unsafe { &mut *self.base.add(i) };
-        Ok(Claimed {
+        Ok(ClaimElementGuard {
             elem,
             word: &self.words[i],
         })
@@ -232,7 +232,7 @@ impl<'a, T> SplitMut<'a, T> {
     /// If the range is out of bounds, or any element in it is claimed
     /// elsewhere (the ones already taken are released first).
     #[track_caller]
-    pub fn claim_run(&self, range: std::ops::Range<usize>) -> ClaimedRun<'_, T> {
+    pub fn claim_run(&self, range: std::ops::Range<usize>) -> ClaimRunGuard<'_, T> {
         assert!(
             range.start <= range.end && range.end <= self.len,
             "run {range:?} of {}",
@@ -247,11 +247,11 @@ impl<'a, T> SplitMut<'a, T> {
             }
         }
         // SAFETY: in bounds (checked), and every element in it is exclusively
-        // claimed until `ClaimedRun` drops.
+        // claimed until `ClaimRunGuard` drops.
         let run = unsafe {
             std::slice::from_raw_parts_mut(self.base.add(range.start), range.end - range.start)
         };
-        ClaimedRun {
+        ClaimRunGuard {
             run,
             words: &self.words[range],
         }
@@ -261,25 +261,25 @@ impl<'a, T> SplitMut<'a, T> {
 /// A mutable reference to one element of a [`SplitMut`], valid while the guard
 /// lives. Dropping it releases the claim.
 #[must_use = "the claim is released when it drops"]
-pub struct Claimed<'s, T> {
+pub struct ClaimElementGuard<'s, T> {
     elem: &'s mut T,
     word: &'s ClaimWord,
 }
 
-impl<T> Deref for Claimed<'_, T> {
+impl<T> Deref for ClaimElementGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
         self.elem
     }
 }
 
-impl<T> DerefMut for Claimed<'_, T> {
+impl<T> DerefMut for ClaimElementGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         self.elem
     }
 }
 
-impl<T> Drop for Claimed<'_, T> {
+impl<T> Drop for ClaimElementGuard<'_, T> {
     fn drop(&mut self) {
         self.word.release_exclusive();
     }
@@ -288,33 +288,33 @@ impl<T> Drop for Claimed<'_, T> {
 /// A mutable slice of a contiguous run of a [`SplitMut`]'s elements, each
 /// claimed exclusively. Dropping it releases every claim.
 #[must_use = "the claims are released when it drops"]
-pub struct ClaimedRun<'s, T> {
+pub struct ClaimRunGuard<'s, T> {
     run: &'s mut [T],
     words: &'s [ClaimWord],
 }
 
-impl<T> std::fmt::Debug for ClaimedRun<'_, T> {
+impl<T> std::fmt::Debug for ClaimRunGuard<'_, T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClaimedRun")
+        f.debug_struct("ClaimRunGuard")
             .field("len", &self.run.len())
             .finish_non_exhaustive()
     }
 }
 
-impl<T> Deref for ClaimedRun<'_, T> {
+impl<T> Deref for ClaimRunGuard<'_, T> {
     type Target = [T];
     fn deref(&self) -> &[T] {
         self.run
     }
 }
 
-impl<T> DerefMut for ClaimedRun<'_, T> {
+impl<T> DerefMut for ClaimRunGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut [T] {
         self.run
     }
 }
 
-impl<T> Drop for ClaimedRun<'_, T> {
+impl<T> Drop for ClaimRunGuard<'_, T> {
     fn drop(&mut self) {
         for w in self.words {
             w.release_exclusive();
@@ -780,8 +780,8 @@ impl<T> Drop for RwView<'_, T> {
 #[cfg(all(test, not(loom)))]
 mod tests;
 
-impl<'s, T> core::fmt::Debug for Claimed<'s, T> {
+impl<'s, T> core::fmt::Debug for ClaimElementGuard<'s, T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Claimed").finish_non_exhaustive()
+        f.debug_struct("ClaimElementGuard").finish_non_exhaustive()
     }
 }
