@@ -11,7 +11,9 @@ Reach for it to share an object (a processor, a scratch buffer) between an audio
 - `Claim::try_claim` is one compare-exchange: wait-free, never locks or allocates.
 - `Claim::claim` and `Claim::take` are for a control thread: they back off between tries instead of spinning hot.
 - A holder that panics kills the claim for good, as a poisoned mutex would, and `take` still returns the value for teardown.
-- `SplitMut` and `SplitRw` split one slice into exclusive or shared claims across threads.
+- `SplitMut` and `SplitRw` split one slice into exclusive or shared claims across threads; their types carry examples in the [documentation](https://docs.rs/tutti-rt-claim).
+
+The audio thread is the thread a sound driver calls to fill each buffer; it must not allocate, lock or wait. A control thread is any other thread.
 
 ## Example
 

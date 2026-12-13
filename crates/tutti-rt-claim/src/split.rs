@@ -1,40 +1,4 @@
-//! Runtime-checked split borrows of one slice across threads: [`SplitMut`]
-//! (exclusive claims on single elements) and [`SplitRw`] (shared or
-//! exclusive claims on fixed-size chunks, through a per-thread [`RwView`]).
-//!
-//! # Why
-//!
-//! A parallel audio executor runs several nodes at once, each on its own
-//! buffers, and every buffer lives in one arena. Which buffers are disjoint
-//! is decided at run time (by a compiled plan), so `split_at_mut` cannot
-//! prove it, and a raw pointer plus "the plan says so" is a soundness claim
-//! resting on the plan's verifier. These types move that claim into a type:
-//! every element (or chunk) has a claim word, a borrow takes the word first,
-//! and a borrow that would alias one held elsewhere is **refused** — a panic
-//! from the panicking methods, an `Err` from the `try_` ones — never a second
-//! reference. A wrong schedule is therefore a panic, not undefined behaviour.
-//!
-//! # Not a lock
-//!
-//! Nothing here waits. A claim is one atomic read-modify-write that succeeds
-//! or reports [`ClaimConflict`]; there is no queue, no parking and no retry.
-//! A caller whose schedule is right never sees a conflict; the claims exist
-//! so that one whose schedule is wrong cannot alias.
-//!
-//! # Ordering
-//!
-//! A claim is an `Acquire` read-modify-write and a release is a `Release`
-//! write, so whatever a thread wrote through a claim happens-before whatever
-//! the next claimer of that word reads. A refused claim leaves the word as it found it. The
-//! words are `ClaimWord`s, whose module docs state the protocol; the `loom`
-//! model in `tests/split_loom.rs` checks it against the shipped code.
-//!
-//! # Cost
-//!
-//! One uncontended atomic per borrow and one per release. The claim words are
-//! a separate table ([`ClaimTable`]), preallocated on the control thread and
-//! cleared per [`SplitMut::new`] / [`SplitRw::new`] (`ClaimWord::clear`, a
-//! plain store through `&mut`), so building a split per block never allocates.
+//! [`SplitMut`], [`SplitRw`] and the types they hand out; the contract is documented on them.
 
 use std::cell::Cell;
 use std::marker::PhantomData;
@@ -58,14 +22,17 @@ impl ClaimConflict {
     }
 }
 
-/// One claim word per element or chunk, allocated on the control thread and
-/// reused by every [`SplitMut`] / [`SplitRw`] built over it.
+/// Storage for the claim state of a [`SplitMut`] or [`SplitRw`].
+///
+/// Build it once, on a control thread, with room for the largest split you will
+/// make, then reuse it for each block: building a split from it does not
+/// allocate.
 pub struct ClaimTable {
     words: Box<[ClaimWord]>,
 }
 
 impl ClaimTable {
-    /// A table for `len` elements or chunks. Allocates.
+    /// Creates a table for up to `len` elements or chunks. Allocates.
     #[must_use]
     pub fn new(len: usize) -> Self {
         Self {
@@ -124,9 +91,59 @@ fn upgrade(word: &ClaimWord, index: usize) -> Result<(), ClaimConflict> {
     }
 }
 
-/// A slice whose elements can be claimed one at a time, exclusively, from
-/// any thread holding a `&SplitMut`. See the module docs
-/// (`src/split.rs`).
+/// A slice whose elements can be claimed one at a time, exclusively, from any
+/// thread that holds a `&SplitMut`.
+///
+/// Sometimes a program knows at run time, but not at compile time, that several
+/// threads touch different elements of one slice (for example, each of several
+/// audio processors writes its own buffer). `split_at_mut` cannot express that.
+/// A `SplitMut` checks it at run time: each element has a claim word, a borrow
+/// takes the word first, and a borrow that would alias one held elsewhere is
+/// refused. [`try_claim`](Self::try_claim) returns a [`ClaimConflict`];
+/// [`claim`](Self::claim) and [`claim_run`](Self::claim_run) panic. A wrong
+/// assignment is a panic and never two aliasing references.
+///
+/// # Not a lock
+///
+/// Nothing here waits. A claim is one atomic read-modify-write that succeeds or
+/// reports a conflict; there is no queue, no parking and no retry. A caller
+/// whose assignment is right never sees a conflict.
+///
+/// # Cost
+///
+/// One uncontended atomic operation per claim and one per release. The claim
+/// words live in a [`ClaimTable`] built once on a control thread and cleared by
+/// each [`SplitMut::new`], so building a split for every block never allocates.
+///
+/// A claim is an `Acquire` read-modify-write and a release is a `Release` write,
+/// so whatever a thread wrote through a claim is visible to the next claimer of
+/// that element. Each element's claim word is either free or held by one
+/// exclusive claim. The protocol is checked with the loom model checker (see
+/// `tests/split_loom.rs` in the repository).
+///
+/// # Examples
+///
+/// ```
+/// use tutti_rt_claim::{ClaimTable, SplitMut};
+///
+/// let mut table = ClaimTable::new(2);
+/// let mut buffers = [0_u32, 0];
+/// let split = SplitMut::new(&mut buffers, &mut table);
+///
+/// std::thread::scope(|s| {
+///     for i in 0..2 {
+///         let split = &split;
+///         s.spawn(move || *split.claim(i) = 10 + i as u32);
+///     }
+/// });
+///
+/// // Claiming an element that is already held is refused, never aliased.
+/// let held = split.claim(0);
+/// assert_eq!(split.try_claim(0).unwrap_err().index(), 0);
+/// drop(held);
+/// drop(split);
+/// assert_eq!(buffers, [10, 11]);
+/// ```
 #[derive(Debug)]
 pub struct SplitMut<'a, T> {
     base: *mut T,
@@ -144,7 +161,8 @@ unsafe impl<T: Send> Sync for SplitMut<'_, T> {}
 unsafe impl<T: Send> Send for SplitMut<'_, T> {}
 
 impl<'a, T> SplitMut<'a, T> {
-    /// Split `items`, one claim word each from `table`, every word released.
+    /// Splits `items`, taking one claim word for each element from `table`; every
+    /// word starts released.
     ///
     /// # Panics
     ///
@@ -159,19 +177,19 @@ impl<'a, T> SplitMut<'a, T> {
         }
     }
 
-    /// Elements.
+    /// Returns the number of elements.
     #[must_use]
     pub fn len(&self) -> usize {
         self.len
     }
 
-    /// Whether there are none.
+    /// Returns `true` if there are no elements.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
-    /// Element `i`, exclusively, until the guard drops.
+    /// Claims element `i` exclusively, until the guard drops.
     ///
     /// # Panics
     ///
@@ -182,7 +200,8 @@ impl<'a, T> SplitMut<'a, T> {
         self.try_claim(i).unwrap_or_else(|e| panic!("{e}"))
     }
 
-    /// Element `i`, exclusively, or [`ClaimConflict`] if claimed elsewhere.
+    /// Claims element `i` exclusively, or returns [`ClaimConflict`] if it is
+    /// claimed elsewhere.
     ///
     /// # Errors
     ///
@@ -206,7 +225,7 @@ impl<'a, T> SplitMut<'a, T> {
         })
     }
 
-    /// Elements `range`, exclusively, until the guard drops.
+    /// Claims the elements in `range` exclusively, until the guard drops.
     ///
     /// # Panics
     ///
@@ -239,7 +258,8 @@ impl<'a, T> SplitMut<'a, T> {
     }
 }
 
-/// One element of a [`SplitMut`], claimed exclusively.
+/// A mutable reference to one element of a [`SplitMut`], valid while the guard
+/// lives. Dropping it releases the claim.
 #[must_use = "the claim is released when it drops"]
 pub struct Claimed<'s, T> {
     elem: &'s mut T,
@@ -265,7 +285,8 @@ impl<T> Drop for Claimed<'_, T> {
     }
 }
 
-/// A contiguous run of a [`SplitMut`], every element claimed exclusively.
+/// A mutable slice of a contiguous run of a [`SplitMut`]'s elements, each
+/// claimed exclusively. Dropping it releases every claim.
 #[must_use = "the claims are released when it drops"]
 pub struct ClaimedRun<'s, T> {
     run: &'s mut [T],
@@ -301,9 +322,42 @@ impl<T> Drop for ClaimedRun<'_, T> {
     }
 }
 
-/// A slice cut into chunks of `stride` elements, each of which can be read
-/// by several threads at once or written by one, through an [`RwView`]. See
-/// the module docs (`src/split.rs`).
+/// A slice cut into chunks of `stride` elements, each of which can be read by
+/// several threads at once or written by one, through a per-thread [`RwView`].
+///
+/// It is [`SplitMut`] with shared claims added: each chunk has a claim word that
+/// is free, held by any number of shared claims, or held by one exclusive claim.
+/// A claim that conflicts with one held elsewhere fails with [`ClaimConflict`],
+/// or panics in the methods without a `try_` prefix, so a wrong assignment is a
+/// panic and never two aliasing references. Nothing waits; the cost and the
+/// memory ordering are those of [`SplitMut`].
+///
+/// # Examples
+///
+/// ```
+/// use tutti_rt_claim::{ClaimTable, Held, Request, SplitRw};
+///
+/// let mut table = ClaimTable::new(3);
+/// let held = Held::new(3);
+/// let mut samples = [1_u32, 2, 3, 4, 5, 6]; // three chunks of two
+/// let split = SplitRw::new(&mut samples, 2, &mut table);
+///
+/// let mut view = split.view(&held);
+/// assert_eq!(view.get(0), &[1, 2]);
+/// view.get_mut(1)[0] = 30;
+///
+/// // Several chunks at once: read chunk 0, write chunk 2 (sorted by chunk).
+/// let mut sum = 0;
+/// view.split(&[Request::read(0, ()), Request::write(2, ())], |(), chunk| {
+///     match chunk {
+///         tutti_rt_claim::Chunk::Read(c) => sum += c.iter().sum::<u32>(),
+///         tutti_rt_claim::Chunk::Write(c) => c.fill(sum),
+///     }
+/// });
+/// drop(view);
+/// drop(split);
+/// assert_eq!(samples, [1, 2, 30, 4, 3, 3]);
+/// ```
 #[derive(Debug)]
 pub struct SplitRw<'a, T> {
     base: *mut T,
@@ -321,8 +375,9 @@ unsafe impl<T: Send + Sync> Sync for SplitRw<'_, T> {}
 unsafe impl<T: Send> Send for SplitRw<'_, T> {}
 
 impl<'a, T> SplitRw<'a, T> {
-    /// Split `items` into chunks of `stride` (a trailing partial chunk is not
-    /// reachable), one claim word each from `table`, every word released.
+    /// Splits `items` into chunks of `stride` elements (a trailing partial chunk
+    /// is not reachable), taking one claim word for each chunk from `table`;
+    /// every word starts released.
     ///
     /// # Panics
     ///
@@ -341,8 +396,11 @@ impl<'a, T> SplitRw<'a, T> {
         }
     }
 
-    /// A view that records the claims it takes in `held` and releases them
-    /// all when it drops. One thread's; see [`RwView`].
+    /// Returns a view for one thread.
+    ///
+    /// The view takes shared or exclusive claims on chunks as you touch them,
+    /// records them in `held`, and releases them all when it is dropped. See
+    /// [`RwView`].
     ///
     /// # Panics
     ///
@@ -369,9 +427,12 @@ impl<'a, T> SplitRw<'a, T> {
     }
 }
 
-/// Where an [`RwView`] records the claims it holds: a fixed capacity,
-/// allocated on the control thread, so a view never allocates. One thread's
-/// at a time (`!Sync`).
+/// A buffer that an [`RwView`] uses to remember its claims.
+///
+/// Create it on a control thread with room for the most claims one view will
+/// hold; a view that would exceed it panics. Because the room is allocated here,
+/// a view never allocates. One `Held` serves one view at a time and cannot be
+/// shared between threads.
 pub struct Held {
     entries: Box<[Cell<u32>]>,
     len: Cell<usize>,
@@ -380,7 +441,7 @@ pub struct Held {
 }
 
 impl Held {
-    /// Room for `capacity` claims at once. Allocates.
+    /// Creates a buffer with room for `capacity` claims at once. Allocates.
     #[must_use]
     pub fn new(capacity: usize) -> Self {
         Self {
@@ -400,13 +461,17 @@ impl std::fmt::Debug for Held {
     }
 }
 
-/// One thread's access to a [`SplitRw`]: the same shape of API as a plain
-/// `&mut [T]` cut into chunks — read chunks through `&self`, write through
-/// `&mut self`, several at once through [`split`](Self::split) — with each
-/// chunk claimed the first time the view touches it and released when the
-/// view drops. A chunk the view already holds is not claimed again.
+/// One thread's access to a [`SplitRw`].
 ///
-/// `!Send` and `!Sync` (it holds `&Held`, whose cells are one thread's).
+/// It has the shape of a plain `&mut [T]` cut into chunks: read a chunk through
+/// `&self` ([`get`](Self::get)), write one through `&mut self`
+/// ([`get_mut`](Self::get_mut)), and borrow several at once with
+/// [`split`](Self::split). Each chunk is claimed the first time the view
+/// touches it and released when the view drops; a chunk the view already holds
+/// is not claimed again.
+///
+/// It is neither `Send` nor `Sync`, because it records its claims in a [`Held`]
+/// that belongs to one thread.
 #[derive(Debug)]
 #[must_use = "its claims are released when it drops"]
 pub struct RwView<'v, T> {
@@ -478,8 +543,8 @@ impl<'v, T> RwView<'v, T> {
         Ok(())
     }
 
-    /// Chunk `i`, shared, or [`ClaimConflict`] if another view holds it
-    /// exclusively.
+    /// Returns chunk `i` as a shared slice, or [`ClaimConflict`] if another view
+    /// holds it exclusively.
     ///
     /// # Errors
     ///
@@ -499,7 +564,7 @@ impl<'v, T> RwView<'v, T> {
         Ok(unsafe { std::slice::from_raw_parts(self.split.chunk_ptr(i), self.split.stride) })
     }
 
-    /// Chunk `i`, shared.
+    /// Returns chunk `i` as a shared slice.
     ///
     /// # Panics
     ///
@@ -510,8 +575,8 @@ impl<'v, T> RwView<'v, T> {
         self.try_get(i).unwrap_or_else(|e| panic!("{e}"))
     }
 
-    /// Chunk `i`, exclusively, or [`ClaimConflict`] if another view holds
-    /// any claim on it.
+    /// Returns chunk `i` as a mutable slice, or [`ClaimConflict`] if another view
+    /// holds any claim on it.
     ///
     /// # Errors
     ///
@@ -529,7 +594,7 @@ impl<'v, T> RwView<'v, T> {
         Ok(unsafe { std::slice::from_raw_parts_mut(self.split.chunk_ptr(i), self.split.stride) })
     }
 
-    /// Chunk `i`, exclusively.
+    /// Returns chunk `i` as a mutable slice.
     ///
     /// # Panics
     ///
@@ -540,12 +605,37 @@ impl<'v, T> RwView<'v, T> {
         self.try_get_mut(i).unwrap_or_else(|e| panic!("{e}"))
     }
 
-    /// Several chunks at once: each [`Request`] is claimed as a write or a
-    /// read as the request says, and handed to `f` with its tag as a
+    /// Borrows several chunks at once: each [`Request`] is claimed as a write or
+    /// a read as the request says, and handed to `f` with its tag as a
     /// [`Chunk::Write`] or [`Chunk::Read`].
     ///
     /// `requests` must be **sorted by chunk**. Several reads of one chunk
     /// share it; a written chunk may appear once.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_claim::{Chunk, ClaimTable, Held, Request, SplitRw};
+    ///
+    /// let mut table = ClaimTable::new(2);
+    /// let held = Held::new(2);
+    /// let mut data = [1_u32, 2, 3, 4];
+    /// let split = SplitRw::new(&mut data, 2, &mut table);
+    /// let mut view = split.view(&held);
+    ///
+    /// // Copy chunk 0 into chunk 1: a read and a write at once.
+    /// let mut source = [0; 2];
+    /// view.split(&[Request::read(0, 0), Request::write(1, 1)], |tag, chunk| match chunk {
+    ///     Chunk::Read(c) => source.copy_from_slice(c),
+    ///     Chunk::Write(c) => {
+    ///         assert_eq!(tag, 1);
+    ///         c.copy_from_slice(&source);
+    ///     }
+    /// });
+    /// drop(view);
+    /// drop(split);
+    /// assert_eq!(data, [1, 2, 1, 2]);
+    /// ```
     ///
     /// # Panics
     ///
@@ -632,8 +722,8 @@ enum Access {
     Write,
 }
 
-/// One chunk [`RwView::split`] hands out, with a `tag` that comes back with
-/// it.
+/// A request for one chunk in [`RwView::split`], with a `tag` that comes back
+/// with the chunk. Build it with [`Request::read`] or [`Request::write`].
 #[derive(Clone, Copy, Debug)]
 pub struct Request<R> {
     chunk: usize,

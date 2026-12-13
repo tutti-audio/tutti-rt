@@ -1,39 +1,4 @@
-//! [`Claim`]: a value one holder at a time, taken by the audio side without
-//! waiting or by a control thread that waits, dead for good once a holder
-//! panics, and gone once the control side takes the value out.
-//!
-//! # The word
-//!
-//! A `u32`: `FREE`, `HELD`, `DEAD` or `GONE`, the last two terminal. It is
-//! its own word rather than a `ClaimWord`, which has no terminal state and
-//! counts shared claims that a `Claim` never grants.
-//!
-//! - [`try_claim`](Claim::try_claim) (audio side): one compare-exchange
-//!   `FREE` to `HELD` (`Acquire`); a refusal writes nothing. Wait-free; never
-//!   locks or allocates.
-//! - [`claim`](Claim::claim) (control side): the same compare-exchange in a
-//!   loop with a backoff between tries: a spin, yields, then sleeps of at
-//!   most a millisecond. It returns `None` on seeing `DEAD` or `GONE`.
-//! - **Release** is one `Release` store of `FREE`, or of `DEAD` for a guard
-//!   dropped by a panic that began while it was held (a `Mutex`'s poison rule:
-//!   panicking now, and not panicking when the guard was taken). Only the
-//!   holder writes the word while it is `HELD`, so a store is exact. The audio
-//!   side that releases signals nothing: waiters poll, because a wake-up that
-//!   cannot lock would need an unparker per waiter and the wait is a
-//!   control-side rarity.
-//! - [`take`](Claim::take) (control side): waits as `claim` does, then one
-//!   compare-exchange `FREE` or `DEAD` to `GONE` (`Acquire`) and moves the
-//!   value out. A claim killed by a panic still has its value, so teardown
-//!   gets it.
-//!
-//! # Why nothing enters after `GONE`
-//!
-//! The compare-exchange is the only way out of `FREE` and `DEAD`, and a
-//! guard's `Release` store happens before it, so the taker sees every write of
-//! the last holder. After `GONE` no `try_claim` or `claim` can leave `FREE`,
-//! so the value is touched by the one winner of that compare-exchange alone.
-//!
-//! The model in `tests/claim_loom.rs` runs this code.
+//! [`Claim`] and its guard; the protocol is documented on the types.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -47,7 +12,53 @@ const HELD: u32 = 1;
 const DEAD: u32 = 2;
 const GONE: u32 = 3;
 
-/// One exclusive claim on a value. See the module docs (`src/claim_lock.rs`).
+/// A value that one holder at a time can use.
+///
+/// [`try_claim`](Self::try_claim) takes the claim if it is free and never waits;
+/// it is the call for the audio thread. [`claim`](Self::claim) waits for the
+/// claim and is for a control thread. [`take`](Self::take) ends the claim and
+/// returns the value. If a holder panics, the claim is dead for good (as a
+/// poisoned `std::sync::Mutex` is): every later `claim` returns `None`, but
+/// `take` still returns the value so it can be cleaned up.
+///
+/// Releasing a claim signals nothing: a waiting `claim` polls. That is
+/// deliberate, because waking a waiter would need a lock or an allocation on the
+/// releasing thread, and waiting for a claim is rare and happens off the audio
+/// thread.
+///
+/// # Implementation notes
+///
+/// The claim is one `u32` word in one of four states: free, held, dead or gone;
+/// the last two are final.
+///
+/// - `try_claim` is one compare-exchange from free to held with `Acquire`
+///   ordering; a refusal writes nothing.
+/// - A guard's drop is one `Release` store of free, or of dead when a panic
+///   began while the guard was held. Only the holder writes the word while it is
+///   held, so the store is exact, and whatever the holder wrote is visible to
+///   the next claimer.
+/// - `take` waits as `claim` does, then compare-exchanges free or dead to gone
+///   and moves the value out. That compare-exchange is the only way out of free
+///   or dead, so once the word is gone no `try_claim` or `claim` can succeed and
+///   the one winner of that exchange alone touches the value.
+///
+/// The protocol is checked with the loom model checker (see
+/// `tests/claim_loom.rs` in the repository).
+///
+/// # Examples
+///
+/// ```
+/// use tutti_rt_claim::Claim;
+///
+/// let claim = Claim::new(vec![1, 2, 3]);
+/// {
+///     let mut guard = claim.try_claim().expect("free");
+///     guard.push(4);
+///     assert!(claim.try_claim().is_none()); // held: refused, not waited for
+/// }
+/// assert_eq!(claim.take(), Some(vec![1, 2, 3, 4]));
+/// assert!(claim.try_claim().is_none()); // taken: gone for good
+/// ```
 pub struct Claim<T = ()> {
     word: AtomicU32,
     /// `Some` until [`take`](Self::take) moves it out; reached only by the
@@ -75,13 +86,12 @@ impl<T> fmt::Debug for Claim<T> {
     }
 }
 
-/// The claim held until it drops ([`Claim::try_claim`], [`Claim::claim`]); it
-/// dereferences to the claimed value.
+/// A guard that holds a [`Claim`]; it dereferences to the value.
 ///
-/// Dropping it frees the claim, or kills it when a panic began while it was
-/// held: the thread is panicking now and was not when the guard was taken (a
-/// `Mutex`'s poison rule). A guard taken and dropped during an unrelated unwind
-/// frees the claim.
+/// Dropping it releases the claim, or kills it when a panic began while it was
+/// held: the thread is panicking now and was not when the guard was taken (the
+/// rule `std::sync::Mutex` uses to decide it is poisoned). A guard taken and
+/// dropped during an unrelated unwind releases the claim.
 ///
 /// A guard over a value that is not `Sync` is not `Sync`:
 ///
@@ -103,7 +113,7 @@ pub struct ClaimGuard<'a, T = ()> {
 }
 
 impl<T> Claim<T> {
-    /// A free claim on `value`.
+    /// Creates a free claim on `value`.
     #[must_use]
     pub fn new(value: T) -> Self {
         Self {
@@ -112,8 +122,20 @@ impl<T> Claim<T> {
         }
     }
 
-    /// Takes the claim if it is free, else `None` (held, dead or gone).
-    /// Wait-free; never locks or allocates.
+    /// Takes the claim if it is free, else returns `None` (held, dead or gone).
+    /// Does not allocate, lock or wait: it is one compare-exchange.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_claim::Claim;
+    ///
+    /// let claim = Claim::new(0);
+    /// let guard = claim.try_claim().expect("free");
+    /// assert!(claim.try_claim().is_none());
+    /// drop(guard);
+    /// assert!(claim.try_claim().is_some());
+    /// ```
     pub fn try_claim(&self) -> Option<ClaimGuard<'_, T>> {
         self.word
             .compare_exchange(FREE, HELD, Ordering::Acquire, Ordering::Relaxed)
@@ -125,10 +147,24 @@ impl<T> Claim<T> {
             })
     }
 
-    /// Takes the claim, waiting while it is held (module docs: it backs off,
-    /// never spins hot). `None` once the claim is dead or gone, including when
-    /// it ends during the wait. Control side. It never returns when called
-    /// from the thread that holds the claim: that thread is the one waiting.
+    /// Takes the claim, waiting while another holder has it.
+    ///
+    /// It spins briefly, then yields, then sleeps for up to a millisecond
+    /// between tries. Do not call it on the audio thread. Returns `None` once
+    /// the claim is dead or gone, including when it ends during the wait. It
+    /// never returns when called from the thread that holds the claim: that
+    /// thread is the one waiting.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_claim::Claim;
+    ///
+    /// let claim = Claim::new(5);
+    /// *claim.claim().expect("not dead or gone") += 1;
+    /// assert_eq!(claim.take(), Some(6));
+    /// assert!(claim.claim().is_none()); // gone
+    /// ```
     pub fn claim(&self) -> Option<ClaimGuard<'_, T>> {
         let mut backoff = Backoff::new();
         loop {
@@ -143,10 +179,11 @@ impl<T> Claim<T> {
     }
 
     /// Ends the claim and moves the value out, after any holder releases it
-    /// (it waits as [`claim`](Self::claim) does). A claim killed by a panic
-    /// still has its value. `None` when the value was already taken. No entry
-    /// runs after this returns. Control side. It never returns when called
-    /// from the thread that holds the claim.
+    /// (it waits as [`claim`](Self::claim) does, so do not call it on the audio
+    /// thread). A claim killed by a panic still has its value. Returns `None`
+    /// when the value was already taken. No claim can be taken after this
+    /// returns. It never returns when called from the thread that holds the
+    /// claim.
     pub fn take(&self) -> Option<T> {
         let mut backoff = Backoff::new();
         loop {
@@ -168,8 +205,11 @@ impl<T> Claim<T> {
         }
     }
 
-    /// Whether the claim is dead: a holder panicked. Terminal, until
-    /// [`take`](Self::take) ends it (a taken claim is gone, not dead).
+    /// Returns `true` if a holder panicked while holding the claim.
+    ///
+    /// A dead claim never becomes free again: `claim` and `try_claim` return
+    /// `None`, and `take` still returns the value. Once `take` has run the claim
+    /// is gone, not dead.
     #[must_use]
     pub fn is_dead(&self) -> bool {
         self.word.load(Ordering::Acquire) == DEAD

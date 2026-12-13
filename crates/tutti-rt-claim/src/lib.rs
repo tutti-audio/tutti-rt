@@ -1,17 +1,20 @@
-//! Claims for an audio thread: a value, or elements of a slice, taken without
-//! waiting by one holder or by many readers, and checked at run time.
+//! Shared access that is checked at run time and never blocks.
 //!
-//! - [`Claim`]: a value one holder at a time, taken by the audio side without
-//!   waiting or by a control thread that waits; dead for good once a holder
-//!   panics.
-//! - [`SplitMut`] and [`SplitRw`]: one slice split across threads, with
-//!   exclusive claims on single elements, or shared and exclusive claims on
-//!   fixed-size chunks through a per-thread [`RwView`].
+//! The **audio thread** is the thread a sound driver calls to fill each buffer.
+//! It has a deadline of a few milliseconds, so code that runs on it must not
+//! allocate, free memory, take a lock or wait for another thread. A **control
+//! thread** is any other thread, where all of that is fine.
 //!
-//! The claim word is one atomic that grants either any number of shared claims
-//! or one exclusive claim, never both. `loom` models check the shipped code.
+//! - [`Claim`] hands a value to one holder at a time. The audio thread takes it
+//!   if it is free and moves on if not; a control thread can wait for it.
+//! - [`SplitMut`] and [`SplitRw`] let several threads claim disjoint elements,
+//!   or chunks, of one slice. [`SplitRw`] also allows shared claims on a chunk,
+//!   through a per-thread [`RwView`].
 //!
-//! # Example
+//! A claim that would conflict is refused; it does not wait. The protocols are
+//! checked with the loom model checker.
+//!
+//! # Examples
 //!
 //! ```
 //! use std::sync::Arc;
