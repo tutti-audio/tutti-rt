@@ -4,7 +4,7 @@
 [![docs.rs](https://docs.rs/tutti-rt-handoff/badge.svg)](https://docs.rs/tutti-rt-handoff)
 [![license](https://img.shields.io/crates/l/tutti-rt-handoff.svg)](#license)
 
-Hands one value between a control thread and the audio thread at a block boundary, without a lock: lend it to the audio thread, recall it to change it, and take it back.
+Hands one value between a control thread and the audio thread (once per block, one call of the audio callback), without a lock: lend it to the audio thread, recall it to change it, and take it back.
 
 Reach for it when the audio thread should own an object while it runs (a processor, a voice) and the control thread must now and then get it back, for example to reconfigure it.
 
