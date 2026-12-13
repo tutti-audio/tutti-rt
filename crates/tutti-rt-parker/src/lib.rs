@@ -1,19 +1,22 @@
-//! [`parker()`]: wake one parked thread from another, without the waker
-//! ever waiting.
+//! Park a thread until it is woken, where the waking thread never blocks, never
+//! locks and never allocates.
 //!
-//! A helper thread that has nothing to do parks; the audio thread, which
-//! must not lock, allocate or wait, unparks it when work arrives. This is
-//! the pair of fences and the park that a pool of helper threads carries, as
-//! one primitive with a `loom` model over the shipped code.
+//! The **audio thread** is the thread a sound driver calls to fill each buffer.
+//! It has a deadline of a few milliseconds, so code that runs on it must not
+//! allocate, free memory, take a lock or wait for another thread. This crate lets
+//! the audio thread wake a helper thread that has nothing to do and is parked.
 //!
-//! [`parker()`] makes the pair: an [`Unparker`], the waking side (`Clone`,
-//! `Send + Sync`, held by every waker), and a [`Parker`], the waiting side.
-//! There is one `Parker` per pair, by type: it is not `Clone`, and `park`
-//! takes `&mut self`. It binds the thread of its first park and stays on
-//! it: a park from another thread panics, since an unpark wakes one thread
-//! only.
+//! [`parker()`] returns an [`Unparker`] (the waking half, `Clone`, `Send + Sync`,
+//! held by every waker) and a [`Parker`] (the waiting half, one per pair). The
+//! `Parker` is not `Clone`, and `park` takes `&mut self`. It binds the thread of
+//! its first park and stays on it: a park from another thread panics, since an
+//! unpark wakes one thread only.
 //!
-//! # Example
+//! Unlike `std::thread::park`, the parker checks a condition you supply after
+//! announcing that it will park, so a wake-up that races with the park is never
+//! lost.
+//!
+//! # Examples
 //!
 //! ```
 //! use std::sync::Arc;
@@ -40,10 +43,15 @@
 //! helper.join().unwrap();
 //! ```
 //!
-//! # The protocol
+//! # Implementation notes
 //!
-//! The waker **publishes** what the parker is waiting for (opens a gate,
-//! pushes to a ring, sets a flag: any write), then calls
+//! `park` announces that it is about to sleep, then checks `pending`; `unpark`
+//! first writes, then checks whether a thread announced it: one of the two
+//! always sees the other.
+//!
+//! The waker **writes** what the parker is waiting for (opens a gate, pushes to
+//! a ring, sets a flag: any write; the write must be visible to the parker, for
+//! instance through a release store or a lock-free queue), then calls
 //! [`unpark`](Unparker::unpark). The parker calls [`park`](Parker::park)
 //! with a closure that reads what the waker publishes:
 //!
@@ -60,7 +68,7 @@
 //! because `loom` models a fence exactly and treats a `SeqCst` access as
 //! `AcqRel`.
 //!
-//! # What the unparker costs
+//! ## What the unparker costs
 //!
 //! `unpark` allocates nothing and takes no lock. With no parker parked it is
 //! a fence and a load. With one parked it is also a swap and
@@ -69,7 +77,7 @@
 //! [`unpark_first`](Unparker::unpark_first) unparks several parkers after
 //! one fence.
 //!
-//! # Spurious returns
+//! ## Spurious returns
 //!
 //! `park` may return with nothing pending: the thread's park can return
 //! spuriously, an `unpark` that found the closure already true leaves its

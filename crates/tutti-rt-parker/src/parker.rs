@@ -4,12 +4,11 @@ use std::sync::Arc;
 
 use crate::sync::{AtomicBool, Ordering, current, fence, park};
 
-/// The waking side of a parker pair: a wake-up for the one [`Parker`] made
-/// with it. See the crate docs for the protocol.
+/// The waking half of a parker pair: it wakes the one [`Parker`] made with it.
 ///
-/// Clones wake the same parker; any number of threads unpark. Each pair's
-/// shared state is aligned to two cache lines, so two parkers' states never
-/// share a line.
+/// Clones wake the same parker; any number of threads unpark. Call
+/// [`unpark`](Self::unpark) after you write the data that the parker's
+/// `pending` closure reads.
 #[derive(Clone)]
 pub struct Unparker {
     inner: Arc<Inner>,
@@ -56,7 +55,15 @@ struct Inner {
     thread: std::sync::OnceLock<crate::sync::Thread>,
 }
 
-/// A parker pair: its waking [`Unparker`] and its one [`Parker`].
+/// Creates a parker pair: its waking [`Unparker`] and its one [`Parker`].
+///
+/// # Examples
+///
+/// ```
+/// let (unparker, parker) = tutti_rt_parker::parker();
+/// assert!(!unparker.is_parked());
+/// # drop(parker);
+/// ```
 #[must_use]
 pub fn parker() -> (Unparker, Parker) {
     let inner = Arc::new(Inner {
@@ -72,19 +79,41 @@ pub fn parker() -> (Unparker, Parker) {
 }
 
 impl Unparker {
-    /// Wake the parker if it is parked (or about to park), returning
-    /// whether it was. Call it **after** the write the parker's closure
-    /// reads. Real-time safe (crate docs, "What the unparker costs").
+    /// Wakes the parker if it is parked, or about to park.
+    ///
+    /// Returns `true` if it found the parker parked or about to park, `false` if
+    /// it was awake. Call it after you write the data that the parker's
+    /// `pending` closure reads. It does not allocate, lock or wait.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let (unparker, _parker) = tutti_rt_parker::parker();
+    /// assert!(!unparker.unpark()); // nobody is parked
+    /// ```
     pub fn unpark(&self) -> bool {
         fence(Ordering::SeqCst);
         self.unpark_after_fence()
     }
 
-    /// Unpark `unparkers` in order until `n` parkers have been woken,
-    /// returning how many were: one fence for the whole call, where `n`
-    /// calls to [`unpark`](Self::unpark) issue one each. With `n == 0` it
-    /// issues none. The same rules as `unpark`: call it after the write the
-    /// parkers' closures read.
+    /// Wakes up to `n` parked threads from `unparkers`, with one fence for the
+    /// whole call. Returns how many were woken.
+    ///
+    /// It goes through `unparkers` in order and skips parkers that are awake, so
+    /// it is not the first `n` of them. Calling [`unpark`](Self::unpark) `n`
+    /// times issues one fence each; with `n == 0` this issues none. The same
+    /// rules as `unpark` apply: call it after the write the parkers' closures
+    /// read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_parker::{Unparker, parker};
+    ///
+    /// let (a, _pa) = parker();
+    /// let (b, _pb) = parker();
+    /// assert_eq!(Unparker::unpark_first(&[a, b], 2), 0); // none is parked
+    /// ```
     pub fn unpark_first(unparkers: &[Unparker], n: usize) -> usize {
         if n == 0 {
             return 0;
@@ -102,14 +131,13 @@ impl Unparker {
         woken
     }
 
-    /// [`unpark`](Self::unpark) for a caller that has just issued its own
-    /// `SeqCst` fence after the write the parker's closure reads, so several
-    /// wakes share one fence.
+    /// Like [`unpark`](Self::unpark), without the leading fence.
     ///
-    /// That fence is the waker's half of the store-load pair with the parker's
-    /// fence in `park`: the two are totally ordered, so either this sees the
-    /// parker's `parked`, or its closure sees the write before the fence.
-    /// Without the caller's fence a wake-up can be lost.
+    /// Call `std::sync::atomic::fence(Ordering::SeqCst)` after your write and
+    /// before this, once for several calls. Without that fence a wake-up can be
+    /// lost: the fence is the waker's half of the store-load pair with the
+    /// parker's fence in `park`, and the two are totally ordered, so either this
+    /// sees the parker announced, or its closure sees your write.
     pub fn unpark_after_fence(&self) -> bool {
         let inner = &*self.inner;
         // The load first: the common case, a parker that is awake, is not a
@@ -123,8 +151,8 @@ impl Unparker {
         false
     }
 
-    /// Whether the parker has announced it is about to park, or is parked.
-    /// A reading for diagnostics and tests; it can be stale the moment it
+    /// Returns `true` if the parker has announced it is about to park, or is
+    /// parked. It is for diagnostics and tests; it can be stale the moment it
     /// returns.
     pub fn is_parked(&self) -> bool {
         self.inner.parked.load(Ordering::Acquire)
@@ -132,9 +160,12 @@ impl Unparker {
 }
 
 impl Parker {
-    /// Park the calling thread unless `pending` says there is already
-    /// something to do, until [`unpark`](Unparker::unpark)ed. `pending`
-    /// reads what the waker publishes. May return spuriously (crate docs).
+    /// Blocks the calling thread until it is woken, unless `pending` returns
+    /// `true`.
+    ///
+    /// `pending` should check the state the waking thread writes before it calls
+    /// [`unpark`](Unparker::unpark). It may return without anything pending
+    /// (spuriously), so call it in a loop.
     ///
     /// # Panics
     ///
@@ -143,7 +174,7 @@ impl Parker {
         self.park_until(pending, None);
     }
 
-    /// [`park`](Self::park), returning after `timeout` at the latest.
+    /// As [`park`](Self::park), returning after `timeout` at the latest.
     ///
     /// Under `--cfg loom` the timeout is ignored (loom has no timed park),
     /// which is the stricter model: no wake-up may be lost.
@@ -151,6 +182,16 @@ impl Parker {
     /// # Panics
     ///
     /// If the calling thread is not the one of this parker's first park.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// let (_unparker, mut parker) = tutti_rt_parker::parker();
+    /// // Nothing wakes it, so it returns when the timeout ends.
+    /// parker.park_timeout(|| false, Duration::from_millis(1));
+    /// ```
     pub fn park_timeout(&mut self, pending: impl FnOnce() -> bool, timeout: Duration) {
         self.park_until(pending, Some(timeout));
     }
