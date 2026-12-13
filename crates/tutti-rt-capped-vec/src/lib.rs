@@ -212,36 +212,42 @@ impl<T> CappedVec<T> {
         self.refused = self.refused.saturating_add(1);
     }
 
-    /// Appends from an iterator, stopping at the cap.
+    /// Appends items from `items` until one does not fit. Never reallocates.
     ///
-    /// Returns how many items were written; a short return means the first
-    /// refused item was dropped here and the rest were never taken from the
-    /// iterator. [`refused`](Self::refused) counts the first refused item and
-    /// at least the items the rest of the iterator's size hint reports: exact
-    /// for a slice or an `ExactSizeIterator`, a lower bound otherwise. It
-    /// never iterates past the first refusal, so it returns for an endless
-    /// iterator.
+    /// # Errors
+    ///
+    /// When the collection is full, returns the item that did not fit, as
+    /// [`push_within_capacity`](Self::push_within_capacity) does, and counts
+    /// it in [`refused`](Self::refused). The items after it are not taken
+    /// from `items`, so the caller still holds them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_capped_vec::CappedVec;
+    ///
+    /// let mut v: CappedVec<u32> = CappedVec::with_capacity(2);
+    /// let mut items = [1, 2, 3, 4].into_iter();
+    /// assert_eq!(v.extend_within_capacity(&mut items), Err(3));
+    /// assert_eq!(v.as_slice(), &[1, 2]);
+    /// assert_eq!(items.next(), Some(4)); // never taken
+    /// assert_eq!(v.refused(), 1);
+    /// ```
     #[inline]
-    pub fn extend(&mut self, it: impl IntoIterator<Item = T>) -> usize {
-        let mut written = 0;
-        let mut it = it.into_iter();
-        while let Some(v) = it.next() {
-            if self.push_within_capacity(v).is_err() {
-                // The refusal counted the item it refused; the rest are counted
-                // by their size hint, without being iterated.
-                self.refused = self.refused.saturating_add(it.size_hint().0);
-                break;
-            }
-            written += 1;
-        }
-        written
+    pub fn extend_within_capacity<I>(&mut self, items: &mut I) -> Result<(), T>
+    where
+        I: Iterator<Item = T>,
+    {
+        items.try_for_each(|item| self.push_within_capacity(item))
     }
 
-    /// Appends a copy of `src`, as much as fits, with one bulk copy.
+    /// Appends a copy of as much of `src` as fits, with one bulk copy. Never
+    /// reallocates.
     ///
-    /// Returns how many items were written; a short return means the rest
-    /// were dropped, and [`refused`](Self::refused) counts them, as
-    /// [`extend`](Self::extend) does for a slice.
+    /// # Errors
+    ///
+    /// When `src` does not fit, copies its first part, returns the part that
+    /// did not fit, and counts each of its items in [`refused`](Self::refused).
     ///
     /// # Examples
     ///
@@ -249,24 +255,26 @@ impl<T> CappedVec<T> {
     /// use tutti_rt_capped_vec::CappedVec;
     ///
     /// let mut v: CappedVec<u32> = CappedVec::with_capacity(3);
-    /// assert_eq!(v.extend_from_slice(&[1, 2]), 2);
-    /// assert_eq!(v.extend_from_slice(&[3, 4]), 1);
+    /// assert_eq!(v.extend_from_slice_within_capacity(&[1, 2]), Ok(()));
+    /// assert_eq!(v.extend_from_slice_within_capacity(&[3, 4]), Err(&[4][..]));
     /// assert_eq!(v.as_slice(), &[1, 2, 3]);
     /// assert_eq!(v.refused(), 1);
     /// ```
     #[inline]
-    pub fn extend_from_slice(&mut self, src: &[T]) -> usize
+    pub fn extend_from_slice_within_capacity<'s>(&mut self, src: &'s [T]) -> Result<(), &'s [T]>
     where
         T: Copy,
     {
-        let take = src.len().min(self.cap - self.buf.len());
+        let (fits, rest) = src.split_at(src.len().min(self.cap - self.buf.len()));
         // Cut to the room, so the storage reserved at construction is enough
         // and this never reallocates.
-        self.buf.extend_from_slice(&src[..take]);
-        if take < src.len() {
-            self.refused = self.refused.saturating_add(src.len() - take);
+        self.buf.extend_from_slice(fits);
+        if rest.is_empty() {
+            Ok(())
+        } else {
+            self.refused = self.refused.saturating_add(rest.len());
+            Err(rest)
         }
-        take
     }
 
     /// The filled run.
@@ -283,18 +291,19 @@ impl<T> CappedVec<T> {
         &mut self.buf
     }
 
-    /// How many items were refused since the last [`clear`](Self::clear): one
-    /// for each refused
-    /// [`push_within_capacity`](Self::push_within_capacity) or
-    /// [`insert_within_capacity`](Self::insert_within_capacity), each item an
-    /// [`extend`](Self::extend) or [`extend_from_slice`](Self::extend_from_slice)
-    /// did not take, and each [`count_refused`](Self::count_refused). Saturates at `usize::MAX`.
+    /// Returns how many items were refused since the last [`clear`](Self::clear).
+    ///
+    /// Counts one for each item a `*_within_capacity` method handed back or
+    /// did not copy, and one for each [`count_refused`](Self::count_refused).
+    /// Saturates at `usize::MAX`.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tutti_rt_capped_vec::CappedVec;
     ///
     /// let mut v: CappedVec<u32> = CappedVec::with_capacity(1);
-    /// v.extend([1, 2, 3]);
+    /// assert_eq!(v.extend_from_slice_within_capacity(&[1, 2, 3]), Err(&[2, 3][..]));
     /// assert_eq!(v.refused(), 2);
     /// ```
     #[inline]
@@ -310,7 +319,7 @@ impl<T> CappedVec<T> {
         self.buf.len()
     }
 
-    /// Whether nothing has been pushed since the last [`clear`](Self::clear).
+    /// Returns `true` if the collection holds no items.
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {

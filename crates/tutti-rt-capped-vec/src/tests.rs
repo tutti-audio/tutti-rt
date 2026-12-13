@@ -5,9 +5,13 @@ use super::*;
 #[test]
 fn a_push_past_the_cap_is_refused_and_counted_until_clear() {
     let mut v = CappedVec::with_capacity(3);
-    assert_eq!(v.extend([1, 2, 3, 4, 5]), 3, "the cap stops the extend");
+    assert_eq!(
+        v.extend_within_capacity(&mut (1..=5)),
+        Err(4),
+        "the cap stops the extend"
+    );
     assert_eq!(v.as_slice(), &[1, 2, 3]);
-    assert!(v.is_full() && v.refused() > 0);
+    assert!(v.is_full() && v.refused() == 1);
     assert_eq!(v.remaining(), 0);
     v.clear();
     assert!(v.is_empty() && v.refused() == 0);
@@ -21,7 +25,8 @@ fn filling_and_clearing_never_reallocate() {
     let mut v = CappedVec::with_capacity(64);
     let storage = v.as_slice().as_ptr();
     for block in 0..10u32 {
-        v.extend((0..100).map(|i| block * 100 + i));
+        let refused = v.extend_within_capacity(&mut (0..100).map(|i| block * 100 + i));
+        assert_eq!(refused, Err(block * 100 + 64));
         assert_eq!(v.len(), 64);
         assert_eq!(v.as_slice().as_ptr(), storage, "block {block}");
         v.clear();
@@ -51,10 +56,18 @@ fn count_refused_latches_without_pushing() {
 fn pop_takes_the_last_item_and_keeps_the_count() {
     let mut v = CappedVec::with_capacity(2);
     assert_eq!(v.pop(), None);
-    v.extend([1, 2, 3]);
+    assert_eq!(
+        v.extend_from_slice_within_capacity(&[1, 2, 3]),
+        Err(&[3][..])
+    );
     assert_eq!(v.pop(), Some(2));
     assert_eq!(v.as_slice(), &[1]);
-    assert!(v.refused() > 0, "the count stays");
+    assert_eq!(v.refused(), 1, "the count stays");
+    assert_eq!(v.pop(), Some(1));
+    assert!(
+        v.is_empty(),
+        "empty once every item is popped, with no clear"
+    );
 }
 
 /// A refused `push_within_capacity` returns the very item, undropped, counts
@@ -79,7 +92,7 @@ fn push_within_capacity_hands_a_refused_item_back() {
 #[test]
 fn drain_yields_in_order_and_keeps_the_storage() {
     let mut v = CappedVec::with_capacity(4);
-    v.extend([1, 2, 3, 4]);
+    v.extend_from_slice_within_capacity(&[1, 2, 3, 4]).unwrap();
     let storage = v.as_slice().as_ptr();
     assert_eq!(v.drain(1..3).collect::<Vec<_>>(), [2, 3]);
     assert_eq!(v.as_slice(), &[1, 4]);
@@ -103,9 +116,9 @@ fn the_default_has_a_zero_cap() {
     assert!(v.push_within_capacity(1).is_err());
 }
 
-/// `refused` counts one per refused `push`, one per refused
-/// `push_within_capacity`, and one per item an `extend` could not take; a
-/// push that fits adds nothing; `clear` resets it.
+/// `refused` counts one per item a `push_within_capacity` or an
+/// `extend_within_capacity` hands back; a push that fits adds nothing; `clear`
+/// resets it.
 #[test]
 fn refused_counts_every_item_each_way_it_is_turned_away() {
     let mut v = CappedVec::with_capacity(2);
@@ -116,29 +129,48 @@ fn refused_counts_every_item_each_way_it_is_turned_away() {
     assert_eq!(v.refused(), 1);
     assert_eq!(v.push_within_capacity(4), Err(4));
     assert_eq!(v.refused(), 2);
-    assert_eq!(v.extend([5, 6, 7]), 0);
-    assert_eq!(v.refused(), 5, "each extend item is one refusal");
+    assert_eq!(v.extend_within_capacity(&mut [5, 6, 7].into_iter()), Err(5));
+    assert_eq!(v.refused(), 3, "the handed-back item is one refusal");
     assert_eq!(v.as_slice(), &[1, 2]);
     v.clear();
     assert_eq!(v.refused(), 0);
     assert!(v.refused() == 0);
 }
 
-/// An extend of an endless iterator stops at the cap and returns.
+/// An extend from an endless iterator stops at the cap and returns.
 #[test]
-fn extending_an_endless_iterator_stops_at_the_cap() {
+fn extending_from_an_endless_iterator_stops_at_the_cap() {
     let mut v = CappedVec::with_capacity(3);
-    assert_eq!(v.extend(std::iter::repeat(1)), 3);
-    assert!(v.refused() > 0);
+    assert_eq!(v.extend_within_capacity(&mut std::iter::repeat(1)), Err(1));
+    assert_eq!((v.len(), v.refused()), (3, 1));
 }
 
-/// An extend that is partly taken counts only the items past the cap.
+/// An extend that does not fit hands back the item that did not fit, and the
+/// items after it stay in the caller's iterator, untaken.
 #[test]
-fn a_partial_extend_counts_only_the_items_past_the_cap() {
+fn a_refused_extend_hands_back_the_item_and_leaves_the_rest() {
     let mut v = CappedVec::with_capacity(3);
-    assert_eq!(v.extend(0..5), 3);
-    assert_eq!(v.refused(), 2);
-    assert!(v.refused() > 0);
+    let mut items = 0..5;
+    assert_eq!(v.extend_within_capacity(&mut items), Err(3));
+    assert_eq!(v.as_slice(), &[0, 1, 2]);
+    assert_eq!(
+        items.next(),
+        Some(4),
+        "the item after the refused one is not taken"
+    );
+    assert_eq!(v.refused(), 1);
+}
+
+/// An owned item an extend refuses is handed back, never dropped.
+#[test]
+fn an_extend_hands_back_an_owned_item_it_refuses() {
+    let mut v = CappedVec::with_capacity(1);
+    let mut names = ["kept".to_owned(), "handed back".to_owned()].into_iter();
+    assert_eq!(
+        v.extend_within_capacity(&mut names),
+        Err("handed back".to_owned())
+    );
+    assert_eq!(v.as_slice(), ["kept".to_owned()]);
 }
 
 /// An insert shifts the later items up one, a full collection hands the item
@@ -146,7 +178,7 @@ fn a_partial_extend_counts_only_the_items_past_the_cap() {
 #[test]
 fn insert_within_capacity_shifts_and_refuses_at_the_cap() {
     let mut v = CappedVec::with_capacity(4);
-    v.extend([10, 30, 40]);
+    v.extend_from_slice_within_capacity(&[10, 30, 40]).unwrap();
     let storage = v.as_slice().as_ptr();
     assert_eq!(v.insert_within_capacity(1, 20), Ok(()));
     assert_eq!(v.as_slice(), &[10, 20, 30, 40]);
@@ -162,7 +194,8 @@ fn insert_within_capacity_shifts_and_refuses_at_the_cap() {
 #[test]
 fn retain_mut_keeps_accepted_items_in_order_and_edits_them() {
     let mut v = CappedVec::with_capacity(5);
-    v.extend([1, 2, 3, 4, 5]);
+    v.extend_from_slice_within_capacity(&[1, 2, 3, 4, 5])
+        .unwrap();
     v.retain_mut(|x| {
         *x *= 10;
         *x != 20 && *x != 40
@@ -184,7 +217,7 @@ fn retain_mut_keeps_accepted_items_in_order_and_edits_them() {
 #[should_panic(expected = "past len")]
 fn an_insert_past_len_panics_even_when_full() {
     let mut v = CappedVec::with_capacity(2);
-    v.extend([1, 2]);
+    v.extend_from_slice_within_capacity(&[1, 2]).unwrap();
     let _ = v.insert_within_capacity(3, 9);
 }
 
@@ -195,8 +228,11 @@ fn an_insert_past_len_panics_even_when_full() {
 #[test]
 fn removing_items_keeps_the_storage_the_cap_and_the_count() {
     let mut v = CappedVec::with_capacity(5);
-    v.extend([1, 2, 3, 4, 5, 6]);
-    assert!(v.refused() > 0);
+    assert_eq!(
+        v.extend_from_slice_within_capacity(&[1, 2, 3, 4, 5, 6]),
+        Err(&[6][..])
+    );
+    assert_eq!(v.refused(), 1);
     let storage = v.as_slice().as_ptr();
     assert_eq!(v.swap_remove(1), 2);
     assert_eq!(v.as_slice(), &[1, 5, 3, 4]);
@@ -216,7 +252,7 @@ fn removing_items_keeps_the_storage_the_cap_and_the_count() {
 #[should_panic(expected = "index")]
 fn a_swap_remove_at_len_panics() {
     let mut v = CappedVec::with_capacity(2);
-    v.extend([1, 2]);
+    v.extend_from_slice_within_capacity(&[1, 2]).unwrap();
     let _ = v.swap_remove(2);
 }
 
@@ -225,21 +261,24 @@ fn a_swap_remove_at_len_panics() {
 fn a_slice_that_fits_is_copied_whole() {
     let mut v = CappedVec::with_capacity(5);
     assert!(v.push_within_capacity(9).is_ok());
-    assert_eq!(v.extend_from_slice(&[1, 2, 3, 4]), 4);
+    assert_eq!(v.extend_from_slice_within_capacity(&[1, 2, 3, 4]), Ok(()));
     assert_eq!(v.as_slice(), &[9, 1, 2, 3, 4]);
     assert_eq!(v.refused(), 0);
     assert!(v.refused() == 0);
 }
 
-/// A slice that fits in part is copied up to the cap, and the rest counted.
+/// A slice that fits in part is copied up to the cap, and the rest handed back
+/// and counted.
 #[test]
 fn a_slice_that_fits_in_part_is_cut_and_counted() {
     let mut v = CappedVec::with_capacity(3);
-    assert_eq!(v.extend_from_slice(&[1, 2, 3, 4, 5]), 3);
+    assert_eq!(
+        v.extend_from_slice_within_capacity(&[1, 2, 3, 4, 5]),
+        Err(&[4, 5][..])
+    );
     assert_eq!(v.as_slice(), &[1, 2, 3]);
     assert_eq!(v.refused(), 2);
-    assert!(v.refused() > 0);
-    assert_eq!(v.extend_from_slice(&[6]), 0);
+    assert_eq!(v.extend_from_slice_within_capacity(&[6]), Err(&[6][..]));
     assert_eq!(v.refused(), 3);
 }
 
@@ -247,7 +286,7 @@ fn a_slice_that_fits_in_part_is_cut_and_counted() {
 #[test]
 fn an_empty_slice_changes_nothing() {
     let mut v: CappedVec<u32> = CappedVec::with_capacity(2);
-    assert_eq!(v.extend_from_slice(&[]), 0);
+    assert_eq!(v.extend_from_slice_within_capacity(&[]), Ok(()));
     assert!(v.is_empty() && v.refused() == 0);
 }
 
@@ -259,7 +298,7 @@ fn copying_slices_never_reallocates() {
     let storage = v.as_slice().as_ptr();
     let src: Vec<u32> = (0..100).collect();
     for block in 0..10 {
-        assert_eq!(v.extend_from_slice(&src), 64);
+        assert_eq!(v.extend_from_slice_within_capacity(&src), Err(&src[64..]));
         assert_eq!(v.as_slice().as_ptr(), storage, "block {block}");
         assert_eq!(v.capacity(), 64);
         v.clear();
