@@ -223,7 +223,7 @@ impl Shared {
     /// The pass at shutdown: take the waker of every live bell, waking a rung
     /// bell's and dropping an unrung one's unwoken, so no stored waker
     /// outlives the set. Call it after `shut` is set; the fence pairs with a
-    /// wait poll's (see "Shutdown" in the crate docs's implementation notes). Wakes and drops
+    /// wait poll's (see "Shutdown" in the crate docs' implementation notes). Wakes and drops
     /// outside every lock.
     fn last_pass(&self) {
         fence(Ordering::SeqCst);
