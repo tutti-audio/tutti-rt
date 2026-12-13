@@ -1,30 +1,17 @@
-//! [`AtomicRequestFlags`]: what a callee raises on any thread, a control thread takes.
+//! A set of up to 32 flags that any thread raises and one thread takes.
 //!
-//! A plugin calls its host from whatever thread it likes (`request_restart`,
-//! `latency.changed`, `restartComponent`). The host's callback must do nothing
-//! but record that, so each kind of call is one flag of one atomic set: raising
-//! is a single `fetch_or`, wait-free, and never allocates or locks. The control
-//! thread takes the whole set at its idle pass.
+//! Use it when a callback from code you do not control (a plugin, an OS driver)
+//! arrives on an arbitrary thread and must only record that something happened,
+//! such as "the plugin asked to restart"; another thread then acts on it. Each
+//! kind of request is one [`RequestFlag`] of one [`AtomicRequestFlags`]. Raising
+//! is wait-free and never allocates or locks, so it is safe on the audio thread
+//! (the thread a sound driver calls to fill each buffer, which must not
+//! allocate, lock or wait). Poll [`take`](AtomicRequestFlags::take) from a
+//! thread that is allowed to act on the requests, for example once per iteration
+//! of your UI loop. A request is a level, not a count: raising a flag twice
+//! before a take is one request.
 //!
-//! # The protocol
-//!
-//! - **Raise:** `fetch_or(flag, Release)`. Raising a flag already set changes
-//!   nothing: a request is a level, not a count.
-//! - **Take:** an `Acquire` load, and only when it reads a non-empty set a
-//!   `swap(0, Acquire)`, so the common case (no request) is one load and no
-//!   read-modify-write. Every flag raised before the swap in the set's
-//!   modification order is returned by this take or an earlier one; a raise
-//!   after it, or after a load that read zero, stays for the next. No flag is
-//!   lost and none is returned twice, because the swap and the `fetch_or` are
-//!   both read-modify-writes on one location.
-//!
-//! The `Release`/`Acquire` pair orders what the raiser wrote before raising
-//! (the plugin's new state) before what the taker reads after taking. There is
-//! no store-then-load pair on either side, so no `SeqCst` fence is involved.
-//!
-//! The loom model in `tests/request_flags_loom.rs` runs this code.
-//!
-//! # Example
+//! # Examples
 //!
 //! ```
 //! use std::sync::Arc;
@@ -46,7 +33,7 @@
 //!     })
 //! };
 //!
-//! // The control thread takes the whole set at its idle pass.
+//! // The control thread takes the whole set, here in a polling loop.
 //! let (mut restart, mut latency) = (false, false);
 //! while !(restart && latency) {
 //!     let taken = flags.take();
@@ -72,7 +59,7 @@ const REQUEST_FLAGS: u8 = 32;
 pub struct RequestFlag(u8);
 
 impl RequestFlag {
-    /// The flag, or `None` unless the raw is a request flag below 32. Never clamps.
+    /// Returns the flag, or `None` unless the raw is a request flag below 32. Never clamps.
     /// `const`, so a constant is `RequestFlag::new(0).unwrap()`, a compile error
     /// when the raw is out of range.
     #[inline]
@@ -85,7 +72,7 @@ impl RequestFlag {
         }
     }
 
-    /// The raw position.
+    /// Returns the raw position.
     #[inline]
     #[must_use]
     pub const fn get(self) -> u8 {
@@ -97,21 +84,24 @@ impl RequestFlag {
     }
 }
 
-/// The flags one [`AtomicRequestFlags::take`] returned.
+/// A set of requests returned by [`AtomicRequestFlags::take`].
+///
+/// It offers only [`contains`](Self::contains) and [`is_empty`](Self::is_empty);
+/// to list the requests, test each flag you use.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RequestFlags(u32);
 
 impl RequestFlags {
-    /// No request.
+    /// The empty set.
     pub const NONE: Self = Self(0);
 
-    /// Whether `flag` is set.
+    /// Returns `true` if `flag` is in the set.
     #[must_use]
     pub const fn contains(self, flag: RequestFlag) -> bool {
         self.0 & flag.mask() != 0
     }
 
-    /// Whether no flag is set.
+    /// Returns `true` if the set is empty.
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
@@ -134,21 +124,22 @@ impl RequestFlags {
 pub struct AtomicRequestFlags(AtomicU32);
 
 impl AtomicRequestFlags {
-    /// An empty set.
+    /// Creates an empty set.
     #[must_use]
     pub fn new() -> Self {
         Self(AtomicU32::new(0))
     }
 
-    /// Records `flag`. Any thread; wait-free; never allocates or locks.
+    /// Records `flag`. Call it from any thread. It never blocks, allocates or
+    /// locks.
     pub fn raise(&self, flag: RequestFlag) {
         self.0.fetch_or(flag.mask(), Ordering::Release);
     }
 
     /// Returns every flag raised since the last take, and clears them.
     ///
-    /// The one consuming thread's call: two takers would split the flags
-    /// between them. The swap needs no `Release`: a take publishes nothing.
+    /// Call `take` from one thread only; with two takers each sees part of the
+    /// flags. The swap needs no `Release`: a take publishes nothing.
     #[must_use = "the flags are cleared; dropping them drops the requests"]
     pub fn take(&self) -> RequestFlags {
         if self.0.load(Ordering::Acquire) == 0 {

@@ -1,26 +1,30 @@
-//! [`RtScope`]: a per-thread marker for "this code is inside an audio
-//! callback".
+//! Tells code whether the current thread is inside the audio callback.
 //!
-//! A *marker*, not an owner: it records that the current thread is running a
-//! block right now, for as long as the returned scope lives. It does not pin
-//! one thread as "the" audio thread, because some hosts (CoreAudio) move their
-//! callback between threads. What it answers is the question a destructor
-//! needs: "am I about to free memory inside a block?" Hence the
-//! name: it marks a *scope* (from [`RtScope::enter`] to its drop), not
-//! a thread.
+//! The **audio thread** is the thread a sound driver calls to fill each buffer.
+//! It has a deadline of a few milliseconds, so code that runs on it must not
+//! allocate, free memory, take a lock or wait for another thread. A **block** is
+//! one call of the audio callback. A **control thread** is any other thread,
+//! where all of that is fine.
 //!
-//! Cheap enough to set every block: a `const`-initialised thread-local `Cell`,
-//! so entering neither allocates nor registers a destructor.
+//! The audio callback wraps each block in [`RtScope::enter`]; a destructor, a
+//! checking allocator or a lock can then ask [`RtScope::is_inside`] and, in a
+//! debug build, panic instead of freeing memory on the audio thread. The scope
+//! marks the current thread for as long as it lives, rather than naming one
+//! thread as "the" audio thread, because some hosts (CoreAudio) move their
+//! callback between threads. It is cheap enough to enter every block: a
+//! `const`-initialised thread-local counter, so entering neither allocates nor
+//! registers a destructor.
 //!
 //! - [`RtScope::check_outside`] and [`ControlDrop`]: a value that must be freed
 //!   off the audio thread panics, in a debug build, when dropped inside a scope.
+//!   `ControlDrop` is a field that does this check for its owner.
 //! - [`RtScope::is_inside`]: what a checking global allocator asks on every
 //!   allocation.
-//! - The `rtsan` feature (Linux and macOS): each scope also holds LLVM's
-//!   RealtimeSanitizer region, and [`sanctioned`] marks the syscalls the audio
+//! - The `rtsan` feature (Linux and macOS): each scope also enables LLVM's
+//!   RealtimeSanitizer, and [`sanctioned`] marks the system calls the audio
 //!   thread makes by design.
 //!
-//! # Example
+//! # Examples
 //!
 //! ```
 //! use tutti_rt_scope::{ControlDrop, RtScope};
@@ -62,20 +66,14 @@ thread_local! {
 
 /// A per-thread marker that says "this code is inside an audio callback".
 ///
-/// A *marker*, not an owner: it records that the current thread is running a
-/// block, for as long as the value [`enter`](Self::enter) returns lives. It does not pin one thread as "the" audio thread, because some hosts
-/// (CoreAudio) move their callback between threads. What it answers is the
-/// question a destructor needs: "am I about to free memory inside a block?"
-/// [`check_outside`](Self::check_outside) is that question asked from
-/// a `Drop` impl.
+/// It records that the current thread is running a block, for as long as the
+/// value [`enter`](Self::enter) returns lives. What it answers is the question a
+/// destructor needs: "am I about to free memory inside a block?"
+/// [`check_outside`](Self::check_outside) is that question asked from a `Drop`
+/// impl. Code that may block and allocate (an offline render) does not enter a
+/// scope.
 ///
-/// Cheap enough to set every block: entering is a `const`-initialised
-/// thread-local counter, so it neither allocates nor registers a destructor.
-///
-/// A render prepared for realtime runs inside the scope; one prepared offline
-/// does not, because an offline render may block and allocate.
-///
-/// With the `rtsan` feature (a unix target; see the crate docs) each scope also
+/// With the `rtsan` feature (a unix target) each scope also
 /// holds LLVM's RealtimeSanitizer region, so a C `malloc`, a pthread lock or file
 /// I/O inside the scope aborts with the interceptor's stack. Without it the scope
 /// is the counter alone.
@@ -107,9 +105,10 @@ pub struct RtScope {
 impl RtScope {
     /// Marks the current thread as inside a block until the returned scope
     /// drops. Scopes nest: the thread stays marked until the last one drops.
-    /// `!Send`, so a scope drops on the thread that made it.
+    /// The scope is not `Send`, so it drops on the thread that made it.
     ///
-    /// An executor calls this at the top of every block. Allocation-free.
+    /// Call it at the top of your audio callback, once per block (one call of
+    /// the callback). It does not allocate.
     pub fn enter() -> Self {
         DEPTH.with(|d| d.set(d.get() + 1));
         Self {
@@ -118,7 +117,8 @@ impl RtScope {
         }
     }
 
-    /// Whether the current thread is inside an [`enter`](Self::enter) scope.
+    /// Returns `true` if the current thread is inside an [`enter`](Self::enter)
+    /// scope.
     ///
     /// Allocation-free and never panics, so a global allocator may call it on
     /// every `alloc` and `dealloc`, including during thread teardown, where it
@@ -129,10 +129,11 @@ impl RtScope {
         DEPTH.try_with(|d| d.get() > 0).unwrap_or(false)
     }
 
-    /// Panics, in debug builds, if the current thread is marked.
+    /// In a debug build, panics if the current thread is inside an
+    /// [`RtScope`]. Does nothing in a release build.
     ///
-    /// For a `Drop` impl whose value must be freed on the control thread.
-    /// `what` names the value in the message. Does nothing in release builds.
+    /// Call it from `Drop` for a value that must be freed on a control thread.
+    /// `what` names the value in the message.
     ///
     /// # Panics
     ///
@@ -158,19 +159,26 @@ impl RtScope {
     }
 }
 
-/// Runs `call`, a syscall the audio thread makes by design, with the
-/// sanitizer's reporting off. Without the `rtsan` feature this is `call()`.
+/// Runs `call` with RealtimeSanitizer's reporting suspended.
 ///
-/// The sanitizer flags every syscall in a region, so the sanctioned ones are
-/// told apart here. Two kinds qualify:
+/// Use it around a system call that is safe on the audio thread although the
+/// sanitizer flags every system call: waking another thread (a futex wake, which
+/// returns at once) and `sched_yield` (which gives the core to a helper the work
+/// is waiting on and waits on no other thread). Without the `rtsan` feature it
+/// just calls `call`. Do not use it for anything that can block, sleep or
+/// allocate.
 ///
-/// - **A wake**: a futex wake returns at once, so waking another thread from
-///   the audio thread never waits.
-/// - **A yield** in a parallel block's wait, after spinning without progress:
-///   it gives the core to a helper the block is waiting on, and returns without
-///   waiting on any other thread.
+/// # Examples
 ///
-/// Nothing that waits on a lock, sleeps or allocates goes through here.
+/// ```
+/// use tutti_rt_scope::sanctioned;
+///
+/// let answer = sanctioned(|| {
+///     std::thread::yield_now();
+///     42
+/// });
+/// assert_eq!(answer, 42);
+/// ```
 pub fn sanctioned<R>(call: impl FnOnce() -> R) -> R {
     let _sanctioned = region::Quiet::new();
     call()
@@ -182,12 +190,12 @@ impl Drop for RtScope {
     }
 }
 
-/// A field whose drop asserts, in debug builds, that its owner is dropped
+/// A field whose drop asserts, in a debug build, that its owner is dropped
 /// outside an audio block: [`RtScope::check_outside`] named for `Owner`.
 ///
-/// A value that must be freed on the control thread holds one instead of
-/// writing a `Drop` impl, so it can still be taken apart by a move.
-/// Zero-sized, and `Send` and `Sync` whatever `Owner` is.
+/// A value that must be freed on a control thread holds one instead of writing
+/// a `Drop` impl, so it can still be taken apart by a move. It is zero-sized,
+/// and `Send` and `Sync` whatever `Owner` is.
 ///
 /// ```
 /// use tutti_rt_scope::{ControlDrop, RtScope};
@@ -207,7 +215,7 @@ pub struct ControlDrop<Owner: ?Sized> {
 }
 
 impl<Owner: ?Sized> ControlDrop<Owner> {
-    /// The guard for one `Owner`.
+    /// Creates the guard for one `Owner`.
     #[must_use]
     pub const fn new() -> Self {
         Self {

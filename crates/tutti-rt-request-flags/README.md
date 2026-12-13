@@ -34,7 +34,7 @@ let callback = {
     })
 };
 
-// The control thread takes the whole set at its idle pass.
+// The control thread takes the whole set, here in a polling loop.
 let (mut restart, mut latency) = (false, false);
 while !(restart && latency) {
     let taken = flags.take();

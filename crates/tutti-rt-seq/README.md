@@ -10,6 +10,7 @@ Reach for it to publish a small plain-data value (a meter reading, a transport p
 
 - `SeqWriter` is the single writer; `SeqReader` is `Clone`, for any number of readers.
 - A read returns the value of one completed write, never the bytes of two. A copy that overlapped a write is discarded and retried, or reported, never returned.
+- `seq_slots` is an array of latest-value slots keyed by index: the reader's `drain` yields each slot written since the last drain, and `new_epoch` makes every earlier write stale.
 - Every word is an atomic, so there is no data race and no `unsafe`; `loom` models check the shipped code.
 
 ## Example

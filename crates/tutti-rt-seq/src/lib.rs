@@ -1,21 +1,29 @@
-//! Sequence locks for an audio thread: a value one thread overwrites in place
-//! and another copies whole, without either side allocating, locking or
-//! waiting.
+//! Sequence locks: a value one thread overwrites in place and another copies
+//! whole, without either side allocating, locking or waiting.
 //!
-//! - [`BlockSeq`]: the sequence word alone, for a block of memory that one side
-//!   writes in place and another copies (shared memory between processes).
-//! - [`SeqWriter`] and [`SeqReader`]: one value of a `Pod`-like type, read by
-//!   copy from any thread.
+//! The **audio thread** is the thread a sound driver calls to fill each buffer.
+//! It has a deadline of a few milliseconds, so code that runs on it must not
+//! allocate, free memory, take a lock or wait for another thread. A **block** is
+//! one call of the audio callback. These types let the audio thread write a
+//! reading every block that any other thread copies.
+//!
+//! - [`SeqWriter`] and [`SeqReader`]: one value of a plain-data type (a type
+//!   satisfying `NoUninit` and `AnyBitPattern`, which every `Pod` type does),
+//!   read by copy from any thread.
 //! - [`seq_slots`]: an array of such cells keyed by slot, drained by one reader,
-//!   with an epoch that makes every earlier write stale and a [`Generation`]
+//!   with an [`Epoch`] that makes every earlier write stale and a [`Generation`]
 //!   that says how far the reader has swept. `Generation` and `Epoch` are
 //!   `AtomicWord`s, so a `tutti_rt_gauge::Gauge` carries either to any thread.
+//! - [`BlockSeq`]: the sequence word alone, for a block of memory that one side
+//!   writes in place and another copies (shared memory between processes).
 //!
-//! Every word is an atomic, so a read racing a write copies stale or mixed
-//! words that the sequence check discards: there is no data race, and the crate
-//! has no `unsafe`. `loom` models check the shipped code.
+//! [`Pod`], [`NoUninit`] and [`AnyBitPattern`] are re-exported from `bytemuck`.
 //!
-//! # Example
+//! Every word is an atomic, so a read racing a write copies stale or mixed words
+//! that the sequence check discards: there is no data race, and the crate has no
+//! `unsafe`. The protocols are checked with the loom model checker.
+//!
+//! # Examples
 //!
 //! ```
 //! use tutti_rt_seq::SeqWriter;
@@ -29,6 +37,18 @@
 //! // Any thread can copy the value whole; this one stands in for the audio thread.
 //! let audio = std::thread::spawn(move || reader.read());
 //! assert_eq!(audio.join().unwrap(), Some([0.25, -0.5]));
+//! ```
+//!
+//! Slots keyed by index, drained by one reader:
+//!
+//! ```
+//! use tutti_rt_seq::seq_slots;
+//!
+//! let (mut writer, mut reader) = seq_slots::<u32>(2);
+//! writer.write(0, 10);
+//! let mut got = Vec::new();
+//! reader.drain(|slot, value, _epoch| got.push((slot, value)));
+//! assert_eq!(got, [(0, 10)]);
 //! ```
 
 #![forbid(unsafe_code)]

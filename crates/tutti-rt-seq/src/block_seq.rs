@@ -17,9 +17,13 @@ pub enum SeqState {
     Published(u64),
 }
 
-/// The sequence word of one block: [`begin`](Self::begin) marks it busy,
-/// [`publish`](Self::publish) names the write that finished, and a reader's
-/// [`state`](Self::state) and [`recheck`](Self::recheck) bracket its copy.
+/// A sequence counter for a block of shared memory, such as memory shared with
+/// another process, that one writer overwrites and others copy.
+///
+/// A writer calls [`begin`](Self::begin), writes the data, then
+/// [`publish(n)`](Self::publish); a reader calls [`state`](Self::state), copies
+/// the data, then [`recheck`](Self::recheck)s that no write happened during the
+/// copy.
 ///
 /// A block's data words are the caller's: atomics (or memory every access to which
 /// is atomic), stored and loaded `Relaxed` between the calls
@@ -49,8 +53,9 @@ pub enum SeqState {
 /// into a word a reader copied under it is an ABA the reader cannot see.
 ///
 /// Plain `Release`/`Acquire` fences, not `SeqCst`: neither side has a store
-/// followed by a load of another location. The models in `tests/block_seq_loom.rs`
-/// run this code and fail when either fence is weakened.
+/// followed by a load of another location. The loom models in
+/// `tests/block_seq_loom.rs` (in the repository) run this code and fail when
+/// either fence is weakened.
 ///
 /// All zero bytes is a word with nothing published. One writer at a time: two
 /// writers' marks and publishes interleave, and a reader could accept words of
@@ -72,7 +77,7 @@ pub enum SeqState {
 pub struct BlockSeq(AtomicU64);
 
 impl BlockSeq {
-    /// A word with nothing published.
+    /// Creates a word with nothing published.
     #[must_use]
     pub fn new() -> Self {
         Self(AtomicU64::new(0))
@@ -105,7 +110,7 @@ impl BlockSeq {
         self.0.store(seq, Ordering::Release);
     }
 
-    /// What the word holds, loaded `Acquire`: once it is
+    /// Returns what the word holds, loaded `Acquire`: once it is
     /// [`Published`](SeqState::Published), the data stored before that `publish`
     /// is visible.
     #[inline]
@@ -117,7 +122,7 @@ impl BlockSeq {
         }
     }
 
-    /// The published sequence, 0 when nothing is published or a write is in
+    /// Returns the published sequence, 0 when nothing is published or a write is in
     /// flight: [`state`](Self::state) with the busy mark read as unwritten, so a
     /// peer-supplied sequence of [`u64::MAX`] never matches a block mid-write.
     #[inline]
@@ -128,7 +133,7 @@ impl BlockSeq {
         }
     }
 
-    /// Whether the word still holds `seq` after the reader copied the data: an
+    /// Returns `true` if the word still holds `seq` after the reader copied the data: an
     /// `Acquire` fence, so the copy's loads are ordered before the load that
     /// follows. `false` for 0 and [`u64::MAX`], which no write publishes.
     #[inline]

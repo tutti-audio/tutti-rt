@@ -1,46 +1,4 @@
-//! [`SeqWriter`] and [`SeqReader`]: a value of type `T` that one thread
-//! overwrites in place and any thread reads by copy, without either side
-//! allocating, locking or freeing. A sequence lock.
-//!
-//! Its own module because what it adds over a run of atomics is the reason it
-//! exists: a read returns the value of one write, never bytes of two. The
-//! `loom` model in `tests/seq_cell_loom.rs` runs this code and checks exactly
-//! that.
-//!
-//! # Why not a publish cell
-//!
-//! A publish cell (`arc-lend`'s `Publisher`) hands the audio thread a value the control thread built and
-//! frees the retired one on the control thread. A sequence cell is for the other
-//! direction: a value the *audio thread* writes each block (a VST2 plugin's
-//! `audioMasterGetTime` snapshot), where publishing a fresh allocation and
-//! retiring the old one would allocate and free inside the callback.
-//!
-//! # The storage
-//!
-//! The value is held as its bytes, in `u64` words: `size_of::<T>()` rounded
-//! up to a whole word, the tail of the last word zero. `T` is
-//! [`NoUninit`] (its bytes can be copied out: no padding) and
-//! [`AnyBitPattern`] (any bytes are a `T`: what a read copies back is one),
-//! so the conversion both ways is `bytemuck`'s, and the module has no
-//! `unsafe`.
-//!
-//! # The protocol
-//!
-//! The sequence is a [`BlockSeq`], its own word beside the value words: zero is
-//! "never written", the busy mark is "a write is copying", and the writes
-//! number `1, 2, 3, ...`. The words are atomics, each stored and loaded
-//! `Relaxed`, so a read racing a write copies stale or mixed words, and the
-//! sequence check discards them: there is no data race to make undefined.
-//!
-//! - **Write:** [`begin`](BlockSeq::begin), store the words,
-//!   [`publish`](BlockSeq::publish) the next number.
-//! - **Read:** [`state`](BlockSeq::state) (busy → retry), load the words,
-//!   [`recheck`](BlockSeq::recheck); the copy stands only if the sequence is
-//!   unchanged.
-//!
-//! The fences and their pairing are `BlockSeq`'s. The cell is two allocations,
-//! the sequence and the words, made once in [`SeqWriter::new`]; a write loads
-//! through two pointers.
+//! [`SeqWriter`], [`SeqReader`] and [`Attempt`]; the contract is documented on them.
 
 use std::sync::Arc;
 
@@ -79,8 +37,17 @@ fn word_of(chunk: &[u8]) -> u64 {
     u64::from_ne_bytes(bytes)
 }
 
-/// The one writer of a sequence cell holding a `T`: it overwrites the value
-/// in place, and every [`SeqReader`] it hands out copies it whole.
+/// The writing half of a sequence lock: a value overwritten in place and copied
+/// by readers.
+///
+/// A reader's copy is always one complete write, never a mix of two. There is one
+/// writer; any number of [`SeqReader`]s copy the value, without either side
+/// allocating, locking or freeing. Use it for a value the audio thread (the
+/// thread a sound driver calls to fill each buffer) produces every block, such as
+/// a meter reading or the transport position, where publishing a fresh
+/// allocation every block would allocate inside the callback. To hand the audio
+/// thread a value built on a control thread, use a type that swaps in a shared
+/// allocation instead.
 ///
 /// **One writer, structurally.** A `SeqWriter` is not `Clone`, and
 /// [`write`](Self::write) takes `&mut self`, so two writes can never
@@ -88,7 +55,12 @@ fn word_of(chunk: &[u8]) -> u64 {
 /// (the sequence going 1, 2, 3, 2 under two writers looks stable to a
 /// reader). Readers are unlimited.
 ///
-/// Wait-free on both sides; no allocation after [`new`](Self::new).
+/// Neither side allocates, locks or waits after [`new`](Self::new). `T` is
+/// plain data: [`NoUninit`] (its bytes can be copied out: no padding) and
+/// [`AnyBitPattern`] (any bytes are a `T`), both re-exported from `bytemuck`,
+/// which every `Pod` type satisfies.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_rt_seq::SeqWriter;
@@ -114,6 +86,27 @@ fn word_of(chunk: &[u8]) -> u64 {
 ///     writer.write(1);
 /// }
 /// ```
+///
+/// # Implementation notes
+///
+/// The value is held as its bytes, in `u64` words: `size_of::<T>()` rounded up
+/// to a whole word, the tail of the last word zero. The sequence is a
+/// [`BlockSeq`], its own word beside the value words: zero is "never written",
+/// the busy mark is "a write is copying", and the writes number `1, 2, 3, ...`.
+/// The words are atomics, each stored and loaded `Relaxed`, so a read racing a
+/// write copies stale or mixed words, and the sequence check discards them:
+/// there is no data race to make undefined.
+///
+/// - **Write:** [`begin`](BlockSeq::begin), store the words,
+///   [`publish`](BlockSeq::publish) the next number.
+/// - **Read:** [`state`](BlockSeq::state) (busy, retry), load the words,
+///   [`recheck`](BlockSeq::recheck); the copy stands only if the sequence is
+///   unchanged.
+///
+/// The fences and their pairing are `BlockSeq`'s. The cell is two allocations,
+/// the sequence and the words, made once in [`SeqWriter::new`]. The protocol is
+/// checked with the loom model checker (see `tests/seq_cell_loom.rs` in the
+/// repository).
 pub struct SeqWriter<T: NoUninit + AnyBitPattern> {
     cell: Cell,
     /// The number of the last completed write: the writer's own copy, so a
@@ -124,9 +117,9 @@ pub struct SeqWriter<T: NoUninit + AnyBitPattern> {
 }
 
 impl<T: NoUninit + AnyBitPattern> SeqWriter<T> {
-    /// A cell nothing has been written to, and its writer. Allocates the
-    /// shared cell once: a sequence word and
-    /// `size_of::<T>()` rounded up to whole words for the value.
+    /// Creates a cell that nothing has been written to, and its writer.
+    /// Allocates the shared cell once: a sequence word and `size_of::<T>()`
+    /// rounded up to whole words for the value.
     #[must_use]
     pub fn new() -> Self {
         let words = std::mem::size_of::<T>().div_ceil(WORD);
@@ -140,7 +133,7 @@ impl<T: NoUninit + AnyBitPattern> SeqWriter<T> {
         }
     }
 
-    /// A read side of this cell. Clone it for more readers.
+    /// Returns a read side of this cell. Clone it for more readers.
     pub fn reader(&self) -> SeqReader<T> {
         SeqReader {
             cell: self.cell.clone(),
@@ -148,7 +141,7 @@ impl<T: NoUninit + AnyBitPattern> SeqWriter<T> {
         }
     }
 
-    /// Overwrites the value in place. Wait-free; allocates and frees nothing.
+    /// Overwrites the value in place. Does not allocate, free, lock or wait.
     ///
     /// A reader on the writer's own thread, after this returns, reads
     /// `value` on its first copy.
@@ -169,8 +162,9 @@ impl<T: NoUninit + AnyBitPattern> SeqWriter<T> {
         self.last = Some(value);
     }
 
-    /// What the last [`write`](Self::write) stored, or `None` before the
-    /// first: the writer's own copy, so it is never torn and never retries.
+    /// Returns what the last [`write`](Self::write) stored, or `None` before the
+    /// first. It is the writer's own copy, so it is never torn and never
+    /// retries.
     pub fn last(&self) -> Option<T> {
         self.last
     }
@@ -193,8 +187,8 @@ impl<T: NoUninit + AnyBitPattern + std::fmt::Debug> std::fmt::Debug for SeqWrite
 }
 
 /// A read side of a sequence cell: copies the value of one completed
-/// [`SeqWriter::write`], never bytes of two. `Clone` for more readers; any
-/// thread.
+/// [`SeqWriter::write`], never bytes of two. `Clone` for more readers; use it
+/// from any thread.
 pub struct SeqReader<T> {
     cell: Cell,
     /// `fn() -> T`: a reader hands out `T`s and holds none, so it is `Send`
@@ -203,10 +197,10 @@ pub struct SeqReader<T> {
 }
 
 impl<T: NoUninit + AnyBitPattern> SeqReader<T> {
-    /// The value of the last completed write, or `None` if nothing has been
-    /// written yet or every copy it was allowed overlapped a write. Wait-free:
-    /// at most 64 copies, each discarded if a write overlapped it; the bound is
-    /// fixed, so no caller picks a retry count.
+    /// Returns the value of the last completed write, or `None` if nothing has
+    /// been written yet or every copy it was allowed overlapped a write. It does
+    /// not wait: at most 64 copies, each discarded if a write overlapped it; the
+    /// bound is fixed, so no caller picks a retry count.
     ///
     /// A write is a few relaxed stores, so a reader that loses all 64 copies
     /// was descheduled rather than raced, and a later read succeeds. A reader
@@ -225,8 +219,8 @@ impl<T: NoUninit + AnyBitPattern> SeqReader<T> {
         None
     }
 
-    /// One copy attempt at the value of the last completed write, with that
-    /// write's sequence. Never spins and never retries, so a caller with a
+    /// Makes one copy attempt at the value of the last completed write, with
+    /// that write's sequence. Never spins and never retries, so a caller with a
     /// block to finish loses nothing by [`Attempt::Torn`]: it tries again next
     /// block.
     ///
@@ -261,11 +255,11 @@ impl<T: NoUninit + AnyBitPattern> SeqReader<T> {
 /// What one [`SeqReader::try_read`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Attempt<T> {
-    /// Nothing written.
+    /// Nothing has been written yet.
     Never,
-    /// A write was in progress or overlapped the copy.
+    /// A write overlapped the copy, so it was discarded; try again.
     Torn,
-    /// The sequence of one completed write, and its value.
+    /// A complete value and the number of the write that produced it.
     Stable(u64, T),
 }
 
