@@ -5,13 +5,13 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 /// A counter that hands out unique, non-zero numbers in sequence, from 1.
 ///
-/// Lock-free and callable from any thread through `&self`, so a `static`
+/// Wait-free and callable from any thread through `&self`, so a `static`
 /// is a process-wide source of ids or of file-name suffixes. A number is
 /// never handed out twice by one `Mint`; two `Mint`s are independent.
 ///
 /// The order is the order of the calls that win the counter, so a number says
-/// nothing about when its holder was used. A counter that wraps (an epoch)
-/// is not a `Mint`: it reuses numbers on purpose.
+/// nothing about when its holder was used. A counter that is meant to wrap
+/// around and reuse numbers is not a `Mint`.
 ///
 /// ```
 /// use tutti_rt_id::Mint;
@@ -25,17 +25,18 @@ use core::sync::atomic::{AtomicU64, Ordering};
 pub struct Mint(AtomicU64);
 
 impl Mint {
-    /// A counter whose first number is 1.
+    /// Creates a counter whose first number is 1.
     #[must_use]
     pub const fn new() -> Self {
         Self(AtomicU64::new(1))
     }
 
-    /// The next number: one more than the last this counter returned.
+    /// Returns the next number: one more than the last this counter returned.
     ///
     /// # Panics
     ///
-    /// After 2^64 - 1 calls, when the counter would repeat.
+    /// Panics once the counter has handed out every `u64` from 1 (2^64 - 1
+    /// calls), because the next number would repeat.
     #[must_use]
     pub fn mint(&self) -> NonZeroU64 {
         // Uniqueness is the only property read from the counter, so the

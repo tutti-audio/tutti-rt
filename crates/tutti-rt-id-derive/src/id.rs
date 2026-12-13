@@ -68,7 +68,7 @@ pub(crate) fn expand(input: TokenStream2) -> syn::Result<TokenStream2> {
     };
     Ok(quote! {
         impl #ty {
-            /// The next id of `mint`: one `Mint` never hands out an id twice.
+            /// Returns the next id from `mint`.
             #[inline]
             #[must_use]
             #[allow(dead_code)]

@@ -1,5 +1,10 @@
-//! [`Mint`], a lock-free counter that hands out unique non-zero numbers, and
-//! `#[derive(Id)]`, which writes an id type over one.
+//! Unique identifiers.
+//!
+//! A [`Mint`] hands out the numbers 1, 2, 3, ... from any thread without a lock.
+//! `#[derive(Id)]` turns a `struct Name(NonZeroU64)` into a typed id you mint from a
+//! `Mint`, so ids of different kinds cannot be mixed up and `Option<Id>` is one word.
+//!
+//! # Examples
 //!
 //! ```
 //! use std::num::NonZeroU64;

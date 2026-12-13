@@ -12,10 +12,9 @@ This crate is re-exported by [`tutti-rt-id`](https://crates.io/crates/tutti-rt-i
 
 ## Example
 
-Through the parent crate (marked `ignore` here, because this crate cannot depend on its parent;
-the same code runs as a doctest in `tutti-rt-id`):
+Through the parent crate:
 
-```rust,ignore
+```rust
 use std::num::NonZeroU64;
 
 use tutti_rt_id::{Id, Mint};
