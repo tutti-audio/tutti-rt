@@ -60,7 +60,7 @@ fn away_reads_the_last_recalls_reason_until_the_next_lend() {
 fn a_relabel_replaces_a_reason_only_while_the_value_is_away() {
     let (mut hand, mut rt) = ends::<u32, Why>();
     hand.set_reason(Why::Restart);
-    assert_eq!(rt.away(), None, "no recall to re-reason");
+    assert_eq!(rt.away(), None, "no recall to replace the reason of");
 
     hand.lend(1).unwrap();
     assert_eq!(rt.poll(|_| {}).copied(), Some(1));
