@@ -1,5 +1,5 @@
 //! The caller's wait where it only spins: every platform but Linux and
-//! Android (see `BlockWaits`' docs, "Only on Linux").
+//! Android (see the notes above `mod caller` in `spin.rs`).
 
 use super::BlockWaits;
 use std::hint::spin_loop;

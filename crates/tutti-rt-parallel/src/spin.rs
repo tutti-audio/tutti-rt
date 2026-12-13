@@ -6,15 +6,29 @@ use std::hint::spin_loop;
 #[cfg(loom)]
 use loom::thread::yield_now;
 
-/// How long a participant of a parallel block waits before it gives way, and
-/// the clock it measures that by: the audio thread yields its core once, a
-/// helper leaves the block. A pool builds one and hands it to
-/// [`TaskGraph::work`](crate::TaskGraph::work) per call; a
-/// [`JobGate`](crate::JobGate) holds its own for its close.
+/// A thread that finds no task to take in a parallel block spins for a while.
+/// If a spin lasts too long, the thread gives way. `BlockWaits` sets how long,
+/// and the clock that measures it.
 ///
-/// The clock is the caller's: a function that returns the time since any
-/// fixed origin, read once every `CLOCK_EVERY` waits (64), never per wait.
-/// The crate reads no clock of its own, so a test passes a stepped one.
+/// - The audio thread (the thread a sound driver calls to fill each buffer),
+///   when no task finishes anywhere for
+///   [`caller_yield_after`](Self::caller_yield_after) (250 microseconds by
+///   default), yields its core once on Linux and Android, so a helper queued
+///   on the same core can run. Elsewhere it only spins. A healthy block never
+///   gets there. Run a pool's helpers at the audio thread's priority: a yield
+///   does nothing for a lower-priority helper.
+/// - A helper thread with nothing to take spins for
+///   [`helper_leave_after`](Self::helper_leave_after) (15 microseconds by
+///   default) and then leaves the block (see "Waiting" in
+///   [`TaskGraph`](crate::TaskGraph)). That holds on every platform.
+///
+/// The clock is a function that returns the time since any fixed origin. It is
+/// read once every 64 waits, never per wait. The crate reads no clock of its
+/// own, so a test passes a stepped one. Build one `BlockWaits` for a pool and
+/// pass it to [`TaskGraph::work`](crate::TaskGraph::work) on each call; a
+/// [`JobGate`](crate::JobGate) holds its own.
+///
+/// # Examples
 ///
 /// ```
 /// use std::sync::OnceLock;
@@ -26,68 +40,11 @@ use loom::thread::yield_now;
 ///     START.get_or_init(Instant::now).elapsed()
 /// }
 ///
-/// let waits = BlockWaits::new(since_start).helper_leave_after(Duration::from_micros(30));
+/// let waits = BlockWaits::new(since_start)
+///     .caller_yield_after(Duration::from_micros(500))
+///     .helper_leave_after(Duration::from_micros(30));
 /// # let _ = waits;
 /// ```
-///
-/// How a participant waits inside a parallel block, and for how long:
-/// `SpinThenYield` for the audio thread ([`TaskGraph`](crate::TaskGraph)'s
-/// caller, [`JobGate`](crate::JobGate)'s close), `SpinThenLeave` for a
-/// pool's helper, and [`BlockWaits`], the two budgets, set per pool.
-///
-/// The caller spins. On Linux (and Android), once the counter it waits on
-/// has not moved for [`BlockWaits::caller_yield_after`] (250 µs by
-/// default), it yields its core once (`sched_yield`) and starts timing
-/// again. Any move of the counter restarts the clock. The clock is read once
-/// every `CLOCK_EVERY` waits, never per wait. A healthy block never gets
-/// there: a quarter of a millisecond with no task finishing anywhere is a
-/// stuck helper or a single task of that length.
-///
-/// A helper with nothing to take spins for
-/// [`BlockWaits::helper_leave_after`] (15 µs by default), on the same clock
-/// read as rarely, and then leaves the block (the [`TaskGraph`](crate::TaskGraph) docs, "Waiting").
-/// That holds on every platform: leaving involves no scheduler.
-///
-/// # Why yield
-///
-/// The yield is for the helper the caller is waiting on being queued behind
-/// it on its own core. Under `SCHED_FIFO` nothing else gets that core while
-/// the caller spins (FIFO does not time-slice, even between equal
-/// priorities), so a caller that only spins waits for the kernel to migrate
-/// the helper, or forever if it cannot: the crate's ignored
-/// `spin_starvation` probe measures a same-core FIFO pair aborted by its
-/// 2 s watchdog in every run. `sched_yield` moves a FIFO caller behind the
-/// threads of its own priority, so an equal-priority helper runs and
-/// finishes its task. It does nothing for a helper of lower priority (or a
-/// `SCHED_OTHER` one), which is why a pool's helpers must run at the
-/// caller's priority.
-///
-/// # What a yield costs
-///
-/// It is one system call; it does not allocate. Under `SCHED_FIFO` or
-/// `SCHED_RR` it returns at once when no other thread of the caller's
-/// priority is ready on its core. Under `SCHED_OTHER` (a host that does not
-/// promote its callback, an offline export) the fair scheduler may run
-/// another task first, for up to a few milliseconds. That is why the budget
-/// is long enough that only a stuck block yields.
-///
-/// # Only on Linux
-///
-/// Elsewhere the caller only spins. Windows'
-/// `SwitchToThread` may run a ready thread of *lower* priority for up to its
-/// quantum, and macOS's `swtch_pri` lowers the caller's priority for up to
-/// a quantum: either can cost a heavy but healthy block its deadline. Both
-/// schedulers also round-robin equal-priority real-time threads at a
-/// quantum's end, so a same-core helper is not starved for good there.
-/// Neither platform was measured.
-///
-/// # Under loom
-///
-/// loom has no clock, so both budgets are counts there, whatever the
-/// [`BlockWaits`]: the caller yields on every second wait without progress,
-/// and a helper leaves on its third wait with nothing to take. Both the spin
-/// and the yield are `loom`'s, which schedule another thread alike, so the
-/// models run this code, the progress tracking included.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(
     loom,
@@ -170,6 +127,43 @@ pub(super) const CLOCK_EVERY: u32 = 64;
 /// Under loom: the waits a helper spins before it leaves on the next.
 #[cfg(loom)]
 const LOOM_HELPER_SPINS: u32 = 2;
+
+// How a participant waits inside a parallel block. `SpinThenYield` is the audio
+// thread's wait ([`TaskGraph`]'s caller, [`JobGate`]'s close), `SpinThenLeave` a
+// helper's, and `BlockWaits` holds the two budgets.
+//
+// The caller spins. On Linux (and Android), once the counter it waits on has
+// not moved for `caller_yield_after`, it yields its core once (`sched_yield`)
+// and starts timing again. Any move of the counter restarts the clock.
+//
+// Why yield: the helper the caller is waiting on may be queued behind it on its
+// own core. Under `SCHED_FIFO` nothing else gets that core while the caller
+// spins (FIFO does not time-slice, even between equal priorities), so a caller
+// that only spins waits for the kernel to migrate the helper, or forever if it
+// cannot: the crate's ignored `spin_starvation` probe measures a same-core FIFO
+// pair aborted by its 2 s watchdog in every run. `sched_yield` moves a FIFO
+// caller behind the threads of its own priority, so an equal-priority helper
+// runs and finishes its task. It does nothing for a helper of lower priority
+// (or a `SCHED_OTHER` one).
+//
+// What a yield costs: one system call; it does not allocate. Under `SCHED_FIFO`
+// or `SCHED_RR` it returns at once when no other thread of the caller's
+// priority is ready on its core. Under `SCHED_OTHER` the fair scheduler may run
+// another task first, for up to a few milliseconds, which is why the budget is
+// long enough that only a stuck block yields.
+//
+// Only on Linux: elsewhere the caller only spins. Windows' `SwitchToThread` may
+// run a ready thread of lower priority for up to its quantum, and macOS's
+// `swtch_pri` lowers the caller's priority for up to a quantum: either can cost
+// a heavy but healthy block its deadline. Both schedulers also round-robin
+// equal-priority real-time threads at a quantum's end, so a same-core helper is
+// not starved for good there. Neither platform was measured.
+//
+// Under loom: loom has no clock, so both budgets are counts there: the caller
+// yields on every second wait without progress, and a helper leaves on its third
+// wait with nothing to take. Both the spin and the yield are loom's, which
+// schedule another thread alike, so the models run this code, the progress
+// tracking included.
 
 #[cfg_attr(
     any(loom, target_os = "linux", target_os = "android"),

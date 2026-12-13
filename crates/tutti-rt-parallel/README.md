@@ -6,7 +6,7 @@
 
 Runs one block of audio work across several threads, with the audio thread taking part and never waiting on a lock: a task graph that any number of participants work through, and a gate that lends a job to helper threads.
 
-Reach for it to spread the independent parts of one audio block over a pool of helper threads while keeping the audio thread real-time safe.
+Reach for it to spread the independent parts of one audio block over a pool of helper threads while the audio thread (the thread a sound driver calls to fill each buffer) never allocates, locks or waits on a lock.
 
 - `TaskGraph` is a DAG of tasks. Each runs exactly once per block, after all its predecessors, whichever participants run it; a cycle is refused when the graph is built.
 - `JobGate` lends a borrowed job to helpers for one call, and does not return until none is inside it.

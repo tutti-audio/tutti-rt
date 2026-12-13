@@ -51,7 +51,7 @@ impl TaskId {
 /// Why [`TaskGraph::new`] refused a graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TaskGraphError {
-    /// There are as many tasks as the ready list has sentinels, or more.
+    /// The graph has `u32::MAX` or more tasks.
     #[error("{tasks} tasks is more than a graph holds")]
     TooManyTasks {
         /// The task count asked for.
@@ -100,11 +100,20 @@ impl Participant {
     }
 }
 
-/// A DAG of tasks run once per block by any number of
-/// participating threads — activation counters, a ready list, and the first
-/// ready successor run inline.
+/// A directed acyclic graph of tasks that any number of threads run together,
+/// once per block.
 ///
-/// # The protocol
+/// Each task runs exactly once per block, after all of its predecessors. Build it
+/// with [`new`](TaskGraph::new) on a control thread, call
+/// [`begin`](TaskGraph::begin) before each block, and have every participant (a
+/// thread that calls [`work`](TaskGraph::work)) call `work`. A **block** is one
+/// call of the audio callback; the **audio thread** is the thread a sound driver
+/// calls to fill each buffer, and it must not allocate, lock or wait. The
+/// threads that help it are a pool of helper threads you own.
+///
+/// # Implementation notes
+///
+/// ## The protocol
 ///
 /// Each task has a counter holding how many of its predecessors have not run
 /// yet this block. [`begin`](TaskGraph::begin) (with `&mut`, so between
@@ -121,7 +130,7 @@ impl Participant {
 /// helper is let in. The ready list needs the pass anyway, and one reset in
 /// one place is also right after an aborted block.
 ///
-/// # The ready list
+/// ## The ready list
 ///
 /// Every task becomes ready at most once per block, so the list is a plain
 /// array of one entry per task, filled front to back: a push reserves an
@@ -131,7 +140,7 @@ impl Participant {
 /// reports nothing and the caller tries again — the pusher is between two
 /// instructions. (If the pusher is descheduled right there, the entries
 /// behind it wait too, even when they are stored: a FIFO's head-of-line
-/// cost, bounded by one preemption, which the decision below accepts.) No
+/// cost, bounded by one preemption.) No
 /// allocation, no lock, and one shared cache line per counter pair
 /// (`head`, `tail`) padded apart.
 ///
@@ -140,7 +149,7 @@ impl Participant {
 /// hundreds of tasks, not the millions work stealing is built for, and one
 /// list keeps the model small enough to check exhaustively.
 ///
-/// # Ordering
+/// ## Ordering
 ///
 /// A task's writes happen-before its successors' reads: the counter
 /// decrement is `AcqRel` (so the decrement that reaches zero has acquired
@@ -178,7 +187,7 @@ impl Participant {
 /// against the shipped code, the second on a graph whose tasks read nothing,
 /// so only the counted sinks order a task before the return.
 ///
-/// # Waiting
+/// ## Waiting
 ///
 /// A participant with nothing to take while tasks are still running spins.
 /// The audio thread ([`Participant::Caller`]) waits until the block is done:
@@ -199,7 +208,7 @@ impl Participant {
 /// the yield returns at once when no thread of the caller's priority is
 /// ready on its core; under `SCHED_OTHER` it may give the core to another
 /// task for a slice, which is why only a stuck wait yields. Elsewhere than
-/// Linux the caller only spins (the [`BlockWaits`] docs, "Only on Linux").
+/// Linux the caller only spins (see [`BlockWaits`]).
 /// A [`Participant::Helper`] with nothing to take spins for at most
 /// [`BlockWaits::helper_leave_after`] (15 µs by default)
 /// and then **leaves** `work`, forfeiting the rest of the block, rather than
@@ -211,7 +220,7 @@ impl Participant {
 /// Both budgets are the pool's ([`BlockWaits`]): `work` takes them per call,
 /// so one graph can run on any pool.
 ///
-/// # Panics in a task
+/// ## Panics in a task
 ///
 /// A task whose `run` panics unwinds out of `work` on its participant, and
 /// the block is aborted on the way out: the task never decrements its
@@ -336,19 +345,19 @@ impl TaskGraph {
         })
     }
 
-    /// Tasks.
+    /// Returns the number of tasks.
     pub fn len(&self) -> usize {
         self.initial.len()
     }
 
-    /// Whether it has none.
+    /// Returns `true` if the graph has no tasks.
     pub fn is_empty(&self) -> bool {
         self.initial.is_empty()
     }
 
-    /// Arm the next block: every task pending, the roots ready. `&mut`, so
-    /// no participant of the previous block is still inside
-    /// [`work`](Self::work). No allocation.
+    /// Arms the next block: every task pending, the roots ready. It takes
+    /// `&mut`, so no participant of the previous block is still inside
+    /// [`work`](Self::work). It does not allocate.
     pub fn begin(&mut self) {
         for (p, &c) in self.pending.iter().zip(self.initial.iter()) {
             p.0.store(c, Ordering::Relaxed);
@@ -367,7 +376,7 @@ impl TaskGraph {
         self.aborted.store(false, Ordering::Relaxed);
     }
 
-    /// Stop the block: every participant leaves [`work`](Self::work) at its
+    /// Stops the block: every participant leaves [`work`](Self::work) at its
     /// next task boundary, whatever is still pending. [`work`](Self::work)
     /// calls it when a task's `run` unwinds, so the others do not wait for
     /// work that will never be done; a pool calls it to end a block for
@@ -376,12 +385,12 @@ impl TaskGraph {
         self.aborted.store(true, Ordering::Release);
     }
 
-    /// Whether [`abort`](Self::abort) was called this block.
+    /// Returns `true` if [`abort`](Self::abort) was called this block.
     pub fn is_aborted(&self) -> bool {
         self.aborted.load(Ordering::Acquire)
     }
 
-    /// Whether every task of the block has run.
+    /// Returns `true` if every task of the block has run.
     pub fn done(&self) -> bool {
         self.remaining.0.load(Ordering::Acquire) == 0
     }
@@ -415,13 +424,40 @@ impl TaskGraph {
         }
     }
 
-    /// Participate in the block: take ready tasks and hand each to `run`,
-    /// which gets the task's [`TaskId`]. A [`Participant::Caller`] returns when
-    /// every task has run or the block is aborted; a [`Participant::Helper`]
-    /// may also return earlier, after [`BlockWaits::helper_leave_after`]
-    /// with nothing to take. `waits` are the pool's budgets (the module
-    /// docs, "Waiting"). Any number of participants, including one caller,
+    /// Runs tasks of the current block on the calling thread until the block is
+    /// finished.
+    ///
+    /// Every participant calls it between [`begin`](Self::begin) and the end of
+    /// the block. `run` is called once for each task this thread takes, with
+    /// the task's [`TaskId`]. A [`Participant::Caller`] returns when every task
+    /// has run or the block is aborted; a [`Participant::Helper`] may also
+    /// return earlier, after [`BlockWaits::helper_leave_after`] with nothing to
+    /// take. `waits` are the pool's budgets (see "Waiting" in the
+    /// [`TaskGraph`] notes). Any number of participants, including one caller,
     /// runs every task exactly once, each after all its predecessors.
+    ///
+    /// # Panics
+    ///
+    /// If `run` panics, the block is aborted for all participants and the panic
+    /// continues on the calling thread.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::cell::RefCell;
+    /// use std::time::Duration;
+    /// use tutti_rt_parallel::{BlockWaits, Participant, TaskGraph, TaskId};
+    ///
+    /// // Task 0 runs before task 1.
+    /// let mut graph = TaskGraph::new(2, [(TaskId::new(0), TaskId::new(1))]).unwrap();
+    /// let order = RefCell::new(Vec::new());
+    /// graph.begin();
+    /// graph.work(Participant::Caller, BlockWaits::new(|| Duration::ZERO), |task| {
+    ///     order.borrow_mut().push(task.get());
+    /// });
+    /// assert_eq!(*order.borrow(), [0, 1]);
+    /// assert!(graph.done());
+    /// ```
     pub fn work(&self, who: Participant, waits: BlockWaits, mut run: impl FnMut(TaskId)) {
         // Helper: its wait with nothing to take.
         let mut idle = SpinThenLeave::new(waits);

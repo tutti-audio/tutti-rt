@@ -3,11 +3,11 @@ use crate::sync::{AtomicBool, AtomicU32, AtomicU64, Ordering, UnsafeCell, fence}
 use crate::Participant;
 use crate::spin::{BlockWaits, SpinThenYield};
 
-/// A helper's record of the last generation of a [`JobGate`] it served.
+/// A helper's memory of which call of [`JobGate::run`] it has already taken part
+/// in, so it does not join the same call twice.
 ///
-/// A helper keeps one for its life, starting from `Served::default()` (no
-/// generation served yet), and passes it to [`JobGate::help`] and
-/// [`JobGate::pending`].
+/// Create one per helper with `Served::default()` and keep it for the helper's
+/// life, passing it to [`JobGate::help`] and [`JobGate::pending`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Served(u64);
 
@@ -15,50 +15,88 @@ pub struct Served(u64);
 /// helper's successful entry and its exit, both inside one `run`.
 type Job = *const (dyn Fn(Participant) + Sync + 'static);
 
-/// A gate that lends one borrowed job at a time to helper threads, for one
-/// call, and knows when every helper that took it has let go.
+/// Lends a closure that borrows the caller's stack to helper threads for the
+/// duration of one call.
 ///
-/// A worker pool runs a closure that borrows the caller's stack (an
-/// executor's per-block state) on threads that outlive it. The safe
-/// spelling, `std::thread::scope`, spawns threads per call, which the audio
-/// thread cannot do. This is the same guarantee without spawning: the gate
-/// stores the job's address with its lifetime erased, and
-/// [`run`](JobGate::run) does not return (or unwind) until the gate is
-/// closed and no helper is inside the job, so the address is never used
-/// after the borrow ends. The erasure is the only `unsafe` here, and the
-/// `loom` model in `tests/job_gate_loom.rs` checks the protocol that makes
-/// it sound against the shipped code.
+/// A pool of helper threads that outlive the call needs to run a closure that
+/// borrows the caller's stack (an executor's per-block state). The safe
+/// spelling, `std::thread::scope`, starts threads on every call, which the audio
+/// thread (the thread a sound driver calls to fill each buffer, which must not
+/// allocate, lock or wait) cannot do. `JobGate` gives the same guarantee
+/// without starting threads: [`run`](JobGate::run) does not return, or unwind,
+/// until no helper is still running the closure, so the borrow is never used
+/// after it ends. A helper that has not started when `run` finishes never
+/// joins; `run` never waits for it.
 ///
-/// # The protocol
+/// A helper thread calls [`help`](JobGate::help) in a loop, with a [`Served`]
+/// of its own. If `run` waits on a helper that makes no progress, the audio
+/// thread spins and, on Linux, yields its core once per
+/// [`BlockWaits::caller_yield_after`] (the gate's own, 250 microseconds by
+/// default) in which no helper has left, so a helper queued behind a
+/// `SCHED_FIFO` caller on the same core can run and leave.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+/// use std::time::{Duration, Instant};
+/// use tutti_rt_parallel::{BlockWaits, JobGate, Served};
+///
+/// fn since_start() -> Duration {
+///     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+///     START.get_or_init(Instant::now).elapsed()
+/// }
+///
+/// let gate = JobGate::new(2, BlockWaits::new(since_start)); // the caller and one helper
+/// let calls = AtomicU32::new(0);
+/// let stop = AtomicBool::new(false);
+///
+/// std::thread::scope(|scope| {
+///     // A helper thread offers itself to every call of `run`.
+///     scope.spawn(|| {
+///         let mut served = Served::default();
+///         while !stop.load(Ordering::Acquire) {
+///             gate.help(&mut served);
+///             std::thread::yield_now();
+///         }
+///     });
+///
+///     // The job borrows `calls` from this stack frame.
+///     let open = gate.run(&|_who| { calls.fetch_add(1, Ordering::Relaxed); }, || {});
+///     assert!(open); // the gate was free, so helpers could join
+///     stop.store(true, Ordering::Release);
+/// });
+///
+/// // The caller always ran it; the helper may have joined too.
+/// assert!((1..=2).contains(&calls.load(Ordering::Relaxed)));
+/// ```
+///
+/// # Implementation notes
+///
+/// The erasure of the borrow's lifetime is the only `unsafe` here. The protocol
+/// that makes it sound is checked against the shipped code by the loom model in
+/// `tests/job_gate_loom.rs` in the repository.
 ///
 /// `state` holds a generation number and an open bit. The caller:
 ///
-/// 1. takes the gate (`busy`; a caller that finds it taken — another
-///    executor, or a re-entrant call from inside a job — runs the job alone
-///    as the caller and returns, or with `try_run` returns at once);
+/// 1. takes the gate (`busy`; a caller that finds it taken, such as another
+///    executor or a re-entrant call from inside a job, runs the job alone as
+///    the caller and returns, or with `try_run` returns at once);
 /// 2. writes the job, then opens the next generation (`Release`);
 /// 3. runs the job as the caller;
 /// 4. closes the gate, issues a `SeqCst` fence, then waits (`Acquire`) until
 ///    `entered` is zero.
 ///
 /// A helper increments `entered`, issues a `SeqCst` fence, *then* re-reads
-/// `state`: only if it still shows the open generation it saw does it read
-/// the job. The two fences are totally ordered, so a helper that the
-/// caller's wait did not see has seen the gate closed, and reads nothing (a
-/// store-load Dekker pair). Fences rather than `SeqCst` accesses because a
-/// fence is what `loom` models exactly (it treats `SeqCst` accesses as
-/// `AcqRel`, under which the model finds the reordering), and it is what
-/// `Publisher` uses for its own store-load pair. A helper serves each
-/// generation at most once.
+/// `state`: only if it still shows the open generation it saw does it read the
+/// job. The two fences are totally ordered, so a helper that the caller's wait
+/// did not see has seen the gate closed, and reads nothing (a store-load Dekker
+/// pair). Fences rather than `SeqCst` accesses because a fence is what `loom`
+/// models exactly (it treats `SeqCst` accesses as `AcqRel`, under which the
+/// model finds the reordering). A helper serves each generation at most once.
 ///
-/// The caller never waits on a helper that has not started: a helper still
-/// asleep when the gate closes never enters. It waits only for helpers
-/// inside the job, which leave as soon as the job's own termination says so.
-/// That wait spins, and on Linux yields the caller's core once per
-/// [`BlockWaits::caller_yield_after`] (the gate's own, 250 µs by default) in
-/// which `entered` has not moved , so a
-/// helper queued behind a `SCHED_FIFO` caller on its own core can run and
-/// leave.
+/// The caller waits only for helpers inside the job, which leave as soon as the
+/// job's own termination says so.
 pub struct JobGate {
     /// `generation << 1 | open`.
     state: AtomicU64,
@@ -84,11 +122,12 @@ unsafe impl Sync for JobGate {}
 unsafe impl Send for JobGate {}
 
 impl JobGate {
-    /// A closed gate for jobs run by at most `participants` threads (the
-    /// caller and `participants - 1` helpers), its close waiting by `waits`
-    /// (its [`caller_yield_after`](BlockWaits::caller_yield_after)). The gate
-    /// keeps the whole of `waits`, so a pool built on it has one place to
-    /// read them from ([`waits`](Self::waits)).
+    /// Creates a closed gate for jobs run by at most `participants` threads (the
+    /// caller and `participants - 1` helpers). The gate waits for helpers to
+    /// leave as `waits` says (its
+    /// [`caller_yield_after`](BlockWaits::caller_yield_after)), and keeps the
+    /// whole of `waits`, so a pool built on it has one place to read them from
+    /// ([`waits`](Self::waits)).
     ///
     /// # Panics
     ///
@@ -107,23 +146,25 @@ impl JobGate {
         }
     }
 
-    /// The wait budgets the gate was built with.
+    /// Returns the wait budgets the gate was built with.
     pub fn waits(&self) -> BlockWaits {
         self.waits
     }
 
-    /// The most participants a job can have.
+    /// Returns the most participants a job can have.
     pub fn participants(&self) -> usize {
         self.participants as usize
     }
 
-    /// Run `job` on this thread as [`Participant::Caller`] and on every helper
+    /// Runs `job` on this thread as [`Participant::Caller`] and on every helper
     /// that [`help`](Self::help)s before it ends, each as its own
-    /// [`Participant::Helper`] with an index in `1..participants`. `opened` runs right after the gate opens (a pool
-    /// wakes its sleeping helpers there). Returns once no helper is inside
-    /// `job`, and whether helpers could join: `false` if the gate was busy
-    /// (another caller holds it, or this is a call from inside a job), in
-    /// which case `job(0)` ran alone.
+    /// [`Participant::Helper`] with an index in `1..participants`.
+    ///
+    /// `opened` is called after the job becomes visible to helpers; use it to
+    /// wake them. Returns once no helper is inside `job`, and whether helpers
+    /// could join: `false` if the gate was busy (another caller holds it, or
+    /// this is a call from inside a job), in which case `job` ran alone, as
+    /// `Participant::Caller`.
     ///
     /// Never waits for a helper that has not entered. If `job` panics, the
     /// gate still closes and waits for the helpers inside before the panic
@@ -136,7 +177,7 @@ impl JobGate {
         false
     }
 
-    /// [`run`](Self::run), except that a busy gate runs nothing: returns
+    /// As [`run`](Self::run), except that a busy gate runs nothing: it returns
     /// `false` at once, without calling `job`, so the caller can try another
     /// gate. Returns `true` once `job` has run as in `run`.
     pub fn try_run(&self, job: &(dyn Fn(Participant) + Sync), opened: impl FnOnce()) -> bool {
@@ -171,18 +212,18 @@ impl JobGate {
         true
     }
 
-    /// Whether a generation this helper has not served (its last served one
-    /// is `served`) is open: a cheap check for a helper's wait loop.
+    /// Returns `true` if a call of `run` that this helper has not served (its
+    /// last served one is `served`) is open. It is a cheap check for a helper's
+    /// wait loop.
     pub fn pending(&self, served: Served) -> bool {
         let s = self.state.load(Ordering::Acquire);
         s & 1 == 1 && s >> 1 != served.0
     }
 
-    /// As a helper, take part in the open generation if there is one this
-    /// helper has not served: run the job as a [`Participant::Helper`], then
-    /// leave. `served` is this helper's own record of the last generation it
-    /// served: a helper keeps one [`Served`] for its life, starting from
-    /// `Served::default()`. Returns whether it ran the job.
+    /// Takes part, as a helper, in the open call of `run` if there is one this
+    /// helper has not served: runs the job as a [`Participant::Helper`], then
+    /// leaves. `served` is this helper's own [`Served`], kept for its life.
+    /// Returns whether it ran the job.
     #[allow(
         clippy::missing_panics_doc,
         reason = "the caller stores the job before the Release store that opens the gate"
@@ -207,7 +248,7 @@ impl JobGate {
             return false;
         }
         // SAFETY: the gate is open for generation `s >> 1` and this helper is
-        // counted in `entered` (the store-load pair in the module docs), so
+        // counted in `entered` (the store-load pair in the type docs' implementation notes), so
         // the caller wrote the cell before opening and will not write it again
         // or return until this helper leaves.
         let job = self.job.with(|p| unsafe { *p });

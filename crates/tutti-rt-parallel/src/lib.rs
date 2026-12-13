@@ -1,19 +1,23 @@
-//! Running one audio block's work across threads, with the audio thread
-//! taking part and never waiting on a lock.
+//! Run one audio block's work on several threads at once, with the audio thread
+//! taking part.
 //!
-//! - [`TaskGraph`]: a DAG of tasks run once per block by any number of
-//!   participants, each task after all its predecessors.
-//! - [`JobGate`]: lends a borrowed job to a pool's helper threads for one
-//!   call; [`run`](JobGate::run) neither returns nor unwinds until no helper
-//!   is inside the job.
-//! - [`BlockWaits`]: how long the audio thread and a helper each wait inside
-//!   a block before giving way, by the caller's clock.
+//! The **audio thread** is the thread a sound driver calls to fill each buffer.
+//! It has a deadline of a few milliseconds, so code that runs on it must not
+//! allocate, free memory, take a lock or wait for another thread. A **block** is
+//! one call of the audio callback. A **participant** is a thread that works on a
+//! block: the audio thread (the caller) or a **helper thread** that you start and
+//! own. A pool is the set of helper threads you own.
 //!
-//! The crate starts no thread and reads no clock: the pool owns the helper
-//! threads, and [`BlockWaits`] carries the pool's clock. `loom` models check
-//! the gate and the task graph.
+//! - [`TaskGraph`] runs tasks that depend on one another, each exactly once per
+//!   block and after all its predecessors.
+//! - [`JobGate`] lends one closure to helper threads for one call.
+//! - [`BlockWaits`] sets how long the audio thread and a helper each wait inside
+//!   a block before giving way, by a clock you supply.
 //!
-//! # Example
+//! You supply the helper threads and a clock; the crate starts no thread and
+//! reads no clock. The protocols are checked with the loom model checker.
+//!
+//! # Examples
 //!
 //! ```
 //! use std::sync::atomic::{AtomicU32, Ordering};
@@ -51,11 +55,11 @@
 //! assert!(ran.iter().all(|n| n.load(Ordering::Acquire) == 1), "each task ran once");
 //! ```
 //!
-//! # Unsafe
+//! # Implementation notes
 //!
-//! `JobGate` erases a borrowed job's lifetime for the helpers: `run` neither
-//! returns nor unwinds until no helper is inside the job (a store-load pair
-//! with `SeqCst` fences).
+//! `JobGate` erases a borrowed job's lifetime for the helpers; that is the only
+//! `unsafe` here, and `JobGate::run` neither returns nor unwinds until no helper
+//! is inside the job.
 
 mod job_gate;
 mod spin;
