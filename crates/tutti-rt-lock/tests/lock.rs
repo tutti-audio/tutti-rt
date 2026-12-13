@@ -172,3 +172,30 @@ fn a_condvar_wait_outside_a_scope_returns_when_the_condition_clears() {
         assert!(*guard);
     });
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn condvar_wait_inside_a_scope_panics_naming_the_call() {
+    let m = Mutex::new(false);
+    let cv = Condvar::new();
+    let guard = m.lock();
+    let _block = RtScope::enter();
+    let text = panic_text(catch_unwind(AssertUnwindSafe(|| drop(cv.wait(guard)))));
+    assert!(text.contains("Condvar::wait on the audio thread"), "{text}");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn condvar_wait_timeout_while_inside_a_scope_panics_naming_the_call() {
+    let m = Mutex::new(false);
+    let cv = Condvar::new();
+    let guard = m.lock();
+    let _block = RtScope::enter();
+    let text = panic_text(catch_unwind(AssertUnwindSafe(|| {
+        drop(cv.wait_timeout_while(guard, Duration::ZERO, |ready| !*ready));
+    })));
+    assert!(
+        text.contains("Condvar::wait_timeout_while on the audio thread"),
+        "{text}"
+    );
+}
