@@ -1,12 +1,18 @@
-//! [`CappedVec`], a collection whose cap is fixed at construction and which
-//! refuses, counts and never grows past it.
+//! A vector with a fixed capacity.
 //!
-//! Built for a thread that must not allocate: the whole cap is allocated once,
-//! where [`CappedVec::with_capacity`] is called, and every later push, insert,
-//! removal and clear works in that storage. For a cap known at compile time,
-//! `arrayvec::ArrayVec` keeps the items inline.
+//! The **audio thread** is the thread a sound driver calls to fill each buffer.
+//! It has a deadline of a few milliseconds, so code that runs on it must not
+//! allocate, free memory, take a lock or wait for another thread. A **control
+//! thread** is any other thread, where all of that is fine.
 //!
-//! # Example
+//! [`CappedVec::with_capacity`] allocates the whole capacity once, on a control
+//! thread. After that no method allocates or reallocates, so a [`CappedVec`] is
+//! safe to fill and clear on the audio thread. A push past the capacity is
+//! refused: it hands the item back and adds one to the count that
+//! [`refused`](CappedVec::refused) reports. For a capacity known at compile
+//! time, `arrayvec::ArrayVec` keeps the items inline.
+//!
+//! # Examples
 //!
 //! ```
 //! use tutti_rt_capped_vec::CappedVec;
@@ -29,18 +35,20 @@
 
 #![forbid(unsafe_code)]
 
-/// A per-block collection whose cap is chosen when it is built, off the
-/// real-time thread, and never grows: the cap may be known only at run time (a
-/// parameter count times a block length, known at activation).
+/// A vector with a fixed capacity, chosen when it is built (possibly only at run
+/// time, such as a parameter count times a block length).
 ///
-/// [`with_capacity`](Self::with_capacity) allocates the whole cap once, where
-/// it is called. After that, [`push_within_capacity`](Self::push_within_capacity)
-/// **refuses** at the cap, handing the item back and counting the refusal in
-/// [`refused`](Self::refused) until the next [`clear`](Self::clear); nothing
-/// reallocates, so filling and clearing on
-/// the real-time thread never touch the heap. (Items may: `clear` drops them
-/// where it runs.) Dropping the collection frees its storage, so it is dropped
-/// on the control side.
+/// [`with_capacity`](Self::with_capacity) allocates the whole capacity; after
+/// that no method allocates or reallocates. A push past the capacity is
+/// **refused**: [`push_within_capacity`](Self::push_within_capacity) returns the
+/// item and adds one to the count [`refused`](Self::refused) reports, until the
+/// next [`clear`](Self::clear). `extend_within_capacity` and
+/// `extend_from_slice_within_capacity` hand back what does not fit. Because
+/// nothing allocates, it is safe to fill and clear on the audio thread.
+///
+/// [`clear`](Self::clear) drops the items it removes, on the calling thread; if
+/// an item's `Drop` frees memory, clear on a control thread. Dropping the
+/// collection frees its storage, so drop it on a control thread.
 ///
 /// # Examples
 ///
@@ -65,7 +73,21 @@ pub struct CappedVec<T> {
 }
 
 impl<T> CappedVec<T> {
-    /// An empty collection with room for `cap` items, allocated here.
+    /// Creates an empty collection with room for `cap` items, allocated here.
+    ///
+    /// # Panics
+    ///
+    /// If the capacity overflows `isize::MAX` bytes, or the allocation fails.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_capped_vec::CappedVec;
+    ///
+    /// let v: CappedVec<u32> = CappedVec::with_capacity(8);
+    /// assert!(v.is_empty());
+    /// assert_eq!(v.capacity(), 8);
+    /// ```
     #[must_use]
     pub fn with_capacity(cap: usize) -> Self {
         Self {
@@ -85,9 +107,9 @@ impl<T> CappedVec<T> {
     /// Appends one item if there is room, and hands it back when there is
     /// none: the name and the shape of `Vec::push_within_capacity`.
     ///
-    /// A refused item is not dropped here, so a caller on the audio thread
-    /// that must not free it can park or leak it. A refusal is counted in
-    /// [`refused`](Self::refused).
+    /// A refused item is returned in the `Err`, not dropped, so a caller that
+    /// must not free memory on this thread can pass it to another thread. A
+    /// refusal is counted in [`refused`](Self::refused).
     ///
     /// # Errors
     ///
@@ -127,6 +149,18 @@ impl<T> CappedVec<T> {
     /// # Panics
     ///
     /// If `index` is past [`len`](Self::len).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_capped_vec::CappedVec;
+    ///
+    /// let mut v: CappedVec<u32> = CappedVec::with_capacity(3);
+    /// v.extend_from_slice_within_capacity(&[1, 3]).unwrap();
+    /// assert_eq!(v.insert_within_capacity(1, 2), Ok(()));
+    /// assert_eq!(v.insert_within_capacity(0, 0), Err(0)); // full
+    /// assert_eq!(v.as_slice(), &[1, 2, 3]);
+    /// ```
     #[inline]
     pub fn insert_within_capacity(&mut self, index: usize, value: T) -> Result<(), T> {
         assert!(
@@ -203,16 +237,17 @@ impl<T> CappedVec<T> {
         self.buf.remove(index)
     }
 
-    /// Counts one refusal in [`refused`](Self::refused) without pushing: for a
-    /// caller that refused an item itself, such as one it took back from a
-    /// refused [`push_within_capacity`](Self::push_within_capacity) and
-    /// dropped, or a group it turned away as a whole.
+    /// Adds one to [`refused`](Self::refused) without pushing, for a caller that
+    /// discards an item itself and wants it counted with the others.
     #[inline]
     pub fn count_refused(&mut self) {
         self.refused = self.refused.saturating_add(1);
     }
 
     /// Appends items from `items` until one does not fit. Never reallocates.
+    ///
+    /// Unlike `Extend::extend`, it stops at the first item that does not fit
+    /// and hands it back.
     ///
     /// # Errors
     ///
@@ -277,15 +312,15 @@ impl<T> CappedVec<T> {
         }
     }
 
-    /// The filled run.
+    /// Returns the items as a slice.
     #[inline]
     #[must_use]
     pub fn as_slice(&self) -> &[T] {
         &self.buf
     }
 
-    /// The filled run mutably, for in-place fixups (sorting by frame offset,
-    /// clamping) that do not change the length.
+    /// Returns the items as a mutable slice, for in-place changes such as
+    /// sorting or clamping. The length cannot change, so the capacity holds.
     #[inline]
     pub fn as_mut_slice(&mut self) -> &mut [T] {
         &mut self.buf
@@ -312,7 +347,7 @@ impl<T> CappedVec<T> {
         self.refused
     }
 
-    /// How many items are in the filled run; never more than the cap.
+    /// Returns the number of items; never more than the capacity.
     #[inline]
     #[must_use]
     pub fn len(&self) -> usize {
@@ -326,28 +361,28 @@ impl<T> CappedVec<T> {
         self.buf.is_empty()
     }
 
-    /// Whether the next push is refused.
+    /// Returns `true` if the next push would be refused.
     #[inline]
     #[must_use]
     pub fn is_full(&self) -> bool {
         self.buf.len() == self.cap
     }
 
-    /// The room left before the cap.
+    /// Returns how many more items fit before the capacity.
     #[inline]
     #[must_use]
     pub fn remaining(&self) -> usize {
         self.cap - self.buf.len()
     }
 
-    /// The cap chosen at construction.
+    /// Returns the capacity chosen at construction.
     #[inline]
     #[must_use]
     pub const fn capacity(&self) -> usize {
         self.cap
     }
 
-    /// Iterates over the filled run.
+    /// Iterates over the items.
     #[inline]
     pub fn iter(&self) -> core::slice::Iter<'_, T> {
         self.buf.iter()
@@ -371,7 +406,7 @@ impl<T> core::ops::Deref for CappedVec<T> {
 }
 
 impl<T> core::ops::DerefMut for CappedVec<T> {
-    /// The filled run, for in-place edits: a slice cannot grow, so the cap holds.
+    /// Returns the items as a mutable slice: a slice cannot grow, so the capacity holds.
     #[inline]
     fn deref_mut(&mut self) -> &mut [T] {
         self.as_mut_slice()

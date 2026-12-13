@@ -16,8 +16,8 @@ impl Tick {
 }
 
 impl Bells {
-    /// An empty set and no [`Tick`]: there is no thread to run one, so the
-    /// caller runs [`Bells::tick`]. On a target where a thread can start the
+    /// Creates an empty set and no [`Tick`]: there is no thread to run one, so
+    /// call [`Bells::tick`] yourself. On a target where a thread can start the
     /// tick is `Some`.
     pub fn new() -> (Self, Option<Tick>) {
         let (shared, _parker) = Self::shared();

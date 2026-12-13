@@ -37,11 +37,23 @@ impl std::fmt::Debug for Tick {
 }
 
 impl Bells {
-    /// An empty set and its [`Tick`]: `Some`, which the caller runs with
-    /// [`Tick::run`] on a thread of its own. On a target where no thread can
-    /// start the tick is `None` and [`Bells::tick`] runs the passes.
+    /// Creates an empty set and its [`Tick`].
     ///
-    /// Drop the set to end the tick, then join the thread running it.
+    /// The tick is `Some` here: run it with [`Tick::run`] on a thread of your
+    /// own. On a target where no thread can start (`wasm32`) it is `None` and
+    /// you call [`Bells::tick`] instead. Drop the set to end the tick, then
+    /// join the thread running it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_bells::Bells;
+    ///
+    /// let (bells, tick) = Bells::new();
+    /// let thread = std::thread::spawn(move || tick.map(|tick| tick.run()));
+    /// drop(bells); // ends the tick
+    /// thread.join().unwrap();
+    /// ```
     pub fn new() -> (Self, Option<Tick>) {
         let (shared, parker) = Self::shared();
         let tick = Tick {

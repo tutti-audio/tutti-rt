@@ -4,13 +4,13 @@
 [![docs.rs](https://docs.rs/tutti-rt-bells/badge.svg)](https://docs.rs/tutti-rt-bells)
 [![license](https://img.shields.io/crates/l/tutti-rt-bells.svg)](#license)
 
-Wake a future from an audio thread. The audio thread rings a `Bell`; a `Listener` is a future that resolves once it has rung. A `Tick` that you run on a thread of your own notices the ring and calls the `Waker`, so the audio thread never calls into an executor, which may lock or allocate.
+Wake a future from an audio thread. (The audio thread is the thread a sound driver calls to fill each buffer; it must not allocate, lock or wait. A control thread is any other thread.) The audio thread rings a `Bell`; a `Listener` is a future that resolves once it has rung. A `Tick` that you run on a thread of your own notices the ring and calls the `Waker`, so the audio thread never calls into an executor, which may lock or allocate.
 
 Reach for it when async code must react to something the audio thread did (a buffer filled, a device stopped):
 
-- Ringing is a swap, a fence and a load, plus a wake-up of the tick when a future is waiting. It never allocates, locks, waits or touches a `Waker`.
+- Ringing never allocates, locks or waits, and never touches a `Waker`.
 - Two rings before the future resolves resolve it once: a bell is a flag, not a queue.
-- The crate starts no thread. Where none can start (wasm), `Bells::tick` runs the same pass when you call it.
+- The crate starts no thread. On `wasm32`, where none can start, you call `Bells::tick` yourself; elsewhere it does nothing.
 
 ## Example
 

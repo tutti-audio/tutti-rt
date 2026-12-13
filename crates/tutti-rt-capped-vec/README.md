@@ -10,7 +10,7 @@ Reach for it for a per-block buffer whose size is known only at run time (a para
 
 - A push past the cap is refused and counted, and the item is handed back, never dropped on the spot.
 - `clear` keeps the storage and resets the refusal count.
-- Dropping it frees the storage, so drop it on the control side.
+- Dropping it frees the storage, so drop it on a control thread (any thread but the audio thread, which must not free memory).
 
 ## Example
 

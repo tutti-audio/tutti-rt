@@ -1,27 +1,76 @@
-//! [`Bells`]: carry an audio thread's ring to a future's [`Waker`], with the
-//! audio thread never touching the `Waker`.
+//! Wake an `async` task from the audio thread.
 //!
-//! The audio thread must not allocate, lock or wait, and an executor's
-//! `Waker::wake` may do any of them. A [`Bell`] is the audio thread's half:
-//! [`ring`](Bell::ring) sets a flag and, when a future is waiting on the bell,
-//! unparks one control-side [`Parker`]. A
-//! [`Listener`] is the control side's half: a future resolves once its bell has
-//! rung. Between them, [`Bells`], one per application, runs the **tick** that
-//! notices a ring and wakes the waiting future's `Waker`.
+//! The **audio thread** is the thread a sound driver calls to fill each buffer.
+//! It has a deadline of a few milliseconds, so code that runs on it must not
+//! allocate, free memory, take a lock or wait for another thread; an
+//! executor's [`Waker::wake`] may do any of those. A **control thread** is any
+//! other thread, where all of that is fine.
+//!
+//! The audio thread calls [`Bell::ring`], which does not allocate, lock or
+//! wait. A [`Listener`] on the other side is a future that completes after the
+//! ring. A [`Tick`], run on a thread you start, notices the ring and calls the
+//! waiting task's `Waker`, so no executor code ever runs on the audio thread.
+//! A bell is a flag, not a queue: two rings before the future completes
+//! complete it once.
+//!
+//! [`Bells`], one per program, is the set of bells that share one tick.
+//! Dropping it wakes the futures waiting on rung bells and releases the rest. A
+//! ring that happens after the [`Bells`] is dropped may be lost, so drop every
+//! [`Bell`] (or stop the thread that rings) before you drop the [`Bells`].
 //!
 //! # The tick
 //!
-//! [`Bells::new`] returns the set and an `Option<`[`Tick`]`>` on every target.
-//! Where a thread can start it is `Some`: an inert value the caller runs on a
-//! thread of its own with [`Tick::run`], which parks on the shared parker and,
-//! on each wake, runs one pass over every bell, until the [`Bells`] is dropped.
-//! The caller spawns the thread and joins it after the drop; this crate starts
-//! none. Where none can start (wasm) it is `None`, `Tick` is uninhabited, and
-//! [`Bells::tick`] runs the same pass when its caller does, for example once
-//! per frame. Where a `Tick` runs, `tick` does nothing, so a caller calls it
-//! unconditionally and needs no `cfg`.
+//! [`Bells::new`] returns the set and an `Option<`[`Tick`]`>`. Where a thread can
+//! start it is `Some`: an inert value you run on a thread of your own with
+//! [`Tick::run`], which sleeps until a bell has a waiting future, wakes it, and
+//! returns once the [`Bells`] is dropped. Join that thread after the drop; this
+//! crate starts none. On `wasm32`, where no thread can start, it is `None` and
+//! you call [`Bells::tick`] yourself, for example once per frame. On other
+//! targets `Bells::tick` does nothing, so you can call it unconditionally.
 //!
-//! # The protocol
+//! # Examples
+//!
+//! ```
+//! use std::pin::pin;
+//! use std::sync::Arc;
+//! use std::task::{Context, Poll, Wake, Waker};
+//! use std::thread;
+//!
+//! use tutti_rt_bells::Bells;
+//!
+//! /// A waker that unparks the thread blocked on the future.
+//! struct Unpark(thread::Thread);
+//!
+//! impl Wake for Unpark {
+//!     fn wake(self: Arc<Self>) {
+//!         self.0.unpark();
+//!     }
+//! }
+//!
+//! // The tick is a loop the caller runs on a thread of its own.
+//! let (bells, tick) = Bells::new();
+//! let tick = thread::spawn(move || tick.expect("this target can start a thread").run());
+//! let (bell, mut listener) = bells.bell();
+//!
+//! // The audio thread rings; it never touches the waker.
+//! let audio = thread::spawn(move || bell.ring());
+//!
+//! // A future waits for the ring (a real program awaits it on an executor).
+//! let waker = Waker::from(Arc::new(Unpark(thread::current())));
+//! let mut cx = Context::from_waker(&waker);
+//! let mut rung = pin!(listener.rung());
+//! while rung.as_mut().poll(&mut cx) == Poll::Pending {
+//!     thread::park();
+//! }
+//!
+//! audio.join().unwrap();
+//! drop(bells); // ends the tick
+//! tick.join().unwrap();
+//! ```
+//!
+//! # Implementation notes
+//!
+//! The protocol the loom model checks.
 //!
 //! Each bell has a flag (`rung`) and a slot for one `Waker`.
 //!
@@ -73,10 +122,10 @@
 //! Only a ring that happens-before the drop is delivered. A ring concurrent
 //! with it can land after the last pass read the bell unrung: its waker is
 //! released unwoken, and the future stays parked under an executor that
-//! outlives the set. An owner that rings at shutdown drops what rings before
-//! the [`Bells`].
+//! outlives the set.
 //!
-//! The loom model in `tests/bells_loom.rs` runs this code.
+//! The protocol is checked with the loom model checker (see
+//! `tests/bells_loom.rs` in the repository).
 //!
 //! # Drops
 //!
@@ -84,45 +133,6 @@
 //! frees it: it is dropped on the control side, never on the audio thread (a
 //! debug build panics otherwise, as [`ControlDrop`] does for any such handle).
 //!
-//! # Example
-//!
-//! ```
-//! use std::pin::pin;
-//! use std::sync::Arc;
-//! use std::task::{Context, Poll, Wake, Waker};
-//! use std::thread;
-//!
-//! use tutti_rt_bells::Bells;
-//!
-//! /// A waker that unparks the thread blocked on the future.
-//! struct Unpark(thread::Thread);
-//!
-//! impl Wake for Unpark {
-//!     fn wake(self: Arc<Self>) {
-//!         self.0.unpark();
-//!     }
-//! }
-//!
-//! // The tick is a loop the caller runs on a thread of its own.
-//! let (bells, tick) = Bells::new();
-//! let tick = thread::spawn(move || tick.expect("this target can start a thread").run());
-//! let (bell, mut listener) = bells.bell();
-//!
-//! // The audio thread rings; it never touches the waker.
-//! let audio = thread::spawn(move || bell.ring());
-//!
-//! // A future waits for the ring (a real program awaits it on an executor).
-//! let waker = Waker::from(Arc::new(Unpark(thread::current())));
-//! let mut cx = Context::from_waker(&waker);
-//! let mut rung = pin!(listener.rung());
-//! while rung.as_mut().poll(&mut cx) == Poll::Pending {
-//!     thread::park();
-//! }
-//!
-//! audio.join().unwrap();
-//! drop(bells); // ends the tick
-//! tick.join().unwrap();
-//! ```
 
 #![forbid(unsafe_code)]
 
@@ -213,7 +223,7 @@ impl Shared {
     /// The pass at shutdown: take the waker of every live bell, waking a rung
     /// bell's and dropping an unrung one's unwoken, so no stored waker
     /// outlives the set. Call it after `shut` is set; the fence pairs with a
-    /// wait poll's (see "Shutdown" in the crate docs). Wakes and drops
+    /// wait poll's (see "Shutdown" in the crate docs's implementation notes). Wakes and drops
     /// outside every lock.
     fn last_pass(&self) {
         fence(Ordering::SeqCst);
@@ -230,8 +240,10 @@ impl Shared {
     }
 }
 
-/// The control-side set of bells: one per application, and the tick that wakes
-/// their futures. See the crate docs.
+/// A set of bells that share one tick.
+///
+/// Create one `Bells` per program and open bells with [`Bells::bell`]. Dropping
+/// it ends the tick.
 ///
 /// Dropping it shuts the set: the [`Tick`] (or, with no tick, the drop
 /// itself) runs the last pass, and [`Tick::run`] returns. A bell rung before
@@ -255,23 +267,65 @@ impl Bells {
         (shared, parker)
     }
 
-    /// A new bell in the set: the ring side for the audio thread and the wait
-    /// side for the control-side future.
+    /// Creates a bell in the set: the [`Bell`] to ring from the audio thread
+    /// and the [`Listener`] a control thread's future waits on.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_bells::Bells;
+    ///
+    /// let (bells, _tick) = Bells::new();
+    /// let (bell, _listener) = bells.bell();
+    /// bell.ring();
+    /// ```
     pub fn bell(&self) -> (Bell, Listener) {
         self.handle().bell()
     }
 
-    /// A handle that makes bells in this set without owning it: the part of
-    /// the part of an application that opens bells holds one, the set stays with its owner.
+    /// Returns a handle that can create bells in this set without owning it.
+    ///
+    /// Give a handle to code that only needs to open new bells; the [`Bells`]
+    /// itself stays with the code that decides when the set shuts down.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_bells::Bells;
+    ///
+    /// let (bells, _tick) = Bells::new();
+    /// let handle = bells.handle();
+    /// let (bell, _listener) = handle.bell();
+    /// bell.ring();
+    /// ```
     pub fn handle(&self) -> BellsHandle {
         BellsHandle {
             shared: Arc::clone(&self.shared),
         }
     }
 
-    /// Runs one pass where [`Bells::new`] returned no [`Tick`] (wasm), and does nothing
-    /// where it has one: call it unconditionally, once per frame. It wakes the
-    /// waker of every rung bell that has one.
+    /// Wakes the waiting future of every rung bell, on the calling thread.
+    ///
+    /// Call it where [`Bells::new`] returned no [`Tick`] (`wasm32`), for
+    /// example once per frame. Where a `Tick` runs it does nothing, so you can
+    /// call it unconditionally.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::future::Future;
+    /// use std::pin::pin;
+    /// use std::task::{Context, Poll, Waker};
+    /// use tutti_rt_bells::Bells;
+    ///
+    /// let (bells, _tick) = Bells::new();
+    /// let (bell, mut listener) = bells.bell();
+    /// let mut cx = Context::from_waker(Waker::noop());
+    /// assert_eq!(pin!(listener.rung()).poll(&mut cx), Poll::Pending);
+    /// bell.ring();
+    /// bells.tick(); // a no-op where a `Tick` thread runs
+    /// assert_eq!(pin!(listener.rung()).poll(&mut cx), Poll::Ready(()));
+    /// ```
     pub fn tick(&self) {
         tick::inline_pass(&self.shared);
     }
@@ -288,10 +342,11 @@ pub struct BellsHandle {
 }
 
 impl BellsHandle {
-    /// A new bell in the set ([`Bells::bell`]). It forgets the bells whose both
-    /// sides are gone first, as a pass does: a ring nobody waits on runs no
-    /// pass, so the set stays as large as its live bells only if the make does
-    /// this too.
+    /// Creates a bell in the set (see [`Bells::bell`]).
+    ///
+    /// Before it adds the new bell it drops the set's entries for bells whose
+    /// [`Bell`] and [`Listener`] have both been dropped, so the set's size
+    /// follows the number of live bells.
     pub fn bell(&self) -> (Bell, Listener) {
         let state = Arc::new(State {
             rung: AtomicBool::new(false),
@@ -350,12 +405,12 @@ impl std::fmt::Debug for Bells {
     }
 }
 
-/// The ring side of a bell, held by the audio thread. Made by [`Bells::bell`].
+/// The half of a bell that you ring, from the audio thread. Made by
+/// [`Bells::bell`].
 ///
-/// `Clone`, `Send` and `Sync`; every clone rings the same bell. It holds an
-/// `Arc` of the bell's state, so the last clone to drop frees it: that drop
-/// is on the control side, never on the audio thread (a debug build panics
-/// otherwise).
+/// `Clone`, `Send` and `Sync`; every clone rings the same bell. Drop it on a
+/// control thread: dropping the last clone frees memory, and a debug build
+/// panics if that happens on the audio thread.
 #[must_use]
 pub struct Bell {
     _control: ControlDrop<Bell>,
@@ -364,10 +419,28 @@ pub struct Bell {
 }
 
 impl Bell {
-    /// Ring: set the bell's flag, and unpark the tick if a future is waiting on
-    /// the bell. Real-time safe: a swap, a fence and a load, plus a futex wake
-    /// when a future waits and the tick is parked (the wake-up, never a wait on
-    /// it). It never allocates, locks, waits or touches a `Waker`.
+    /// Rings the bell.
+    ///
+    /// It does not allocate, lock or wait, and it never touches a `Waker`. When
+    /// a future is waiting it also wakes the tick thread, which is one system
+    /// call (a futex wake on Linux) that does not block.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::future::Future;
+    /// use std::pin::pin;
+    /// use std::task::{Context, Poll, Waker};
+    /// use tutti_rt_bells::Bells;
+    ///
+    /// let (bells, _tick) = Bells::new();
+    /// let (bell, mut listener) = bells.bell();
+    /// bell.ring();
+    /// bell.ring(); // two rings before the future resolves count once
+    /// let mut cx = Context::from_waker(Waker::noop());
+    /// assert_eq!(pin!(listener.rung()).poll(&mut cx), Poll::Ready(()));
+    /// assert_eq!(pin!(listener.rung()).poll(&mut cx), Poll::Pending);
+    /// ```
     #[inline]
     pub fn ring(&self) {
         self.state.rung.swap(true, Ordering::Release);
@@ -390,7 +463,7 @@ impl Clone for Bell {
     }
 }
 
-/// The wait side of a bell, held by the control-side future. Made by
+/// The half of a bell that a control thread's future waits on. Made by
 /// [`Bells::bell`]; not `Clone`, so one future waits on a bell.
 #[must_use]
 pub struct Listener {
@@ -419,7 +492,7 @@ impl Listener {
         std::future::poll_fn(|cx| self.poll_rung(cx))
     }
 
-    /// The wait poll of the crate docs.
+    /// The wait poll of the protocol in the crate docs.
     fn poll_rung(&self, cx: &mut Context<'_>) -> Poll<()> {
         let state = &*self.state;
         if state.rung.swap(false, Ordering::Acquire) {
