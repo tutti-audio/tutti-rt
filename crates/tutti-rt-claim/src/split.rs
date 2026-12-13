@@ -335,7 +335,7 @@ impl<T> Drop for ClaimedRun<'_, T> {
 /// # Examples
 ///
 /// ```
-/// use tutti_rt_claim::{ClaimTable, ClaimBuffer, Request, SplitRw};
+/// use tutti_rt_claim::{ClaimTable, ClaimBuffer, ChunkRequest, SplitRw};
 ///
 /// let mut table = ClaimTable::new(3);
 /// let held = ClaimBuffer::new(3);
@@ -348,7 +348,7 @@ impl<T> Drop for ClaimedRun<'_, T> {
 ///
 /// // Several chunks at once: read chunk 0, write chunk 2 (sorted by chunk).
 /// let mut sum = 0;
-/// view.split(&[Request::read(0, ()), Request::write(2, ())], |(), chunk| {
+/// view.split(&[ChunkRequest::read(0, ()), ChunkRequest::write(2, ())], |(), chunk| {
 ///     match chunk {
 ///         tutti_rt_claim::Chunk::Read(c) => sum += c.iter().sum::<u32>(),
 ///         tutti_rt_claim::Chunk::Write(c) => c.fill(sum),
@@ -605,7 +605,7 @@ impl<'v, T> RwView<'v, T> {
         self.try_get_mut(i).unwrap_or_else(|e| panic!("{e}"))
     }
 
-    /// Borrows several chunks at once: each [`Request`] is claimed as a write or
+    /// Borrows several chunks at once: each [`ChunkRequest`] is claimed as a write or
     /// a read as the request says, and handed to `f` with its tag as a
     /// [`Chunk::Write`] or [`Chunk::Read`].
     ///
@@ -615,7 +615,7 @@ impl<'v, T> RwView<'v, T> {
     /// # Examples
     ///
     /// ```
-    /// use tutti_rt_claim::{Chunk, ClaimTable, ClaimBuffer, Request, SplitRw};
+    /// use tutti_rt_claim::{Chunk, ClaimTable, ClaimBuffer, ChunkRequest, SplitRw};
     ///
     /// let mut table = ClaimTable::new(2);
     /// let held = ClaimBuffer::new(2);
@@ -625,7 +625,7 @@ impl<'v, T> RwView<'v, T> {
     ///
     /// // Copy chunk 0 into chunk 1: a read and a write at once.
     /// let mut source = [0; 2];
-    /// view.split(&[Request::read(0, 0), Request::write(1, 1)], |tag, chunk| match chunk {
+    /// view.split(&[ChunkRequest::read(0, 0), ChunkRequest::write(1, 1)], |tag, chunk| match chunk {
     ///     Chunk::Read(c) => source.copy_from_slice(c),
     ///     Chunk::Write(c) => {
     ///         assert_eq!(tag, 1);
@@ -646,7 +646,7 @@ impl<'v, T> RwView<'v, T> {
     #[track_caller]
     pub fn split<'s, R: Copy>(
         &'s mut self,
-        requests: &[Request<R>],
+        requests: &[ChunkRequest<R>],
         mut f: impl FnMut(R, Chunk<'s, T>),
     ) {
         let split = self.split;
@@ -654,7 +654,7 @@ impl<'v, T> RwView<'v, T> {
         // request on one chunk next to each other, so adjacent pairs cover
         // them all.
         let mut prev: Option<(usize, Access)> = None;
-        for &Request {
+        for &ChunkRequest {
             chunk: i,
             access,
             tag,
@@ -713,7 +713,7 @@ impl<'v, T> RwView<'v, T> {
     }
 }
 
-/// How a [`Request`] takes its chunk.
+/// How a [`ChunkRequest`] takes its chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Access {
     /// A shared claim: any number of views read the chunk at once.
@@ -723,15 +723,15 @@ enum Access {
 }
 
 /// A request for one chunk in [`RwView::split`], with a `tag` that comes back
-/// with the chunk. Build it with [`Request::read`] or [`Request::write`].
+/// with the chunk. Build it with [`ChunkRequest::read`] or [`ChunkRequest::write`].
 #[derive(Clone, Copy, Debug)]
-pub struct Request<R> {
+pub struct ChunkRequest<R> {
     chunk: usize,
     access: Access,
     tag: R,
 }
 
-impl<R> Request<R> {
+impl<R> ChunkRequest<R> {
     /// A read of chunk `chunk`, handed back as [`Chunk::Read`] with `tag`.
     pub fn read(chunk: usize, tag: R) -> Self {
         Self {
