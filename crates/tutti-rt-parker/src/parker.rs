@@ -96,11 +96,11 @@ impl Unparker {
         self.unpark_after_fence()
     }
 
-    /// Wakes up to `n` parked threads from `unparkers`, with one fence for the
-    /// whole call. Returns how many were woken.
+    /// Wakes the first `n` parkers in `unparkers` that are parked, with one
+    /// fence for the whole call. Returns how many were woken.
     ///
     /// It goes through `unparkers` in order and skips parkers that are awake, so
-    /// it is not the first `n` of them. Calling [`unpark`](Self::unpark) `n`
+    /// fewer than `n` wake when fewer are parked. Calling [`unpark`](Self::unpark) `n`
     /// times issues one fence each; with `n == 0` this issues none. The same
     /// rules as `unpark` apply: call it after the write the parkers' closures
     /// read.
