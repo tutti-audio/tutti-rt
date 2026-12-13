@@ -15,8 +15,7 @@ fields are compile errors that name the type and the reason.
 
 ## Example
 
-```rust,ignore
-// Marked `ignore`: this crate cannot depend on its parent, whose doctests run the same code.
+```rust
 use tutti_rt_atomic_cell::{AtomicCell, AtomicWord};
 
 #[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]

@@ -404,6 +404,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+ "tutti-rt-atomic-cell",
 ]
 
 [[package]]
@@ -473,6 +474,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+ "tutti-rt-id",
 ]
 
 [[package]]

@@ -20,3 +20,7 @@ workspace = true
 syn = { version = "2.0.87", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }
 quote = "1.0.37"
 proc-macro2 = "1.0.83"
+
+[dev-dependencies]
+# The doctests use the derive through its parent. Path only: cargo drops it on publish.
+tutti-rt-atomic-cell = { path = "../tutti-rt-atomic-cell" }

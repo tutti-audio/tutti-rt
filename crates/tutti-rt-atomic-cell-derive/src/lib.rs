@@ -1,6 +1,8 @@
-//! `#[derive(AtomicWord)]` for `tutti-rt-atomic-cell`, which re-exports it.
+//! A derive macro for `tutti_rt_atomic_cell::AtomicWord`.
 //!
-//! The code it writes names `::tutti_rt_atomic_cell` and `::core` only.
+//! Depend on `tutti-rt-atomic-cell` and use `tutti_rt_atomic_cell::AtomicWord`,
+//! which re-exports the derive beside the trait. This crate cannot be used on
+//! its own: the code it writes names `::tutti_rt_atomic_cell` and `::core` only.
 #![forbid(unsafe_code)]
 
 use proc_macro::TokenStream;
@@ -11,11 +13,30 @@ use syn::{Data, DeriveInput, Fields, spanned::Spanned};
 /// Implements `tutti_rt_atomic_cell::AtomicWord` for a fieldless enum.
 ///
 /// The word is the variant's discriminant, so explicit discriminants are kept and a word
-/// that is no variant's discriminant decodes to `None`. The enum must be `Copy`. The
-/// variant list is read from the enum, so it is written once.
+/// that is no variant's discriminant decodes to `None`. The enum must be `Copy`.
 ///
 /// A struct, a union, a generic enum, an empty enum and a variant with fields are
 /// compile errors that name the type and the reason.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_rt_atomic_cell::{AtomicCell, AtomicWord};
+///
+/// #[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]
+/// enum Mode {
+///     Off,
+///     On = 5,
+/// }
+///
+/// assert_eq!(Mode::On.to_word(), 5);
+/// assert_eq!(Mode::from_word(0), Some(Mode::Off));
+/// assert_eq!(Mode::from_word(1), None);
+///
+/// let mode = AtomicCell::new(Mode::Off);
+/// mode.store(Mode::On);
+/// assert_eq!(mode.load(), Mode::On);
+/// ```
 #[proc_macro_derive(AtomicWord)]
 pub fn derive_atomic_word(input: TokenStream) -> TokenStream {
     expand(input.into())
@@ -92,3 +113,7 @@ fn fieldless_variants<'a>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

@@ -1,21 +1,26 @@
-//! [`AtomicCell`]: a value that is one word by its encoding (a mode, a switch
-//! set, a pair of counts), stored whole in one atomic, and
-//! `#[derive(AtomicWord)]`, the encoding of a fieldless enum. Also [`Count`],
-//! the encoding of a value counted in tallies, which a counter holds.
+//! Store a small value in a single atomic word.
 //!
-//! `no_std`, with no allocation: a crate of value types can implement
-//! [`AtomicWord`] and [`Count`] for its own types without std.
+//! An [`AtomicCell<T>`] holds any `T: AtomicWord`, a type that converts to and
+//! from a `u64`, such as a fieldless enum (`#[derive(AtomicWord)]`) or a pair of
+//! `u32`. A thread that stores a value and a thread that loads it never see half
+//! of an update: a `load` returns a value that one `store` wrote, never fields
+//! of two. The crate also defines [`Count`], the trait a counter uses to hold a
+//! count made of one or more `u64` totals.
 //!
-//! A cell is stored by its encoding: [`AtomicWord::to_word`] writes the word and
-//! [`AtomicWord::from_word`] reads it back, so a load returns a value one store
-//! wrote, never fields of two. A `loom` model
-//! checks the shipped code.
+//! The crate is `no_std` and never allocates, so a crate of value types can
+//! implement [`AtomicWord`] and [`Count`] for its own types without std.
+//! `AtomicWord` is implemented here for `()` and `[u32; 2]`. A bare number is a
+//! std atomic (`AtomicU64`, `AtomicBool`), or the `atomic_float` crate's for a
+//! float.
 //!
-//! `AtomicWord` is implemented here for `()` and `[u32; 2]`; a crate implements it
-//! for its own types. A bare number is a std atomic (`AtomicU64`, `AtomicBool`),
-//! or the `atomic_float` crate's for a float.
+//! Two terms recur in these crates. The **audio thread** is the thread a sound
+//! driver calls to fill each buffer. It has a deadline of a few milliseconds, so
+//! code that runs on it must not allocate, free memory, take a lock or wait for
+//! another thread. A **control thread** is any other thread (a UI thread, a
+//! setup thread): it may do all of those. A **block** is one call of the audio
+//! callback.
 //!
-//! # Example
+//! # Examples
 //!
 //! ```
 //! use std::sync::Arc;
@@ -100,13 +105,12 @@ pub trait AtomicWord: Copy {
     fn from_word(word: u64) -> Option<Self>;
 }
 
-/// One [`AtomicWord`] value in one atomic word: a control thread stores it, the
-/// audio thread reads it once per block.
+/// A value of type `T` stored in a single atomic word.
 ///
-/// Wait-free on both sides, no allocation: a `store` is one `Release` store and a
-/// `load` one `Acquire` load, and a `swap` one `AcqRel` exchange.
-/// A store lands at once: the next `load` on any thread that observes the
-/// store reads the new value, whole.
+/// `store` and `load` do not allocate, lock or wait, and `load` returns a value
+/// that some `store` wrote, never a mix of two. A `store` is one `Release`
+/// store, a `load` one `Acquire` load and a `swap` one `AcqRel` exchange. A
+/// `load` that sees a `store` returns the whole value that `store` wrote.
 ///
 /// `load` is total. Every write goes through [`AtomicWord::to_word`], and `new`
 /// and `store` assert (on the control side, naming the type) that the word they
@@ -146,11 +150,20 @@ impl<T: AtomicWord> AtomicCell<T> {
         word
     }
 
-    /// A cell holding `value`.
+    /// Creates a cell holding `value`.
     ///
     /// # Panics
     ///
     /// When `T`'s [`AtomicWord`] impl does not decode its own encoding.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_atomic_cell::AtomicCell;
+    ///
+    /// let cell = AtomicCell::new([1_u32, 2]);
+    /// assert_eq!(cell.load(), [1, 2]);
+    /// ```
     #[must_use]
     #[track_caller]
     pub fn new(value: T) -> Self {
@@ -160,38 +173,71 @@ impl<T: AtomicWord> AtomicCell<T> {
         }
     }
 
-    /// Replaces the value. Wait-free.
+    /// Replaces the value. Does not allocate, lock or wait.
     ///
     /// # Panics
     ///
     /// When `T`'s [`AtomicWord`] impl does not decode its own encoding.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_atomic_cell::AtomicCell;
+    ///
+    /// let cell = AtomicCell::new([0_u32, 0]);
+    /// cell.store([3, 4]);
+    /// assert_eq!(cell.load(), [3, 4]);
+    /// ```
     #[inline]
     #[track_caller]
     pub fn store(&self, value: T) {
         self.word.store(Self::encode(value), Ordering::Release);
     }
 
-    /// Replaces the value and returns the one it replaced, in one atomic step:
-    /// a store from another thread lands before or after it, never between the
-    /// read and the write, so a taker that swaps in an empty value loses no
-    /// request. Wait-free.
+    /// Stores `value` and returns the value it replaced, as one atomic step.
+    ///
+    /// No `store` from another thread can fall between the read and the write,
+    /// so a thread that swaps in an "empty" value sees every value stored
+    /// before the swap and loses none. Does not allocate, lock or wait.
     ///
     /// # Panics
     ///
     /// When `T`'s [`AtomicWord`] impl does not decode its own encoding.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_atomic_cell::{AtomicCell, AtomicWord};
+    ///
+    /// #[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]
+    /// enum Mode { Off, On }
+    ///
+    /// let mode = AtomicCell::new(Mode::On);
+    /// assert_eq!(mode.swap(Mode::Off), Mode::On);
+    /// assert_eq!(mode.load(), Mode::Off);
+    /// ```
     #[inline]
     #[track_caller]
     pub fn swap(&self, value: T) -> T {
         Self::decode(self.word.swap(Self::encode(value), Ordering::AcqRel))
     }
 
-    /// The value, as one `store` left it. Wait-free.
+    /// Returns the value as one `store` left it. Does not allocate, lock or
+    /// wait.
     ///
     /// # Panics
     ///
-    /// Never, for an impl that holds the [`AtomicWord`] contract: the cell
-    /// holds only a word `new` or `store` checked decodes. An impure impl that
-    /// stops decoding its own word panics here, at the read.
+    /// Only for an impl that breaks the [`AtomicWord`] contract: the cell holds
+    /// only words that `new` or `store` checked decode, so an impl that stops
+    /// decoding its own word panics here, at the read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_atomic_cell::AtomicCell;
+    ///
+    /// assert_eq!(AtomicCell::new(()).load(), ());
+    /// ```
     #[inline]
     pub fn load(&self) -> T {
         Self::decode(self.word.load(Ordering::Acquire))
@@ -205,8 +251,9 @@ impl<T: AtomicWord> AtomicCell<T> {
     }
 }
 
-/// The one value, as word `0`: a cell with nothing to say (a handoff that
-/// recalls for no stated reason).
+/// The unit value, encoded as the word `0`. An `AtomicCell<()>` stores nothing;
+/// it is useful as a placeholder where a generic parameter wants an
+/// `AtomicWord`.
 impl AtomicWord for () {
     fn to_word(self) -> u64 {
         0
@@ -244,17 +291,18 @@ mod tests;
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
-/// A [`Count`]'s tallies: `[u64; N]` with `N >= 1`, and nothing else. Sealed,
-/// so a count's width is fixed by its type and a counter's cells always
-/// match it.
+/// The array type `[u64; N]` (with `N >= 1`) that holds a [`Count`]'s totals.
+///
+/// You cannot implement this trait; it exists so that `Count::Words` can be
+/// named.
 pub trait Words: words::Sealed + Copy {
-    /// The number of tallies: `N`, a compile error when `N` is 0.
+    /// The number of totals: `N`, a compile error when `N` is 0.
     const LEN: usize;
-    /// All tallies zero.
+    /// All totals zero.
     fn zeroed() -> Self;
-    /// The tallies as a slice of `LEN` words.
+    /// The totals as a slice of `LEN` words.
     fn as_slice(&self) -> &[u64];
-    /// The tallies as a mutable slice of `LEN` words.
+    /// The totals as a mutable slice of `LEN` words.
     fn as_mut_slice(&mut self) -> &mut [u64];
 }
 
@@ -282,30 +330,53 @@ impl<const N: usize> Words for [u64; N] {
     }
 }
 
-/// A quantity counted in one or several whole-number tallies: the value a
-/// counter (`tutti_rt_gauge::Counter`, `Tally`) holds, encoded as words.
+/// A count made of one or more `u64` totals, so that an atomic counter can
+/// store it.
 ///
-/// A value is a fixed array of words, one per tally ([`Words`](Self::Words),
-/// `[u64; N]`). A counter keeps one atomic per word and adds word by word,
-/// each saturating at `u64::MAX` on its own, so a carry never crosses from
-/// one tally to the next. `from_words(u.to_words()) == u`.
+/// [`to_words`](Self::to_words) splits the value into its totals and
+/// [`from_words`](Self::from_words) rebuilds it, so
+/// `from_words(u.to_words()) == u`. A counter keeps one atomic per total and
+/// adds each total separately, saturating it at `u64::MAX`, so a carry never
+/// crosses from one total to the next. The `tutti-rt-gauge` crate's `Counter`
+/// and `Tally` hold a `Count`.
 ///
-/// The tallies are independent: each only grows, but a reader that races the
-/// writer may read word 0 at one instant and word 1 at a later one. A quantity whose words must agree at an instant is not
-/// a `Count`.
+/// Each total only grows. A reader that runs at the same time as an add may see
+/// the first total from before the add and the second from after it. If your
+/// totals must agree at one instant, do not use `Count`.
 ///
-/// The owner of a measurement implements it for the type that names what is
-/// counted (a count of events, of frames), so a counter of it reads back that
-/// type and not a bare number.
+/// Implement it for a newtype to get a typed counter (`Counter<Dropped>`)
+/// rather than a bare number. It is implemented for `u64`.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_rt_atomic_cell::Count;
+///
+/// #[derive(Clone, Copy, Debug, PartialEq)]
+/// struct Dropped(u64);
+///
+/// impl Count for Dropped {
+///     type Words = [u64; 1];
+///     fn to_words(self) -> [u64; 1] {
+///         [self.0]
+///     }
+///     fn from_words([total]: [u64; 1]) -> Self {
+///         Dropped(total)
+///     }
+/// }
+///
+/// assert_eq!(Dropped::from_words(Dropped(7).to_words()), Dropped(7));
+/// ```
 pub trait Count: Copy + Send + 'static {
-    /// The tallies: `[u64; N]`, one word per tally.
+    /// The totals: `[u64; N]`, one word per total.
     type Words: Words;
-    /// The value as its tallies.
+    /// Returns the value as its totals.
     fn to_words(self) -> Self::Words;
-    /// The value whose tallies `to_words` returned.
+    /// Returns the value whose totals `to_words` returned.
     fn from_words(words: Self::Words) -> Self;
 }
 
+/// A bare `u64` is a count of one total.
 impl Count for u64 {
     type Words = [u64; 1];
     #[inline]
