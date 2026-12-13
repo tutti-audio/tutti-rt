@@ -23,7 +23,7 @@
 
 use loom::cell::UnsafeCell;
 use loom::thread;
-use tutti_rt_claim::{ClaimTable, Held, SplitMut, SplitRw};
+use tutti_rt_claim::{ClaimTable, ClaimBuffer, SplitMut, SplitRw};
 
 struct Elem(UnsafeCell<u32>);
 
@@ -59,13 +59,13 @@ fn a_write_is_seen_by_the_next_reader() {
         let table = leak(ClaimTable::new(2));
         let split: &'static SplitRw<'static, Elem> = leak(SplitRw::new(data, 1, table));
         let w = thread::spawn(move || {
-            let held = Held::new(2);
+            let held = ClaimBuffer::new(2);
             let mut v = split.view(&held);
             if let Ok(c) = v.try_get_mut(0) {
                 c[0].bump();
             }
         });
-        let held = Held::new(2);
+        let held = ClaimBuffer::new(2);
         let got = {
             let v = split.view(&held);
             v.try_get(0).ok().map(|c| c[0].read())
@@ -118,13 +118,13 @@ fn an_upgrade_excludes_another_reader() {
         let table = leak(ClaimTable::new(1));
         let split: &'static SplitRw<'static, Elem> = leak(SplitRw::new(data, 1, table));
         let r = thread::spawn(move || {
-            let held = Held::new(1);
+            let held = ClaimBuffer::new(1);
             let v = split.view(&held);
             if let Ok(c) = v.try_get(0) {
                 assert!(c[0].read() <= 1);
             }
         });
-        let held = Held::new(1);
+        let held = ClaimBuffer::new(1);
         let mut v = split.view(&held);
         if v.try_get(0).is_ok()
             && let Ok(c) = v.try_get_mut(0)
@@ -147,7 +147,7 @@ fn a_refused_upgrade_keeps_its_claim_and_leaves_the_word_free() {
         let table = leak(ClaimTable::new(1));
         let split: &'static SplitRw<'static, Elem> = leak(SplitRw::new(data, 1, table));
         let t = thread::spawn(move || {
-            let held = Held::new(1);
+            let held = ClaimBuffer::new(1);
             let mut v = split.view(&held);
             if v.try_get(0).is_err() {
                 return 0;
@@ -163,7 +163,7 @@ fn a_refused_upgrade_keeps_its_claim_and_leaves_the_word_free() {
                 }
             }
         });
-        let held = Held::new(1);
+        let held = ClaimBuffer::new(1);
         let mine = {
             let mut v = split.view(&held);
             if v.try_get(0).is_err() {
@@ -194,11 +194,11 @@ fn a_refused_reader_never_refuses_a_later_writer() {
         let data: &'static mut [Elem] = leak([Elem::new()]);
         let table = leak(ClaimTable::new(1));
         let split: &'static SplitRw<'static, Elem> = leak(SplitRw::new(data, 1, table));
-        let held = Held::new(1);
+        let held = ClaimBuffer::new(1);
         let mut writer = split.view(&held);
         writer.try_get_mut(0).expect("a new split is free")[0].bump();
         let reader = thread::spawn(move || {
-            let held = Held::new(1);
+            let held = ClaimBuffer::new(1);
             let v = split.view(&held);
             let refused = v.try_get(0).is_err();
             std::mem::forget(v);

@@ -335,10 +335,10 @@ impl<T> Drop for ClaimedRun<'_, T> {
 /// # Examples
 ///
 /// ```
-/// use tutti_rt_claim::{ClaimTable, Held, Request, SplitRw};
+/// use tutti_rt_claim::{ClaimTable, ClaimBuffer, Request, SplitRw};
 ///
 /// let mut table = ClaimTable::new(3);
-/// let held = Held::new(3);
+/// let held = ClaimBuffer::new(3);
 /// let mut samples = [1_u32, 2, 3, 4, 5, 6]; // three chunks of two
 /// let split = SplitRw::new(&mut samples, 2, &mut table);
 ///
@@ -405,7 +405,7 @@ impl<'a, T> SplitRw<'a, T> {
     /// # Panics
     ///
     /// If `held` is already in use by another live view.
-    pub fn view<'v>(&'v self, held: &'v Held) -> RwView<'v, T> {
+    pub fn view<'v>(&'v self, held: &'v ClaimBuffer) -> RwView<'v, T> {
         // Two live views on one list would each find the other's claims and
         // hand out a second reference to a chunk the first holds.
         assert!(
@@ -431,16 +431,16 @@ impl<'a, T> SplitRw<'a, T> {
 ///
 /// Create it on a control thread with room for the most claims one view will
 /// hold; a view that would exceed it panics. Because the room is allocated here,
-/// a view never allocates. One `Held` serves one view at a time and cannot be
+/// a view never allocates. One `ClaimBuffer` serves one view at a time and cannot be
 /// shared between threads.
-pub struct Held {
+pub struct ClaimBuffer {
     entries: Box<[Cell<u32>]>,
     len: Cell<usize>,
     /// A view is using it.
     in_use: Cell<bool>,
 }
 
-impl Held {
+impl ClaimBuffer {
     /// Creates a buffer with room for `capacity` claims at once. Allocates.
     #[must_use]
     pub fn new(capacity: usize) -> Self {
@@ -452,9 +452,9 @@ impl Held {
     }
 }
 
-impl std::fmt::Debug for Held {
+impl std::fmt::Debug for ClaimBuffer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Held")
+        f.debug_struct("ClaimBuffer")
             .field("capacity", &self.entries.len())
             .field("len", &self.len.get())
             .finish()
@@ -470,16 +470,16 @@ impl std::fmt::Debug for Held {
 /// touches it and released when the view drops; a chunk the view already holds
 /// is not claimed again.
 ///
-/// It is neither `Send` nor `Sync`, because it records its claims in a [`Held`]
+/// It is neither `Send` nor `Sync`, because it records its claims in a [`ClaimBuffer`]
 /// that belongs to one thread.
 #[derive(Debug)]
 #[must_use = "its claims are released when it drops"]
 pub struct RwView<'v, T> {
     split: &'v SplitRw<'v, T>,
-    held: &'v Held,
+    held: &'v ClaimBuffer,
 }
 
-/// An entry's mode bit in [`Held`].
+/// An entry's mode bit in [`ClaimBuffer`].
 const HELD_WRITE: u32 = 1 << 31;
 
 impl<'v, T> RwView<'v, T> {
@@ -491,7 +491,7 @@ impl<'v, T> RwView<'v, T> {
     }
 
     /// Panic unless the view has room for one more claim. Called before a
-    /// claim is taken, so a full `Held` never leaves a claim with no entry.
+    /// claim is taken, so a full `ClaimBuffer` never leaves a claim with no entry.
     fn ensure_room(&self) {
         assert!(
             self.held.len.get() < self.held.entries.len(),
@@ -553,7 +553,7 @@ impl<'v, T> RwView<'v, T> {
     /// # Panics
     ///
     /// If `i` is out of range, or the view already holds as many claims as
-    /// its [`Held`] has room for.
+    /// its [`ClaimBuffer`] has room for.
     #[inline]
     pub fn try_get(&self, i: usize) -> Result<&[T], ClaimConflict> {
         self.acquire_read(i)?;
@@ -615,10 +615,10 @@ impl<'v, T> RwView<'v, T> {
     /// # Examples
     ///
     /// ```
-    /// use tutti_rt_claim::{Chunk, ClaimTable, Held, Request, SplitRw};
+    /// use tutti_rt_claim::{Chunk, ClaimTable, ClaimBuffer, Request, SplitRw};
     ///
     /// let mut table = ClaimTable::new(2);
-    /// let held = Held::new(2);
+    /// let held = ClaimBuffer::new(2);
     /// let mut data = [1_u32, 2, 3, 4];
     /// let split = SplitRw::new(&mut data, 2, &mut table);
     /// let mut view = split.view(&held);
@@ -641,7 +641,7 @@ impl<'v, T> RwView<'v, T> {
     ///
     /// If `requests` is unsorted, a written chunk appears twice or is also
     /// read (never an aliased reference), or on a [`ClaimConflict`], an
-    /// out-of-range chunk or a full [`Held`]. Requests are handled in order,
+    /// out-of-range chunk or a full [`ClaimBuffer`]. Requests are handled in order,
     /// so `f` has already run for the requests before the one that panics.
     #[track_caller]
     pub fn split<'s, R: Copy>(

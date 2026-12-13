@@ -42,7 +42,7 @@ fn views_share_reads_and_exclude_writes() {
     let mut v = [0u8; 8];
     let mut t = ClaimTable::new(4);
     let s = SplitRw::new(&mut v, 2, &mut t);
-    let (h1, h2) = (Held::new(4), Held::new(4));
+    let (h1, h2) = (ClaimBuffer::new(4), ClaimBuffer::new(4));
     let mut a = s.view(&h1);
     let b = s.view(&h2);
     assert_eq!(a.get(0).len(), 2);
@@ -57,14 +57,14 @@ fn views_share_reads_and_exclude_writes() {
     assert_eq!(b.get(0), &[5, 0]);
 }
 
-/// One `Held` backs one live view at a time.
+/// One `ClaimBuffer` backs one live view at a time.
 #[test]
 #[should_panic(expected = "already in use")]
 fn a_held_list_backs_one_view_at_a_time() {
     let mut v = [0u8; 2];
     let mut t = ClaimTable::new(2);
     let s = SplitRw::new(&mut v, 1, &mut t);
-    let h = Held::new(2);
+    let h = ClaimBuffer::new(2);
     let mut a = s.view(&h);
     let _x = a.get_mut(0);
     let mut b = s.view(&h);
@@ -78,7 +78,7 @@ fn split_refuses_a_write_that_aliases() {
     let mut v = [0u8; 4];
     let mut t = ClaimTable::new(4);
     let s = SplitRw::new(&mut v, 1, &mut t);
-    let h = Held::new(4);
+    let h = ClaimBuffer::new(4);
     let mut view = s.view(&h);
     view.split(&[Request::write(1, ()), Request::read(1, ())], |(), _| {});
 }
@@ -90,7 +90,7 @@ fn split_shares_reads_and_refuses_a_write_after_a_read() {
     let mut v = [0u8; 2];
     let mut t = ClaimTable::new(2);
     let s = SplitRw::new(&mut v, 1, &mut t);
-    let h = Held::new(2);
+    let h = ClaimBuffer::new(2);
     let mut view = s.view(&h);
     let mut reads = 0;
     view.split(&[Request::read(0, ()), Request::read(0, ())], |(), c| {
@@ -117,19 +117,19 @@ fn split_refuses_unsorted_requests() {
     let mut v = [0u8; 2];
     let mut t = ClaimTable::new(2);
     let s = SplitRw::new(&mut v, 1, &mut t);
-    let h = Held::new(2);
+    let h = ClaimBuffer::new(2);
     let mut view = s.view(&h);
     view.split(&[Request::read(1, ()), Request::read(0, ())], |(), _| {});
 }
 
-/// A full `Held` refuses a claim before taking it, so the panic leaves
+/// A full `ClaimBuffer` refuses a claim before taking it, so the panic leaves
 /// no claim behind with no entry to release it.
 #[test]
 fn a_full_held_leaves_no_claim_behind() {
     let mut v = [0u8; 2];
     let mut t = ClaimTable::new(2);
     let s = SplitRw::new(&mut v, 1, &mut t);
-    let h = Held::new(1);
+    let h = ClaimBuffer::new(1);
     let mut view = s.view(&h);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         view.split(&[Request::read(0, ()), Request::read(1, ())], |(), _| {});
@@ -140,14 +140,14 @@ fn a_full_held_leaves_no_claim_behind() {
     assert_eq!(view.try_get_mut(1).map(|c| c.len()), Ok(1));
 }
 
-/// The same for a write: a full `Held` refuses an exclusive claim before
+/// The same for a write: a full `ClaimBuffer` refuses an exclusive claim before
 /// taking it.
 #[test]
 fn a_full_held_leaves_no_write_claim_behind() {
     let mut v = [0u8; 2];
     let mut t = ClaimTable::new(2);
     let s = SplitRw::new(&mut v, 1, &mut t);
-    let h = Held::new(1);
+    let h = ClaimBuffer::new(1);
     let mut view = s.view(&h);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         view.split(&[Request::write(0, ()), Request::write(1, ())], |(), _| {});
@@ -164,7 +164,7 @@ fn split_hands_each_request_its_chunk() {
     let mut v = [0u8, 1, 2, 3];
     let mut t = ClaimTable::new(4);
     let s = SplitRw::new(&mut v, 1, &mut t);
-    let h = Held::new(4);
+    let h = ClaimBuffer::new(4);
     let mut view = s.view(&h);
     let mut seen = [0u8; 2];
     view.split(
