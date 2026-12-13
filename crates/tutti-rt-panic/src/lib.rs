@@ -1,32 +1,29 @@
-//! [`PanicTally`] and [`Fuse`]: the guards a body runs in when C, the OS or a
-//! plugin calls it, so a panic in it never unwinds into the caller's frames.
+//! Stop a Rust panic at the boundary where foreign code calls into Rust.
 //!
-//! A panic that unwinds out of an `extern "C"` function aborts the process,
-//! so a foreign callback's body runs inside one of these, and what the body's
-//! owner does after a panic chooses which:
+//! Unwinding out of an `extern "C"` function aborts the process, so the body of
+//! such a callback (one that C, the OS or a plugin calls) runs inside one of
+//! these guards. What the body's owner does after a panic chooses which:
 //!
-//! - [`PanicTally`]: the callback may run again, and each call stands alone (a
-//!   plugin calling a host callback). A panic answers the caller's fallback
-//!   and counts one.
-//! - [`Fuse`]: the owner stops after one panic, because what the body held may
-//!   be half-written (an input's inlet, a device's render). The first panic
-//!   blows the fuse and no later call runs its body. The fuse records nothing:
-//!   the call that blew it answers [`Fused::Panicked`], and the owner records the
-//!   panic in its own order (its cause before its latch).
+//! - [`PanicTally`] catches the panic, returns a fallback value and counts it.
+//!   Use it for a callback that may be called again and whose calls are
+//!   independent.
+//! - [`Fuse`] catches the first panic and then refuses to run the body again.
+//!   Use it for a callback whose captured state may be half-updated after a
+//!   panic. The fuse records nothing about the panic itself: the one call that
+//!   blew it returns [`Fused::Panicked`], and the caller should record the panic
+//!   (for example, store an error cause) before it raises any flag that other
+//!   threads act on.
 //!
-//! Both take `&self` and never unwind. What they add to a body that returns
-//! never waits, allocates or frees. A panic is the fault path: it allocates
-//! its payload before either guard sees it, and the guard drops the payload,
-//! freeing it on the calling thread, so a callback that panics again and again
-//! leaks nothing. A payload whose own drop panics is caught too, and that
-//! panic's payload dropped in turn; nothing unwinds out.
+//! Both take `&self` and never unwind. They add no allocation, lock or wait to a
+//! body that returns normally, so they are safe on the audio thread (the thread
+//! a sound driver calls to fill each buffer, which must not allocate, lock or
+//! wait). A panic itself allocates (its message) and runs the panic hook, which
+//! may print to standard error; the guard drops the payload on the calling
+//! thread, so a callback that panics again and again leaks nothing. A payload
+//! whose own drop panics is caught too; nothing unwinds out. A library installs
+//! no hook; an app that panics on its audio thread chooses its own.
 //!
-//! The panic hook runs on the panicking thread before either sees the panic:
-//! the default hook formats the message and writes it to stderr, which locks
-//! and may allocate. A library installs no hook; an app that panics on its
-//! audio thread chooses its own.
-//!
-//! # Example
+//! # Examples
 //!
 //! ```
 //! use tutti_rt_gauge::Tally;
@@ -56,12 +53,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tutti_rt_atomic_cell::Count;
 use tutti_rt_gauge::Tally;
 
-/// Runs a foreign callback's body that may be called again after a panic: a
-/// panic answers the fallback and counts one call. A callback whose owner
-/// stops after one panic runs in a [`Fuse`] instead.
+/// Runs a callback body that may be called again after a panic: a panic returns
+/// the fallback and adds one to a count. A callback whose owner stops after one
+/// panic runs in a [`Fuse`] instead.
 ///
-/// `C` is the count a panic adds to: a one-word [`Count`] (a count of calls),
-/// whose value `1` is added per contained panic.
+/// `C` is a counting type (see [`Count`]) such as `u64` with one total; each
+/// contained panic adds one to the shared [`Tally`].
 ///
 /// A panic's payload is dropped on the calling thread, a drop that panics
 /// included. The panic hook runs before the guard sees the panic, and the
@@ -87,14 +84,27 @@ impl<C: Count<Words = [u64; 1]>> std::fmt::Debug for PanicTally<C> {
 }
 
 impl<C: Count<Words = [u64; 1]>> PanicTally<C> {
-    /// A guard that counts each contained panic into `panics`.
+    /// Creates a guard that counts each contained panic into `panics`.
     #[must_use]
     pub fn new(panics: Tally<C>) -> Self {
         Self { panics }
     }
 
-    /// Runs `body` and answers its value. If it panics, the payload is
-    /// dropped, one call is counted and `fallback` is answered.
+    /// Runs `body` and returns its value. If it panics, the payload is dropped,
+    /// one is added to the count and `fallback` is returned.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_gauge::Tally;
+    /// use tutti_rt_panic::PanicTally;
+    ///
+    /// let panics = Tally::<u64>::new();
+    /// let guard = PanicTally::new(panics.clone());
+    /// assert_eq!(guard.run(0, || 5), 5);
+    /// assert_eq!(guard.run(0, || panic!("callback failed")), 0);
+    /// assert_eq!(panics.get(), 1);
+    /// ```
     pub fn run<R>(&self, fallback: R, body: impl FnOnce() -> R) -> R {
         match catch_unwind(AssertUnwindSafe(body)) {
             Ok(value) => value,
@@ -107,12 +117,12 @@ impl<C: Count<Words = [u64; 1]>> PanicTally<C> {
     }
 }
 
-/// Runs a foreign callback's body whose owner stops after one panic: the
-/// first panic blows the fuse, and no later call runs its body. A callback
-/// that may run again after a panic runs in a [`PanicTally`] instead.
+/// A guard that runs a callback body until it panics once. After the first
+/// panic, [`run`](Fuse::run) skips the body. A callback that may run again after
+/// a panic runs in a [`PanicTally`] instead.
 ///
-/// The fuse records nothing: the call that blew it answers [`Fused::Panicked`],
-/// and the owner records the panic in its own order. The payload is dropped
+/// The fuse records nothing about the panic: the call that blew it returns
+/// [`Fused::Panicked`], and the caller records the panic. The payload is dropped
 /// as [`PanicTally`]'s is.
 #[derive(Debug, Default)]
 pub struct Fuse {
@@ -134,16 +144,26 @@ pub enum Fused<R> {
 }
 
 impl Fuse {
-    /// A fuse that has not blown.
+    /// Creates a fuse that has not blown.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Runs `body` unless the fuse is blown. A panic in it drops the
-    /// payload, blows the fuse and answers [`Fused::Panicked`], exactly once per
-    /// fuse; every later call answers [`Fused::Skipped`] without running its
-    /// body.
+    /// Runs `body` unless the fuse is blown. A panic in it drops the payload,
+    /// blows the fuse and returns [`Fused::Panicked`], exactly once per fuse;
+    /// every later call returns [`Fused::Skipped`] without running its body.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_panic::{Fuse, Fused};
+    ///
+    /// let fuse = Fuse::new();
+    /// assert_eq!(fuse.run(|| 1), Fused::Ran(1));
+    /// assert_eq!(fuse.run(|| -> i32 { panic!("boom") }), Fused::Panicked);
+    /// assert_eq!(fuse.run(|| 2), Fused::Skipped);
+    /// ```
     pub fn run<R>(&self, body: impl FnOnce() -> R) -> Fused<R> {
         // `Relaxed`: the flag publishes nothing. A caller that hands the fuse
         // to another thread orders that handoff itself.
@@ -165,8 +185,8 @@ impl Fuse {
         }
     }
 
-    /// Whether a body has panicked in this fuse, so no later body runs. A
-    /// call that answered [`Fused::Panicked`] has blown it before it returned.
+    /// Returns `true` if a body has panicked in this fuse, so no later body runs.
+    /// A call that returned [`Fused::Panicked`] has blown it before it returned.
     ///
     /// `Relaxed`, as [`run`](Self::run)'s flag: an owner that needs the read
     /// ordered against its own state orders it with its own lock.

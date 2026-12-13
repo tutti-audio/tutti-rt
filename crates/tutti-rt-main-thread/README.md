@@ -4,7 +4,7 @@
 [![docs.rs](https://docs.rs/tutti-rt-main-thread/badge.svg)](https://docs.rs/tutti-rt-main-thread)
 [![license](https://img.shields.io/crates/l/tutti-rt-main-thread.svg)](#license)
 
-`MainThreadMarker`: proof, in the type system, that the holder is on the process's main thread. Plugin formats, windowing toolkits and OS frameworks require some calls to run there; an entry that takes a `MainThreadMarker` by value cannot be called from anywhere else.
+`MainThreadMarker`: proof, in the type system, that the holder is on the process's main thread (the thread the OS started the program on). Plugin formats, windowing toolkits and OS frameworks require some calls to run there; an entry that takes a `MainThreadMarker` by value cannot be called from anywhere else.
 
 - The marker is `Copy`, zero-sized, `!Send` and `!Sync`, so a value exists only on the thread that made it.
 - `MainThreadMarker::new` asks the OS (`pthread_main_np`, the thread group leader on Linux and Android, the primary thread's id on Windows) and is `None` on any other thread and on a target with no such query, the web included.
