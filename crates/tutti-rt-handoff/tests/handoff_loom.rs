@@ -24,13 +24,13 @@
 //!   lend, a recall and a second lend, every value lent ends in the control
 //!   end's hands (taken, withdrawn or refused), and none drops before the
 //!   control end drops it;
-//! - **a reason is one a recall or a relabel wrote, and a lend's value is
+//! - **a reason is one a recall or a `set_reason` wrote, and a lend's value is
 //!   found**: the mark and its reason are one word, so a read never has one
 //!   without the other; an audio end that read the reason of a recall and later
 //!   reads none (a lend cleared it) finds the lent value at its next poll;
-//! - **a relabel races a lend and the audio end's reads**: a reader that read
+//! - **a `set_reason` races a lend and the audio end's reads**: a reader that read
 //!   the relabelled reason never reads the earlier one afterwards, and a
-//!   relabel after a lend never marks the value away again;
+//!   `set_reason` after a lend never marks the value away again;
 //! - **the ends dropped against each other**, the audio end holding a value,
 //!   free it exactly once.
 
@@ -421,7 +421,7 @@ fn an_audio_end_that_reads_no_reason_after_a_lend_finds_the_value() {
 /// relabels the recall a restart, collects the value and lends a second.
 /// Whatever the interleaving, a reader that saw the restart never sees the
 /// rate afterwards (one writer, one word), a read of none after a reason means
-/// the lend is on offer, and the relabel the lend overtook marks nothing away.
+/// the lend is on offer, and the `set_reason` the lend overtook marks nothing away.
 #[test]
 fn a_relabel_racing_a_lend_never_marks_a_lent_value_away() {
     loom::model(|| {
@@ -452,7 +452,7 @@ fn a_relabel_racing_a_lend_never_marks_a_lent_value_away() {
             }
             rt
         });
-        hand.relabel(Why::Restart);
+        hand.set_reason(Why::Restart);
         let mut back = None;
         let mut lent = Some(Tracked::new(2, &drops));
         for _ in 0..3 {
@@ -464,9 +464,13 @@ fn a_relabel_racing_a_lend_never_marks_a_lent_value_away() {
         }
         let mut rt = audio.join().unwrap();
         let lent_away = lent.is_none();
-        hand.relabel(Why::Rate);
+        hand.set_reason(Why::Rate);
         if lent_away {
-            assert_eq!(rt.away(), None, "a relabel after a lend marks nothing away");
+            assert_eq!(
+                rt.away(),
+                None,
+                "a `set_reason` after a lend marks nothing away"
+            );
         } else {
             assert_eq!(rt.away(), Some(Why::Rate), "still away: relabelled");
         }

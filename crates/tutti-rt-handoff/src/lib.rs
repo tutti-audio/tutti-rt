@@ -115,13 +115,13 @@
 //! stores the reason in the *away cell*, one [`AtomicCell`] that holds the reason
 //! or none, also when it withdraws an unlent offer. The cell is the one reading
 //! of whether the value is away and why: a lend clears it after the offer is
-//! published, and [`relabel`](Handoff::relabel) replaces a reason it holds. The
+//! published, and [`set_reason`](Handoff::set_reason) replaces a reason it holds. The
 //! audio end reads it with [`AudioEnd::away`], one load, so it never sees a mark
 //! without its reason. A read that finds the cell clear after a recall finds
 //! the lent value on offer at its next poll. The audio end never writes the
 //! cell: when it clears a stale recall at a poll, the reason stays readable
 //! through `away` until the next lend. A reason read is one a recall or a
-//! relabel wrote.
+//! `set_reason` wrote.
 //!
 //! The protocol is checked with the loom model checker.
 
@@ -518,7 +518,7 @@ impl<T, W: AtomicWord> Handoff<T, W> {
     ///
     /// The control end alone writes the cell, so the read and the store cannot
     /// interleave with a lend or a recall.
-    pub fn relabel(&mut self, why: W) {
+    pub fn set_reason(&mut self, why: W) {
         if self.shared.away.load().0.is_some() {
             self.shared.away.store(Away(Some(why)));
         }
@@ -606,7 +606,7 @@ impl<T, W: AtomicWord> AudioEnd<T, W> {
     }
 
     /// Returns why this end has no value: the reason of the last
-    /// [`Handoff::recall`] (or [`relabel`](Handoff::relabel)), until a lend
+    /// [`Handoff::recall`] (or [`set_reason`](Handoff::set_reason)), until a lend
     /// follows it. `None` while this end holds a value, and before any recall or
     /// after the lend that answers it.
     ///

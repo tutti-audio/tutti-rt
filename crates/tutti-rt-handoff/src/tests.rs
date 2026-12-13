@@ -53,32 +53,32 @@ fn away_reads_the_last_recalls_reason_until_the_next_lend() {
     assert_eq!(rt.away(), Some(Why::Restart), "the latest recall's");
 }
 
-/// **A relabel replaces the reason of a recall while the value is away, wherever
+/// **A `set_reason` replaces the reason of a recall while the value is away, wherever
 /// the value is, and does nothing otherwise**: not before any recall, not after
 /// the lend that cleared the reason; it lends and recalls nothing.
 #[test]
 fn a_relabel_replaces_a_reason_only_while_the_value_is_away() {
     let (mut hand, mut rt) = ends::<u32, Why>();
-    hand.relabel(Why::Restart);
-    assert_eq!(rt.away(), None, "no recall to relabel");
+    hand.set_reason(Why::Restart);
+    assert_eq!(rt.away(), None, "no recall to re-reason");
 
     hand.lend(1).unwrap();
     assert_eq!(rt.poll(|_| {}).copied(), Some(1));
     assert_eq!(hand.recall(Why::Restart), None, "held by the audio end");
-    hand.relabel(Why::Rate);
+    hand.set_reason(Why::Rate);
     assert_eq!(rt.poll(|_| {}), None, "returned, still recalled");
     assert_eq!(rt.away(), Some(Why::Rate), "relabelled while in flight");
     assert_eq!(hand.take(), Some(Handback::Recalled(1)));
-    hand.relabel(Why::Restart);
+    hand.set_reason(Why::Restart);
     assert_eq!(rt.away(), Some(Why::Restart), "relabelled while held here");
 
     hand.lend(2).unwrap();
     assert_eq!(rt.away(), None, "the lend cleared it");
-    hand.relabel(Why::Rate);
+    hand.set_reason(Why::Rate);
     assert_eq!(
         rt.away(),
         None,
-        "a relabel never sets the mark after a lend"
+        "a `set_reason` never sets the mark after a lend"
     );
     assert_eq!(
         rt.poll(|_| unreachable!()).copied(),
