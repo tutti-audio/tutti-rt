@@ -4,7 +4,7 @@
 [![docs.rs](https://docs.rs/tutti-rt-fault-latch/badge.svg)](https://docs.rs/tutti-rt-fault-latch)
 [![license](https://img.shields.io/crates/l/tutti-rt-fault-latch.svg)](#license)
 
-A flag a producer raises when it stops for good, read so that a consumer sees every item pushed before the raise before it believes the stop. It fixes the race where a consumer finds a queue empty, then reads the flag, and reports a failure with the last block still in the queue.
+A flag that tells a consumer that a producer has stopped for good. A capture callback pushes audio into a queue and raises the latch when its device disappears. A consumer that checks the queue and then the flag can report a failure while the last blocks are still queued; `FaultLatch::drain` reads the flag before it pops, so it answers `Failed` only after every item pushed before the raise has been taken.
 
 Use it beside a ring or queue fed by a live source (a capture callback) whose device can go away:
 

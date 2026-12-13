@@ -2,7 +2,7 @@
 //!
 //! A [`Counter`](super::Counter) has one writer, by type, and a `reopen` that
 //! fails while the old writer lives. A tally is for a count whose adders
-//! overlap (two inlets of one port while a device is replugged): it is `Clone`,
+//! overlap (for example, two threads that each count dropped buffers for one device): it is `Clone`,
 //! every clone shares the count, and `add` takes `&self`, so any number of
 //! threads add at once. No add is lost to another.
 //!
@@ -10,17 +10,16 @@
 //!   [`Counter`](super::Counter)'s does, never carrying into the next. With
 //!   many adders that is a compare-and-swap loop per word: lock-free (an add
 //!   retries only because another add landed), not wait-free.
-//! - **Relaxed.** A tally publishes no data: nothing a reader may read is
-//!   written before an add. Each word is read in its own coherence order, so
-//!   no word of a [`Tally::get`] is less than in an earlier `get`.
+//! - **Relaxed.** A tally orders no other memory: reading a total tells you
+//!   nothing about other data the adder touched. No total of a [`Tally::get`] is
+//!   less than in an earlier `get`.
 //! - **No closed flag.** Any clone may add, so "the last adder dropped" is
 //!   never final. Use a [`Counter`](super::Counter) for a count with one
 //!   writer that a reader must see end.
 //!
-//! **Freeing.** A tally held by an audio-side owner lives in its node, which
-//! is retired and dropped on the control side. A clone dropped on the audio
-//! thread is dropped there only while other clones live, so the audio thread
-//! never drops the last handle and never frees the cells.
+//! **Freeing.** Drop the last clone of a tally on a control thread: freeing the
+//! cells allocates. A clone dropped on the audio thread is harmless only while
+//! other clones live.
 //!
 //! The words are independent, as a [`Counter`](super::Counter)'s are: a `get`
 //! that races an add may read one word before it and the next after it. Once
@@ -54,7 +53,7 @@ pub struct Tally<U: Count> {
 }
 
 impl<U: Count> Tally<U> {
-    /// A tally at zero. Allocates: control side.
+    /// Creates a tally at zero. Allocates; call it on a control thread.
     #[must_use]
     pub fn new() -> Self {
         let len = <U::Words as Words>::LEN;
@@ -66,10 +65,11 @@ impl<U: Count> Tally<U> {
         }
     }
 
-    /// Adds `by` to the total, each word saturating at `u64::MAX` on its own.
-    /// Lock-free (a compare-and-swap loop per word, retried only when another
-    /// add landed); allocates nothing. `&self`: threads add at once, through
-    /// one shared tally or several clones.
+    /// Adds `by` to the total, each total saturating at `u64::MAX` on its own.
+    ///
+    /// Does not allocate or lock. It is a compare-and-swap loop per total that
+    /// retries only when another add landed. It takes `&self`, so threads add
+    /// at once, through one shared tally or several clones.
     #[inline]
     pub fn add(&self, by: U) {
         let by = by.to_words();

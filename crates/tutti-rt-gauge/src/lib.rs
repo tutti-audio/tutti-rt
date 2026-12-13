@@ -1,45 +1,48 @@
-//! [`Gauge`] and [`Counter`]: a reading the audio thread writes and any thread
-//! reads, as a level that moves both ways or a count that only grows.
+//! Readings that the audio thread writes and any other thread reads, without locks.
 //!
-//! Audio code measures something (a gain reduction, a lock, a count of
-//! dropped events) and a control thread or UI reads it. The two shapes share one cell: the value in
-//! one atomic word and a flag the writer raises when it is gone. The word is
-//! an `AtomicU64` holding the value's [`AtomicWord`] encoding, with the flag beside it.
+//! The **audio thread** is the thread a sound driver calls to fill each buffer.
+//! It has a deadline of a few milliseconds, so code that runs on it must not
+//! allocate, free memory, take a lock or wait for another thread. A **control
+//! thread** is any other thread (a UI thread, a setup thread), where all of that
+//! is fine.
 //!
-//! - A [`Gauge<U>`] is a latest value. [`GaugeWriter::set`] replaces it,
-//!   [`Gauge::get`] reads it; any number of `Clone`s read the same cell.
-//! - A [`Counter<U>`] is a cumulative count of one or several tallies
-//!   ([`Count`]). [`CounterWriter::add`] adds to each and saturates it;
-//!   no tally of [`Counter::get`] is less than in an earlier `get`.
+//! - A [`Gauge<U>`] is a latest value (a level meter). [`GaugeWriter::set`]
+//!   replaces it, [`Gauge::get`] reads it; any number of `Clone`s read the same
+//!   cell.
+//! - A [`Counter<U>`] is a total that only grows (dropped buffers). It holds one
+//!   or more `u64` totals ([`Count`]). [`CounterWriter::add`] adds to each and
+//!   saturates it at `u64::MAX`.
+//! - A [`Tally<U>`] is a counter that many threads can add to ([`Tally::new`]):
+//!   `Clone` shares the count and `add` takes `&self`. It has no closed flag.
 //!
-//! A [`Tally<U>`] is a count with many adders ([`Tally::new`]): `Clone` shares
-//! the count, `add` takes `&self` and saturates each word like a counter's,
-//! and there is no closed flag.
+//! Writing never allocates, locks or waits, and reading never blocks the
+//! writer: a read is one atomic load per word, and nothing resets on read. Create
+//! a gauge or counter with [`gauge()`] or [`counter()`] on a control thread; that
+//! is the one allocation. The writer is not `Clone` and writes through
+//! `&mut self`, so the cell has one writer at a time by type.
 //!
-//! Nothing resets on read, and a reader never blocks: one load per word (one
-//! word for a gauge).
-//! The writer is not `Clone` and writes through `&mut self`, so the cell has
-//! one writer at a time by type (a shared reference cannot write, and two
-//! threads cannot race a read-modify-write). Writing is audio-thread safe: no
-//! allocation, no lock, no wait. The cell is allocated once, on the control
-//! side, by [`gauge()`] or [`counter()`].
+//! **Memory ordering.** Each total only grows, and a reader never sees one go
+//! backwards. A counter orders no other memory: reading a total tells you
+//! nothing about other data the writer touched. A [`Gauge`] is the exception:
+//! `set` is a release store and `get` an acquire load, so a gauge can tell a
+//! reader that other data is ready.
 //!
-//! **Freeing.** A writer lives in the audio-side object that measures, and
-//! that object is dropped on the control side, so the audio thread never drops the last handle on the
-//! cell and never frees it, even when every reader went first.
+//! **Freeing.** Drop a writer on a control thread. The shared cell is freed when
+//! its last handle is dropped, and freeing allocates; a debug build panics if a
+//! writer is dropped inside an `RtScope`.
 //!
 //! The cell knows no reading: `U` is whatever the owner of the measurement
-//! defines. A gauge's `U` is an [`AtomicWord`] (the floats and integers are; an
-//! owner's own type, such as a lock state, implements it). A counter's is a [`Count`].
+//! defines. A gauge's `U` is an [`AtomicWord`] (`()`, `[u32; 2]`, a fieldless enum
+//! with `#[derive(AtomicWord)]`, or an owner's own type that implements it). A counter's is a
+//! [`Count`], which `u64` implements.
 //!
-//! **Closed.** When the [`GaugeWriter`] or [`CounterWriter`] drops, the cell
-//! holds its last value and `is_closed` answers `true`: no writer is attached,
-//! and the reading stays what it was. A reader that sees the cell closed sees
-//! every value the writer wrote. [`Gauge::reopen`] and [`Counter::reopen`]
-//! attach a new writer to a closed cell, which starts from that value (a count
-//! goes on from its total), so a closed value is final only until a reopen.
+//! **Closed.** [`Gauge::is_closed`] and [`Counter::is_closed`] return `true` once
+//! the writer has been dropped. After that the reading no longer changes unless
+//! you call `reopen`, which gives a new writer that continues from the last value
+//! (a count goes on from its total). A reader that sees the cell closed sees
+//! every value the writer wrote.
 //!
-//! # Example
+//! # Examples
 //!
 //! ```
 //! use std::thread;
@@ -213,10 +216,10 @@ impl Shared {
     }
 }
 
-/// A level that moves both ways, read by any thread.
+/// The read side of a latest-value reading. Create it with [`gauge()`].
 ///
-/// `Clone`: every clone reads the same cell. A measurement is a reading the
-/// audio code writes, never a control another thread sets.
+/// `Clone`: every clone reads the same cell. A gauge is a reading the audio
+/// code writes, never a control another thread sets.
 ///
 /// ```
 /// use tutti_rt_atomic_cell::AtomicWord;
@@ -249,12 +252,13 @@ impl<U: AtomicWord> Clone for Gauge<U> {
 }
 
 impl<U: AtomicWord> Gauge<U> {
-    /// The latest value written, or the initial one if none was. Wait-free.
+    /// Returns the latest value written, or the initial one if none was. Does
+    /// not allocate, lock or wait.
     ///
     /// # Panics
     ///
-    /// Never, for an impl that holds the [`AtomicWord`] contract: the cell
-    /// holds only words `gauge` and `set` checked decode.
+    /// Only for an impl that breaks the [`AtomicWord`] contract: the cell holds
+    /// only words that `gauge` and `set` checked decode.
     #[inline]
     #[must_use]
     pub fn get(&self) -> U {
@@ -262,19 +266,19 @@ impl<U: AtomicWord> Gauge<U> {
             .expect("a gauge holds only words its `to_word` wrote, which `from_word` decodes")
     }
 
-    /// Whether no writer is attached: the value read is the last one written,
-    /// final until a [`reopen`](Self::reopen).
+    /// Returns `true` if no writer is attached: the value read is the last one
+    /// written, final until a [`reopen`](Self::reopen).
     #[inline]
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.cell.is_closed()
     }
 
-    /// A new writer for the cell, once the previous one has dropped; `None`
-    /// while one is live (the cell is not [closed](Self::is_closed)), so there
-    /// is exactly one writer at a time, and of two concurrent calls on a
+    /// Returns a new writer for the cell once the previous one has dropped, and
+    /// `None` while one is live (the cell is not [closed](Self::is_closed)), so
+    /// there is exactly one writer at a time; of two concurrent calls on a
     /// closed cell exactly one gets `Some`. The reading holds the last value
-    /// written: it does not reset. Control side, a cheap atomic exchange.
+    /// written: it does not reset. Call it on a control thread.
     ///
     /// A reader that saw the cell closed has not seen it for good: a reopened
     /// cell is open again, and closes again when the new writer drops.
@@ -307,7 +311,8 @@ impl<U: AtomicWord> Gauge<U> {
     }
 }
 
-/// The writing end of a [`Gauge`]. Not `Clone`: one writer.
+/// The writer of a [`Gauge`]; there is one per gauge. Move it to the audio
+/// thread. [`set`](Self::set) takes `&mut self`.
 #[must_use]
 pub struct GaugeWriter<U: AtomicWord> {
     _control: ControlDrop<Self>,
@@ -316,7 +321,7 @@ pub struct GaugeWriter<U: AtomicWord> {
 }
 
 impl<U: AtomicWord> GaugeWriter<U> {
-    /// Replaces the reading. Wait-free; allocates nothing. Takes `&mut self`:
+    /// Replaces the reading. Does not allocate, lock or wait. Takes `&mut self`:
     /// the one writer is not shared.
     ///
     /// # Panics
@@ -335,11 +340,24 @@ impl<U: AtomicWord> Drop for GaugeWriter<U> {
     }
 }
 
-/// A gauge holding `initial`, and its writer. Allocates: control side.
+/// Creates a gauge holding `initial` and returns its writer and its reader.
+///
+/// Allocates; call it on a control thread, then move the writer to the audio
+/// thread.
 ///
 /// # Panics
 ///
 /// When `U`'s [`AtomicWord`] impl does not decode its own encoding.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_rt_gauge::gauge;
+///
+/// let (mut writer, peak) = gauge([0_u32, 0]); // a pair is an `AtomicWord`
+/// writer.set([7, 9]); // on the audio thread
+/// assert_eq!(peak.get(), [7, 9]); // on any thread
+/// ```
 #[must_use = "the writer is the only way to set the reading"]
 #[track_caller]
 pub fn gauge<U: AtomicWord>(initial: U) -> (GaugeWriter<U>, Gauge<U>) {
@@ -357,18 +375,18 @@ pub fn gauge<U: AtomicWord>(initial: U) -> (GaugeWriter<U>, Gauge<U>) {
     )
 }
 
-/// A cumulative count, read by any thread. It only grows.
+/// The read side of a cumulative count. It only grows. Create it with
+/// [`counter()`]; `U` is `u64` or any type that implements [`Count`].
 ///
 /// `Clone`: every clone reads the same cell. Nothing resets on read, so a
 /// reader that wants a delta keeps the last value it saw
 /// ([`take_since`](Self::take_since)).
 ///
-/// A count orders nothing else: the writer adds with `Relaxed` stores, so
-/// reading a total says nothing about other memory the writer touched before
-/// it. Only the writer's drop is ordered, so after [`is_closed`](Self::is_closed)
-/// the totals are final. A value that tells a reader other data is ready, such
-/// as "this may now be freed", is a [`Gauge`], whose `Release` set pairs with
-/// its `Acquire` read.
+/// A count orders nothing else: reading a total says nothing about other memory
+/// the writer touched before it. Only the writer's drop is ordered, so after
+/// [`is_closed`](Self::is_closed) the totals are final. A value that tells a
+/// reader other data is ready, such as "this may now be freed", is a [`Gauge`],
+/// whose `Release` set pairs with its `Acquire` read.
 ///
 /// ```
 /// use tutti_rt_gauge::counter;
@@ -404,8 +422,8 @@ impl<U: Count> Clone for Counter<U> {
 }
 
 impl<U: Count> Counter<U> {
-    /// The total counted so far. No tally is ever less than in an earlier
-    /// `get`. Wait-free: one load per word.
+    /// Returns the total counted so far. No total is ever less than in an
+    /// earlier `get`. Does not allocate, lock or wait: one load per word.
     ///
     /// Each word is read on its own, in order, so a read that races the
     /// writer may pair word 0 from before an `add` with a later word from
@@ -424,11 +442,13 @@ impl<U: Count> Counter<U> {
         U::from_words(words)
     }
 
-    /// What was counted since `seen`, which becomes the total now: the reader
-    /// keeps its own baseline, so the count stays cumulative and every clone
-    /// reads it whole. Each tally is the difference on its own, `0` where
-    /// `seen` is ahead (a baseline from another counter). Wait-free, as
-    /// [`get`](Self::get).
+    /// Returns how much the counter has grown since the last call that used
+    /// `seen`, and stores the new total in `seen`.
+    ///
+    /// Start with `seen` at zero. Each reader keeps its own `seen`, so the
+    /// counter itself is not reset by reading. Each total is the difference on
+    /// its own, `0` where `seen` is ahead (a baseline from another counter).
+    /// Does not wait, as [`get`](Self::get).
     ///
     /// ```
     /// use tutti_rt_gauge::counter;
@@ -457,20 +477,20 @@ impl<U: Count> Counter<U> {
         U::from_words(since)
     }
 
-    /// Whether the writer is gone: the total read is final until a
-    /// [`reopen`](Self::reopen). A `get` after this answers `true` reads
-    /// every tally the writer wrote; a `get` before it may read mid-run.
+    /// Returns `true` if the writer is gone: the total read is final until a
+    /// [`reopen`](Self::reopen). A `get` after this returns `true` reads every
+    /// total the writer wrote; a `get` before it may read mid-run.
     #[inline]
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.cell.is_closed()
     }
 
-    /// A new writer for the cell, once the previous one has dropped; `None`
-    /// while one is live, so there is exactly one writer at a time, and of two
-    /// concurrent calls on a closed cell exactly one gets `Some`. The total
-    /// carries on from where the last writer left it: it stays cumulative
-    /// across writers. Control side, a cheap atomic exchange.
+    /// Returns a new writer for the cell once the previous one has dropped, and
+    /// `None` while one is live, so there is exactly one writer at a time; of
+    /// two concurrent calls on a closed cell exactly one gets `Some`. The total
+    /// carries on from where the last writer left it. Call it on a control
+    /// thread.
     ///
     /// ```
     /// use tutti_rt_gauge::counter;
@@ -492,7 +512,8 @@ impl<U: Count> Counter<U> {
     }
 }
 
-/// The writing end of a [`Counter`]. Not `Clone`: one writer.
+/// The writer of a [`Counter`]; there is one per counter. Move it to the audio
+/// thread. [`add`](Self::add) takes `&mut self`.
 #[must_use]
 pub struct CounterWriter<U: Count> {
     _control: ControlDrop<Self>,
@@ -501,8 +522,8 @@ pub struct CounterWriter<U: Count> {
 }
 
 impl<U: Count> CounterWriter<U> {
-    /// Adds `by` to the total, each tally saturating at `u64::MAX` on its own.
-    /// Wait-free; allocates nothing. Takes `&mut self`, so the read-then-store
+    /// Adds `by` to the total, each total saturating at `u64::MAX` on its own.
+    /// Does not allocate, lock or wait. Takes `&mut self`, so the read-then-store
     /// of a word has no second writer to race and no add is lost.
     #[inline]
     pub fn add(&mut self, by: U) {
@@ -524,7 +545,21 @@ impl<U: Count> Drop for CounterWriter<U> {
     }
 }
 
-/// A counter at zero, and its writer. Allocates: control side.
+/// Creates a counter at zero and returns its writer and its reader.
+///
+/// Allocates; call it on a control thread, then move the writer to the audio
+/// thread.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_rt_gauge::counter;
+///
+/// let (mut writer, dropped) = counter::<u64>();
+/// writer.add(2); // on the audio thread
+/// writer.add(3);
+/// assert_eq!(dropped.get(), 5); // on any thread
+/// ```
 #[must_use = "the writer is the only way to count"]
 pub fn counter<U: Count>() -> (CounterWriter<U>, Counter<U>) {
     let cell = Shared::new(0, <U::Words as Words>::LEN - 1);

@@ -11,7 +11,7 @@ Reach for it to get a measurement out of audio code without a mutex:
 - One writer by type: it writes through `&mut self`, so there is no read-modify-write race.
 - A read is one atomic load per word and takes nothing: nothing resets on read.
 - A closed flag says when the writer is gone, and the last value is then final.
-- The cell is allocated once, on the control side, and the writer's drop is meant for the control side too.
+- The cell is allocated once, on the control side, and you drop the writer on a control thread (any thread but the audio thread).
 
 ## Example
 

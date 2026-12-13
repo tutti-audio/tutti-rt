@@ -1,20 +1,20 @@
-//! [`FaultLatch`]: a flag a producer raises when it stops for good, with the
-//! cause it stopped for, read by a consumer that must see every item pushed
-//! before the raise before it believes the stop.
+//! A flag that tells a consumer that a producer has stopped for good.
 //!
-//! A live source (a capture callback) pushes frames into a ring and, when its
-//! device goes away, raises a flag. The consumer pulls from the ring and asks
-//! whether the source has failed. Asked in the wrong order the answer is wrong
-//! silently: a consumer that finds the ring empty and *then* reads the flag can
-//! see a flag raised after frames that landed between the two reads, and
-//! report "failed, nothing left" with frames still in the ring: the take loses
-//! its last block with no error. Asked in the right order the flag read can
-//! only be stale in the safe direction.
+//! A capture callback pushes audio into a queue and raises the latch when its
+//! device disappears. A consumer that checks the queue and *then* the flag can
+//! see "empty" and "raised" and report a failure while the last blocks are
+//! still queued: the recording silently loses its last block.
+//! [`FaultLatch::drain`] reads the flag *before* it pops, so it answers
+//! [`Drained::Failed`] only after every item pushed before the raise has been
+//! taken. The audio thread (the thread a sound driver calls to fill each
+//! buffer, which must not allocate, lock or wait) can raise the latch: it never
+//! blocks.
 //!
-//! # The protocol
+//! # Implementation notes
 //!
 //! - **Raise** ([`FaultLatch::raise`]): a `Release` compare-exchange from "not
-//!   raised" to the cause's stored word. The producer pushes its items first, then
+//!   raised" to the cause's stored word (`0` is not raised, any other value is
+//!   the cause's word plus one). The producer pushes its items first, then
 //!   raises. The first cause stays: a raise on a raised latch changes nothing,
 //!   so a later failure never overwrites the one that stopped the producer.
 //! - **Drain** ([`FaultLatch::drain`]): an `Acquire` load of the flag **first**,
@@ -27,13 +27,12 @@
 //!
 //! There is no fence: it is one load and one read-modify-write on one word, a
 //! release/acquire pair, not a store-load pair. The cause rides on that word
-//! (`0` is not raised, any other value a cause's word plus one), so reading the cause
-//! is the same `Acquire` load.
+//! so reading the cause is the same `Acquire` load.
 //!
-//! The loom model in `tests/fault_latch_loom.rs` runs this code, with a loom ring
-//! standing in for the one the items travel through.
+//! The protocol is checked with the loom model checker (see
+//! `tests/fault_latch_loom.rs` in the repository).
 //!
-//! # Example
+//! # Examples
 //!
 //! ```
 //! use std::sync::{Arc, mpsc};
@@ -94,12 +93,11 @@ pub enum Drained<T, C = ()> {
 /// cause it was raised with: any [`AtomicWord`] type, `()` for a latch that only
 /// says the producer stopped.
 ///
-/// The word holds `0` while the latch is not raised and the cause's
-/// [`to_word`](AtomicWord::to_word) plus one once it is, so a cause's word must
-/// be below `u64::MAX`; [`raise`](Self::raise) panics on one that is not. The
-/// cause must keep the [`AtomicWord`] law (`from_word(to_word(c)) == Some(c)`):
-/// one that breaks it reads back as no cause, [`cause`](Self::cause) answers
-/// `None` and a drain answers [`Drained::Empty`] while the latch is raised.
+/// A cause's [`to_word`](AtomicWord::to_word) must be below `u64::MAX`;
+/// [`raise`](Self::raise) panics on one that is not. `C` must decode what it
+/// encodes: `C::from_word(c.to_word()) == Some(c)`. If it does not,
+/// [`cause`](Self::cause) returns `None` and [`drain`](Self::drain) returns
+/// [`Drained::Empty`] although the latch is raised (a debug build asserts).
 #[derive(Debug)]
 pub struct FaultLatch<C: AtomicWord = ()> {
     raised: AtomicU64,
@@ -113,7 +111,16 @@ impl<C: AtomicWord> Default for FaultLatch<C> {
 }
 
 impl<C: AtomicWord> FaultLatch<C> {
-    /// A latch that is not raised.
+    /// Creates a latch that is not raised.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_fault_latch::FaultLatch;
+    ///
+    /// let latch = FaultLatch::<()>::new();
+    /// assert_eq!(latch.cause(), None);
+    /// ```
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -122,17 +129,32 @@ impl<C: AtomicWord> FaultLatch<C> {
         }
     }
 
-    /// Raises the latch for `cause`: the producer will push nothing more. Push
-    /// every item first; what is pushed after the raise may be missed by a
-    /// drain that saw it. The first cause stays: on a raised latch this
-    /// changes nothing to the cause, and every raiser's pushes are published by
-    /// its own raise. One compare-exchange (and on a raised latch one
-    /// value-preserving RMW); never waits.
+    /// Raises the latch with `cause`, to say the producer will push nothing
+    /// more.
+    ///
+    /// Push every item before you call this: an item pushed after the raise may
+    /// be missed by a drain that has already seen the raise. If the latch is
+    /// already raised, the first cause is kept and `cause` is ignored. Never
+    /// blocks.
     ///
     /// # Panics
     ///
-    /// When `cause`'s word is `u64::MAX`, which the stored `word + 1` cannot
-    /// hold.
+    /// If `cause.to_word()` is `u64::MAX`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_fault_latch::FaultLatch;
+    /// use tutti_rt_atomic_cell::AtomicWord;
+    ///
+    /// #[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]
+    /// enum Stop { Unplugged, Failed }
+    ///
+    /// let latch = FaultLatch::new();
+    /// latch.raise(Stop::Unplugged);
+    /// latch.raise(Stop::Failed); // ignored: the first cause stays
+    /// assert_eq!(latch.cause(), Some(Stop::Unplugged));
+    /// ```
     #[track_caller]
     pub fn raise(&self, cause: C) {
         let stored = cause
@@ -152,15 +174,41 @@ impl<C: AtomicWord> FaultLatch<C> {
         }
     }
 
-    /// Lowers the latch, for a producer that starts again.
+    /// Resets the latch to not raised.
+    ///
+    /// Call it only when the producer is stopped and the consumer is not
+    /// draining, for example before you restart the device.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_fault_latch::FaultLatch;
+    ///
+    /// let latch = FaultLatch::<()>::new();
+    /// latch.raise(());
+    /// latch.clear();
+    /// assert_eq!(latch.cause(), None);
+    /// ```
     pub fn clear(&self) {
         self.raised.store(0, Ordering::Release);
     }
 
-    /// The cause the latch was first raised with, or `None` while it is not
-    /// raised (or holds a code `C` does not pack to). For a reader with no ring
-    /// to drain; a consumer that pulls items uses [`drain`](Self::drain), which
-    /// orders the read before its pop.
+    /// Returns the cause the latch was first raised with, or `None` while it is
+    /// not raised.
+    ///
+    /// Use it from a reader that has no queue to drain; a consumer that pulls
+    /// items uses [`drain`](Self::drain), which orders the read before its pop.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_fault_latch::FaultLatch;
+    ///
+    /// let latch = FaultLatch::<()>::new();
+    /// assert_eq!(latch.cause(), None);
+    /// latch.raise(());
+    /// assert_eq!(latch.cause(), Some(()));
+    /// ```
     #[must_use]
     pub fn cause(&self) -> Option<C> {
         Self::decode(self.raised.load(Ordering::Acquire))
@@ -170,9 +218,26 @@ impl<C: AtomicWord> FaultLatch<C> {
         stored.checked_sub(1).and_then(C::from_word)
     }
 
-    /// Reads the latch, **then** runs `pop`, and says what the pair means.
+    /// Reads the latch, then calls `pop`.
     ///
-    /// See the crate docs for why the order is the whole point.
+    /// Returns [`Drained::Item`] if `pop` produced an item, [`Drained::Failed`]
+    /// with the cause if the latch was raised before `pop` and `pop` produced
+    /// nothing, and [`Drained::Empty`] otherwise. Call it in a loop on the
+    /// consumer's thread. The latch is read first, so a `Failed` answer means
+    /// every item pushed before the raise has been taken.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_fault_latch::{Drained, FaultLatch};
+    ///
+    /// let latch = FaultLatch::<()>::new();
+    /// let mut queue = vec![1, 2];
+    /// latch.raise(());
+    /// assert_eq!(latch.drain(|| queue.pop()), Drained::Item(2));
+    /// assert_eq!(latch.drain(|| queue.pop()), Drained::Item(1));
+    /// assert_eq!(latch.drain(|| queue.pop()), Drained::Failed(()));
+    /// ```
     pub fn drain<T>(&self, pop: impl FnOnce() -> Option<T>) -> Drained<T, C> {
         let stored = self.raised.load(Ordering::Acquire);
         let cause = Self::decode(stored);
