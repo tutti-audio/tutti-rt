@@ -1,4 +1,5 @@
 use super::*;
+use std::panic::AssertUnwindSafe;
 use tutti_rt_atomic_cell::Count;
 use tutti_rt_gauge::Tally;
 
@@ -22,14 +23,16 @@ impl Count for Calls {
     }
 }
 
-/// **A contained panic answers the fallback and counts one call**: the
-/// panic does not unwind out of `run`.
+/// **A contained panic returns its payload and counts one call**: the panic
+/// does not unwind out of `run`, and the message reads back.
 #[test]
-fn a_panicking_body_answers_the_fallback_and_counts_one() {
+fn a_panicking_body_returns_its_payload_and_counts_one() {
     let panics = Tally::<Calls>::new();
     let guard = PanicTally::new(panics.clone());
-    let answered: i32 = guard.run(-1, || panic!("a callback body"));
-    assert_eq!(answered, -1);
+    let payload = guard
+        .run(|| -> i32 { panic!("a callback body") })
+        .unwrap_err();
+    assert_eq!(payload.message(), "a callback body");
     assert_eq!(panics.get(), Calls::new(1));
 }
 
@@ -39,11 +42,24 @@ fn a_panicking_body_answers_the_fallback_and_counts_one() {
 fn a_returning_body_keeps_its_value_and_counts_nothing() {
     let panics = Tally::<Calls>::new();
     let guard = PanicTally::new(panics.clone());
-    assert_eq!(guard.run(0_i32, || 41 + 1), 42);
+    assert_eq!(guard.run(|| 41 + 1).ok(), Some(42));
     assert_eq!(panics.get(), Calls::new(0));
-    let _: () = guard.run((), || panic!("once"));
-    assert_eq!(guard.run(0_i32, || 7), 7);
+    drop(guard.run(|| panic!("once")).unwrap_err());
+    assert_eq!(guard.run(|| 7).ok(), Some(7));
     assert_eq!(panics.get(), Calls::new(1));
+}
+
+/// **A tally counts each panic once**, whether the caller drops the payload or
+/// keeps it.
+#[test]
+fn the_tally_counts_once_per_panic() {
+    let panics = Tally::<Calls>::new();
+    let guard = PanicTally::new(panics.clone());
+    let kept = guard.run(|| panic!("first")).unwrap_err();
+    assert_eq!(panics.get(), Calls::new(1));
+    drop(guard.run(|| panic!("second")).unwrap_err());
+    assert_eq!(panics.get(), Calls::new(2));
+    assert_eq!(kept.message(), "first");
 }
 
 /// **A fuse runs its body until one panics**: a returning body answers
@@ -51,33 +67,37 @@ fn a_returning_body_keeps_its_value_and_counts_nothing() {
 #[test]
 fn a_returning_body_answers_ran_and_leaves_the_fuse_whole() {
     let fuse = Fuse::new();
-    assert_eq!(fuse.run(|| 7), Fused::Ran(7));
-    assert_eq!(fuse.run(|| 8), Fused::Ran(8));
+    assert!(matches!(fuse.run(|| 7), Fused::Ran(7)));
+    assert!(matches!(fuse.run(|| 8), Fused::Ran(8)));
     assert!(!fuse.is_blown());
 }
 
-/// **The first panic answers `Panicked`, and no later call runs its body**:
-/// every call after it answers `Skipped`.
+/// **The first panic answers `Panicked` with its payload, and no later call runs
+/// its body**: every call after it answers `Skipped`.
 #[test]
 fn the_first_panic_blows_the_fuse_and_later_bodies_do_not_run() {
     let fuse = Fuse::new();
-    assert_eq!(
-        fuse.run(|| -> u32 { panic!("a bug in the callback") }),
-        Fused::Panicked
-    );
+    let Fused::Panicked(payload) = fuse.run(|| -> u32 { panic!("a bug in the callback") }) else {
+        panic!("the first panic answers Panicked");
+    };
+    assert_eq!(payload.message(), "a bug in the callback");
     assert!(
         fuse.is_blown(),
         "the call that answered Panicked has blown it"
     );
 
     let mut ran = false;
-    assert_eq!(fuse.run(|| ran = true), Fused::Skipped);
-    assert_eq!(fuse.run(|| -> u32 { panic!("never runs") }), Fused::Skipped);
+    assert!(matches!(fuse.run(|| ran = true), Fused::Skipped));
+    assert!(matches!(
+        fuse.run(|| -> u32 { panic!("never runs") }),
+        Fused::Skipped
+    ));
     assert!(!ran, "a blown fuse runs no body");
 }
 
 /// **One `Panicked` per fuse**: of bodies that panic side by side on several
-/// threads, exactly one call answers `Panicked` and the rest `Skipped`.
+/// threads, exactly one call answers `Panicked` and the rest `Raced`, each with
+/// its payload.
 #[test]
 fn bodies_that_panic_side_by_side_blow_the_fuse_once() {
     use std::sync::{Arc, Barrier};
@@ -96,40 +116,120 @@ fn bodies_that_panic_side_by_side_blow_the_fuse_once() {
             })
             .collect();
         let answers: Vec<Fused<u32>> = threads.into_iter().map(|t| t.join().unwrap()).collect();
-        let blew = answers.iter().filter(|a| **a == Fused::Panicked).count();
-        assert_eq!(blew, 1, "{answers:?}");
+        let blew = answers
+            .iter()
+            .filter(|a| matches!(a, Fused::Panicked(_)))
+            .count();
+        let raced = answers
+            .iter()
+            .filter(|a| matches!(a, Fused::Raced(p) if p.message() == "side by side"))
+            .count();
+        assert_eq!((blew, raced), (1, 3), "{answers:?}");
     }
 }
 
-/// **A payload whose drop panics does not unwind out of the guard**: the
-/// guard answers the fallback and counts the one panic of the body.
+/// **A payload whose drop panics does not unwind**: dropping the `Payload` runs
+/// the payload's drop to the end, each panic it raises included.
 #[test]
-fn a_payload_whose_drop_panics_stays_inside_the_guard() {
+fn a_payload_whose_drop_panics_is_dropped_without_unwinding() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    static AFTERMATH: AtomicUsize = AtomicUsize::new(0);
+    /// The payload of the panic the bomb's drop raises.
+    struct Aftermath;
+    impl Drop for Aftermath {
+        fn drop(&mut self) {
+            if AFTERMATH.fetch_add(1, Ordering::Relaxed) == 0 {
+                panic!("the aftermath's drop");
+            }
+        }
+    }
     struct Bomb;
     impl Drop for Bomb {
         fn drop(&mut self) {
-            panic!("the payload's drop");
+            DROPS.fetch_add(1, Ordering::Relaxed);
+            std::panic::panic_any(Aftermath);
         }
     }
-    let panics = Tally::<Calls>::new();
-    let guard = PanicTally::new(panics.clone());
-    let answered: i32 = guard.run(-1, || std::panic::panic_any(Bomb));
-    assert_eq!(answered, -1);
-    assert_eq!(panics.get(), Calls::new(1));
+    let guard = PanicTally::new(Tally::<Calls>::new());
+    let payload = guard
+        .run(|| -> i32 { std::panic::panic_any(Bomb) })
+        .unwrap_err();
+    assert_eq!(payload.message(), "(not a string)");
+    assert_eq!(
+        DROPS.load(Ordering::Relaxed),
+        0,
+        "the guard did not free it"
+    );
+    // The bomb's drop panics, and that panic's payload is dropped too.
+    let dropped = std::panic::catch_unwind(AssertUnwindSafe(|| drop(payload)));
+    assert!(dropped.is_ok(), "nothing unwinds out of Payload's drop");
+    assert_eq!(DROPS.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        AFTERMATH.load(Ordering::Relaxed),
+        1,
+        "the panic the drop raised is freed too"
+    );
 
     let fuse = Fuse::new();
+    let Fused::Panicked(payload) = fuse.run(|| -> u32 { std::panic::panic_any(Bomb) }) else {
+        panic!("the body panics");
+    };
+    drop(payload);
+    assert_eq!(DROPS.load(Ordering::Relaxed), 2);
+}
+
+/// **The guards free nothing**: a payload that records its drop is still alive
+/// when `run` returns, and is freed when the caller drops the `Payload`.
+#[test]
+fn the_guards_leave_the_free_to_the_caller() {
+    use std::sync::Arc;
+    let marker = Arc::new(());
+    let guard = PanicTally::new(Tally::<Calls>::new());
+    let held = Arc::clone(&marker);
+    let payload = guard
+        .run(move || -> i32 { std::panic::panic_any(held) })
+        .unwrap_err();
+    assert_eq!(Arc::strong_count(&marker), 2, "the payload still holds it");
+    drop(payload);
+    assert_eq!(Arc::strong_count(&marker), 1);
+}
+
+/// **Dropping a payload inside an audio block is caught in a debug build**, and
+/// the payload is freed before the check fires.
+#[test]
+#[cfg(debug_assertions)]
+fn dropping_a_payload_inside_a_block_panics_in_a_debug_build() {
+    use std::sync::Arc;
+    let marker = Arc::new(());
+    let held = Arc::clone(&marker);
+    let payload = PanicTally::new(Tally::<Calls>::new())
+        .run(move || -> i32 { std::panic::panic_any(held) })
+        .unwrap_err();
+    let dropped = {
+        let _block = tutti_rt_scope::RtScope::enter();
+        std::panic::catch_unwind(AssertUnwindSafe(move || drop(payload)))
+    };
+    assert!(dropped.is_err(), "a drop inside a block panics");
     assert_eq!(
-        fuse.run(|| -> u32 { std::panic::panic_any(Bomb) }),
-        Fused::Panicked
+        Arc::strong_count(&marker),
+        1,
+        "the payload was freed anyway"
     );
 }
 
+/// **A message is the payload text or names a non-string.**
 #[test]
-fn a_panic_message_is_the_payload_text_or_names_a_non_string() {
-    let literal: Box<dyn std::any::Any + Send> = Box::new("static text");
-    let owned: Box<dyn std::any::Any + Send> = Box::new(String::from("owned text"));
-    let other: Box<dyn std::any::Any + Send> = Box::new(7_u32);
-    assert_eq!(panic_message(literal.as_ref()), "static text");
-    assert_eq!(panic_message(owned.as_ref()), "owned text");
-    assert_eq!(panic_message(other.as_ref()), "(not a string)");
+fn a_message_is_the_payload_text_or_names_a_non_string() {
+    let guard = PanicTally::new(Tally::<Calls>::new());
+    let literal = guard.run(|| -> () { panic!("static text") }).unwrap_err();
+    let owned = guard
+        .run(|| -> () { panic!("{} text", "owned") })
+        .unwrap_err();
+    let other = guard
+        .run(|| -> () { std::panic::panic_any(7_u32) })
+        .unwrap_err();
+    assert_eq!(literal.message(), "static text");
+    assert_eq!(owned.message(), "owned text");
+    assert_eq!(other.message(), "(not a string)");
 }

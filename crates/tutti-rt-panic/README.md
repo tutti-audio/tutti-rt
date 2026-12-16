@@ -4,13 +4,14 @@
 [![docs.rs](https://docs.rs/tutti-rt-panic/badge.svg)](https://docs.rs/tutti-rt-panic)
 [![license](https://img.shields.io/crates/l/tutti-rt-panic.svg)](#license)
 
-Guards for the body of a callback that C, the OS or a plugin calls, so a panic in it never unwinds into the caller (which aborts the process). `PanicTally` answers a fallback and counts the panic; `Fuse` stops running the body after the first one. `panic_message` reads a caught panic's text.
+Guards for the body of a callback that C, the OS or a plugin calls, so a panic in it never unwinds into the caller (which aborts the process). `PanicTally` counts the panic and returns its `Payload`; `Fuse` stops running the body after the first one and returns the `Payload` of that panic. A guard never frees the payload: the caller drops it on a thread where freeing is allowed, and the audio thread moves it to the control side instead.
 
 Use `PanicTally` when the callback may be called again and each call stands alone, and `Fuse` when whatever the body held may be half-written, so its owner must stop:
 
-- Both take `&self` and never unwind, even if a panic payload's own drop panics.
-- On a body that returns, they add no waiting, allocating or freeing.
-- Exactly one call per `Fuse` answers `Panicked`, so its owner records the panic once.
+- Both take `&self` and never unwind, even if a panic payload's own drop panics (`Payload`'s drop catches it).
+- On a body that returns, they add no waiting, allocating or freeing; on a body that panics they free nothing. The panic runtime still allocates the payload's box and runs the panic hook, which the guards cannot avoid.
+- A `Payload` dropped inside an `RtScope` panics in a debug build.
+- Exactly one call per `Fuse` answers `Panicked`, so its owner records the panic once; a body that panics after it answers `Raced`, with its payload.
 
 ## Example
 
@@ -18,18 +19,23 @@ Use `PanicTally` when the callback may be called again and each call stands alon
 use tutti_rt_gauge::Tally;
 use tutti_rt_panic::{Fuse, Fused, PanicTally};
 
-// A callback that may be called again: a panic answers the fallback and is counted.
+// A callback that may be called again: a panic is counted and its payload returned.
 let panics = Tally::<u64>::new();
 let guard = PanicTally::new(panics.clone());
-assert_eq!(guard.run(-1, || 7), 7);
-assert_eq!(guard.run(-1, || panic!("a plugin callback went wrong")), -1);
+assert_eq!(guard.run(|| 7).ok(), Some(7));
+let payload = guard.run(|| -> i32 { panic!("a plugin callback went wrong") }).unwrap_err();
+assert_eq!(payload.message(), "a plugin callback went wrong");
+drop(payload); // the caller frees it, here on a thread where that is allowed
 assert_eq!(panics.get(), 1);
 
 // A body whose owner stops after one panic: the first panic blows the fuse.
 let fuse = Fuse::new();
-assert_eq!(fuse.run(|| 1), Fused::Ran(1));
-assert_eq!(fuse.run(|| -> i32 { panic!("half-written state") }), Fused::Panicked);
-assert_eq!(fuse.run(|| 2), Fused::Skipped); // the body does not run again
+assert!(matches!(fuse.run(|| 1), Fused::Ran(1)));
+let Fused::Panicked(payload) = fuse.run(|| -> i32 { panic!("half-written state") }) else {
+    unreachable!("the body panics");
+};
+assert_eq!(payload.message(), "half-written state");
+assert!(matches!(fuse.run(|| 2), Fused::Skipped)); // the body does not run again
 assert!(fuse.is_blown());
 ```
 

@@ -32,8 +32,8 @@ fn a_returning_body_runs_inside_a_scope() {
     let fuse = Fuse::new();
     {
         let _block = RtScope::enter();
-        assert_eq!(guard.run(0_i32, || 41 + 1), 42);
-        assert_eq!(fuse.run(|| 7), Fused::Ran(7));
+        assert_eq!(guard.run(|| 41 + 1).ok(), Some(42));
+        assert!(matches!(fuse.run(|| 7), Fused::Ran(7)));
         assert!(!fuse.is_blown());
     }
     assert_eq!(panics.get(), Panics(0));
