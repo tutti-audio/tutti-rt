@@ -52,6 +52,36 @@ impl<T> Mutex<T> {
         Self(sync::Mutex::new(value))
     }
 
+    /// A lock holding `value` that has been locked and unlocked once, so no later
+    /// [`lock`](Self::lock) allocates.
+    ///
+    /// On some targets std's `Mutex` allocates the first time it is locked: on
+    /// macOS it is a `pthread_mutex_t` boxed on the heap at that point. A lock
+    /// that a thread which must not allocate takes (an audio callback, an input
+    /// delivery thread) is made with this constructor on the control side, so
+    /// the first lock that thread takes finds the lock already set up. Where
+    /// std's mutex needs no heap, this is [`new`](Self::new) plus one
+    /// uncontended lock.
+    ///
+    /// Not `const`, and it takes the lock: call it on a thread that may wait
+    /// and allocate, never inside an [`RtScope`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_lock::Mutex;
+    ///
+    /// let queue = Mutex::new_initialised(Vec::<u8>::new());
+    /// queue.lock().push(1);
+    /// assert_eq!(queue.into_inner(), [1]);
+    /// ```
+    #[must_use]
+    pub fn new_initialised(value: T) -> Self {
+        let lock = Self::new(value);
+        drop(lock.lock());
+        lock
+    }
+
     /// Consumes the lock and returns its value, whether or not a holder
     /// panicked.
     pub fn into_inner(self) -> T {
