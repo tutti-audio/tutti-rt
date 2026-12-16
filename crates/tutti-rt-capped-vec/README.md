@@ -6,6 +6,8 @@
 
 A `Vec`-like collection whose capacity is fixed when you build it and which never grows. The whole storage is allocated once, up front, so pushing, removing and clearing on an audio thread never touch the heap.
 
+The crate is `#![no_std]` and needs only `alloc`.
+
 Reach for it for a per-block buffer whose size is known only at run time (a parameter count, a block length):
 
 - A push past the cap is refused and counted, and the item is handed back, never dropped on the spot.

@@ -34,6 +34,16 @@
 //! ```
 
 #![forbid(unsafe_code)]
+#![no_std]
+
+extern crate alloc;
+
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+use std::prelude::v1::*;
+
+use alloc::vec::Vec;
 
 /// A vector with a fixed capacity, chosen when it is built (possibly only at run
 /// time, such as a parameter count times a block length).
@@ -193,7 +203,10 @@ impl<T> CappedVec<T> {
     ///
     /// If the range starts after its end or ends past [`len`](Self::len).
     #[inline]
-    pub fn drain<R: core::ops::RangeBounds<usize>>(&mut self, range: R) -> std::vec::Drain<'_, T> {
+    pub fn drain<R: core::ops::RangeBounds<usize>>(
+        &mut self,
+        range: R,
+    ) -> alloc::vec::Drain<'_, T> {
         self.buf.drain(range)
     }
 

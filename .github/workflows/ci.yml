@@ -101,6 +101,13 @@ jobs:
       - run: rustup show
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo check -p tutti-rt-main-thread --target wasm32-unknown-unknown --locked
+  capped-vec-no-std:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: rustup target add x86_64-unknown-none
+      - run: cargo build -p tutti-rt-capped-vec --target x86_64-unknown-none --locked
   # Each dependency's declared lower bound is a version that builds: resolve every direct
   # dependency to its minimum and check all targets.
   min-versions:
