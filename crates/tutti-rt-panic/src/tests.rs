@@ -197,8 +197,11 @@ fn the_guards_leave_the_free_to_the_caller() {
 
 /// **Dropping a payload inside an audio block is caught in a debug build**, and
 /// the payload is freed before the check fires.
+///
+/// Not built with the `rtsan` feature: there the sanitizer aborts on the free
+/// inside the block itself, which is the stronger form of the same check.
 #[test]
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(feature = "rtsan")))]
 fn dropping_a_payload_inside_a_block_panics_in_a_debug_build() {
     use std::sync::Arc;
     let marker = Arc::new(());
