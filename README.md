@@ -14,6 +14,14 @@ The **audio thread** is the thread a sound driver calls to fill each buffer. It 
 - The `atomic` crate's `Atomic<T>` to set a mode the audio thread reads: a `#[repr(u8)]` enum with `bytemuck::NoUninit`, with `const { assert!(Atomic::<T>::is_lock_free()) }` where `T` is generic.
 - `tutti-rt-slot` to move an object into the audio thread, swap it and get it back.
 
+## Scope
+
+tutti-rt holds the primitives that code on an audio thread is built from: scopes, locks, slots, sequence locks, wake-ups, readings, panic guards, request flags and the main-thread marker. It has no audio data, no units and no DSP: a crate here does not know what a sample, a rate or a frequency is.
+
+Quantities go to [tutti-units](https://github.com/tutti-audio/tutti-units), views of audio data to [tutti-buffers](https://github.com/tutti-audio/tutti-buffers), algorithms to [tutti-dsp](https://github.com/tutti-audio/tutti-dsp), and MIDI to [tutti-midi-spec](https://github.com/tutti-audio/tutti-midi-spec), [tutti-midi-platform](https://github.com/tutti-audio/tutti-midi-platform) and [tutti-midi](https://github.com/tutti-audio/tutti-midi).
+
+tutti-rt is the bottom of the stack: it depends on no other tutti repository, and tutti-units, tutti-midi-platform and tutti-midi build on it.
+
 ## Crates
 
 | Crate | What it is |
