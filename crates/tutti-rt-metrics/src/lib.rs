@@ -109,7 +109,9 @@
 
 extern crate alloc;
 
-#[cfg(all(test, not(feature = "std")))]
+// Tests, and the loom model's value table (`sync::Value`), use std even when the
+// `std` feature is off.
+#[cfg(all(any(test, loom), not(feature = "std")))]
 extern crate std;
 
 use core::marker::PhantomData;

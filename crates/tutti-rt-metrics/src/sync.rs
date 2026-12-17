@@ -23,7 +23,7 @@ pub(crate) use atomic::Atomic as Value;
 #[cfg(loom)]
 pub(crate) struct Value<U> {
     word: AtomicU64,
-    stored: std::sync::Mutex<Vec<(u64, U)>>,
+    stored: std::sync::Mutex<std::vec::Vec<(u64, U)>>,
 }
 
 #[cfg(loom)]
@@ -32,7 +32,7 @@ impl<U: bytemuck::NoUninit> Value<U> {
         let word = Self::word_of(&value);
         Self {
             word: AtomicU64::new(word),
-            stored: std::sync::Mutex::new(vec![(word, value)]),
+            stored: std::sync::Mutex::new(std::vec![(word, value)]),
         }
     }
 

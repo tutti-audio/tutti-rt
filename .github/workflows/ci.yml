@@ -52,6 +52,8 @@ jobs:
       - run: rustup show
       # `--cfg loom` changes what the lints see, and no other job compiles it.
       - run: cargo clippy --locked -p tutti-rt-seqlock -p tutti-rt-metrics -p tutti-rt-request-flags -p tutti-rt-notify --all-targets -- -D warnings
+      # A dependent may build metrics without `std` under `--cfg loom` (tutti-units turns it off).
+      - run: cargo clippy --locked -p tutti-rt-metrics --no-default-features --lib -- -D warnings
       - run: |
           cargo test --locked -p tutti-rt-seqlock --release --test seq_lock_loom
           LOOM_MAX_PREEMPTIONS=4 cargo test --locked -p tutti-rt-seqlock --release --test seq_count_loom
