@@ -14,7 +14,10 @@ categories = ["multimedia::audio", "concurrency"]
 workspace = true
 
 [features]
-rtsan = ["tutti-rt-scope/rtsan"]
+default = ["std"]
+# The writers' `ControlDrop` debug check; without it the crate is `no_std` with `alloc`.
+std = ["dep:tutti-rt-scope"]
+rtsan = ["std", "tutti-rt-scope/rtsan"]
 
 [dependencies]
 # A gauge's value is stored in an `atomic::Atomic<U>`; without the `fallback` feature a value
@@ -25,7 +28,7 @@ atomic = { version = "0.6.1", default-features = false }
 bytemuck = { version = "1.16", features = ["derive"] }
 
 # The writers' `ControlDrop`: dropped inside an audio block, it panics in a debug build.
-tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
+tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope", optional = true }
 
 # Under `--cfg loom` the atomics and the `Arc` are loom's, so
 # `tests/metrics_loom.rs` checks the shipped code.

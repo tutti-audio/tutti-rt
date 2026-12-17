@@ -28,8 +28,20 @@
 //! reader that other data is ready.
 //!
 //! **Freeing.** Drop a writer on a control thread. The shared cell is freed when
-//! its last handle is dropped, and freeing allocates; a debug build panics if a
-//! writer is dropped inside a `RealtimeScope`.
+//! its last handle is dropped, and freeing allocates; with the `std` feature a debug build
+//! panics if a writer is dropped inside a `RealtimeScope`.
+//!
+//! # Features and `no_std`
+//!
+//! - `std` (on by default): the writers carry a `tutti_rt_scope::ControlDrop`, the debug
+//!   check that a writer is not dropped inside an audio block. That check needs thread-local
+//!   storage, so it needs std.
+//! - `rtsan`: forwards to `tutti-rt-scope`'s feature of that name; it needs `std`.
+//!
+//! Without `std` the crate is `#![no_std]` and needs only `alloc` (the cell is an
+//! `alloc::sync::Arc`). Every item is available (`Gauge`, `GaugeWriter`, `Counter`,
+//! `CounterWriter`, `SharedCounter`, `Count`, `Words`, `NoUninit`); the writers have no
+//! `ControlDrop` field, so dropping one inside an audio block is not checked.
 //!
 //! The cell knows no reading: `U` is whatever the owner of the measurement
 //! defines. A gauge's `U` is a [`NoUninit`] type that is stored whole in one atomic word
@@ -93,8 +105,14 @@
 //! ```
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(feature = "std"), no_std)]
 
-use std::marker::PhantomData;
+extern crate alloc;
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
+use core::marker::PhantomData;
 
 mod count;
 mod shared_counter;
@@ -103,8 +121,10 @@ pub use bytemuck::NoUninit;
 pub use count::{Count, Words};
 pub use shared_counter::SharedCounter;
 
+use alloc::boxed::Box;
 use atomic::Atomic;
 use sync::{Arc, AtomicBool, AtomicU64, Ordering, Value};
+#[cfg(feature = "std")]
 use tutti_rt_scope::ControlDrop;
 
 /// A [`Count`] of no totals is refused when its counter or shared counter is built, at
@@ -321,6 +341,7 @@ impl<U: NoUninit> Gauge<U> {
     /// ```
     pub fn reopen(&self) -> Option<GaugeWriter<U>> {
         self.cell.closed.reopen().then(|| GaugeWriter {
+            #[cfg(feature = "std")]
             _control: ControlDrop::new(),
             cell: Arc::clone(&self.cell),
             _reading: PhantomData,
@@ -332,6 +353,7 @@ impl<U: NoUninit> Gauge<U> {
 /// thread. [`set`](Self::set) takes `&mut self`.
 #[must_use]
 pub struct GaugeWriter<U: NoUninit> {
+    #[cfg(feature = "std")]
     _control: ControlDrop<Self>,
     cell: Arc<GaugeCell<U>>,
     _reading: PhantomData<fn(U)>,
@@ -379,6 +401,7 @@ pub fn gauge<U: NoUninit>(initial: U) -> (GaugeWriter<U>, Gauge<U>) {
     let cell = GaugeCell::new(initial);
     (
         GaugeWriter {
+            #[cfg(feature = "std")]
             _control: ControlDrop::new(),
             cell: Arc::clone(&cell),
             _reading: PhantomData,
@@ -520,6 +543,7 @@ impl<U: Count> Counter<U> {
     /// ```
     pub fn reopen(&self) -> Option<CounterWriter<U>> {
         self.cell.closed.reopen().then(|| CounterWriter {
+            #[cfg(feature = "std")]
             _control: ControlDrop::new(),
             cell: Arc::clone(&self.cell),
             _count: PhantomData,
@@ -531,6 +555,7 @@ impl<U: Count> Counter<U> {
 /// thread. [`add`](Self::add) takes `&mut self`.
 #[must_use]
 pub struct CounterWriter<U: Count> {
+    #[cfg(feature = "std")]
     _control: ControlDrop<Self>,
     cell: Arc<Shared>,
     _count: PhantomData<fn(U)>,
@@ -580,6 +605,7 @@ pub fn counter<U: Count>() -> (CounterWriter<U>, Counter<U>) {
     let cell = Shared::new(<U::Words as Words>::LEN - 1);
     (
         CounterWriter {
+            #[cfg(feature = "std")]
             _control: ControlDrop::new(),
             cell: Arc::clone(&cell),
             _count: PhantomData,
@@ -591,28 +617,28 @@ pub fn counter<U: Count>() -> (CounterWriter<U>, Counter<U>) {
     )
 }
 
-impl<U: NoUninit> std::fmt::Debug for GaugeWriter<U> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<U: NoUninit> core::fmt::Debug for GaugeWriter<U> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("GaugeWriter").finish_non_exhaustive()
     }
 }
 
-impl<U: Count> std::fmt::Debug for CounterWriter<U> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<U: Count> core::fmt::Debug for CounterWriter<U> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CounterWriter").finish_non_exhaustive()
     }
 }
 
-impl<U: NoUninit> std::fmt::Debug for Gauge<U> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<U: NoUninit> core::fmt::Debug for Gauge<U> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Gauge")
             .field("closed", &self.is_closed())
             .finish_non_exhaustive()
     }
 }
 
-impl<U: Count> std::fmt::Debug for Counter<U> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<U: Count> core::fmt::Debug for Counter<U> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Counter")
             .field("closed", &self.is_closed())
             .finish_non_exhaustive()

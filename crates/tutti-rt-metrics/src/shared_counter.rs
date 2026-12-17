@@ -25,7 +25,8 @@
 //! that races an add may read one word before it and the next after it. Once
 //! every adding thread has joined, `get` is exact.
 
-use std::marker::PhantomData;
+use alloc::boxed::Box;
+use core::marker::PhantomData;
 
 use super::{Count, Words};
 use crate::sync::{Arc, AtomicU64, Ordering};
@@ -120,8 +121,8 @@ fn read<U: Count>(cells: &Cells) -> U {
     U::from_words(words)
 }
 
-impl<U: Count> std::fmt::Debug for SharedCounter<U> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<U: Count> core::fmt::Debug for SharedCounter<U> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("SharedCounter").finish_non_exhaustive()
     }
 }

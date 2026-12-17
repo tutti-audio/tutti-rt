@@ -7,9 +7,9 @@ pub(crate) use loom::sync::Arc;
 pub(crate) use loom::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 #[cfg(not(loom))]
-pub(crate) use std::sync::Arc;
+pub(crate) use alloc::sync::Arc;
 #[cfg(not(loom))]
-pub(crate) use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+pub(crate) use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The cell a gauge's value is stored in: `atomic::Atomic<U>`.
 #[cfg(not(loom))]
