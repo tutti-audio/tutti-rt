@@ -19,9 +19,7 @@ workspace = true
 # are in the public API.
 bytemuck = { version = "1.16", features = ["derive"] }
 
-# `Generation` and `Epoch` are `AtomicWord`s, and the epoch a writer sets is a
-# `Gauge<Epoch>`.
-tutti-rt-atomic-cell = { version = "0.1.0", path = "../tutti-rt-atomic-cell" }
+# The epoch a writer sets is a `Gauge<Epoch>`.
 tutti-rt-gauge = { version = "0.1.0", path = "../tutti-rt-gauge" }
 
 # Under `--cfg loom` the atomics and fences are loom's, so the models in

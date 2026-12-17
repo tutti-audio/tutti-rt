@@ -12,6 +12,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "atomic"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a89cbf775b137e9b968e67227ef7f775587cde3fd31b0d8599dbd0f598a48340"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -384,25 +393,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tutti-rt-atomic-cell"
-version = "0.1.0"
-dependencies = [
- "loom",
- "tutti-rt-atomic-cell-derive",
- "tutti-rt-scope",
-]
-
-[[package]]
-name = "tutti-rt-atomic-cell-derive"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "tutti-rt-atomic-cell",
-]
-
-[[package]]
 name = "tutti-rt-bells"
 version = "0.1.0"
 dependencies = [
@@ -414,8 +404,9 @@ dependencies = [
 name = "tutti-rt-gauge"
 version = "0.1.0"
 dependencies = [
+ "atomic",
+ "bytemuck",
  "loom",
- "tutti-rt-atomic-cell",
  "tutti-rt-scope",
 ]
 
@@ -438,7 +429,6 @@ dependencies = [
 name = "tutti-rt-panic"
 version = "0.1.0"
 dependencies = [
- "tutti-rt-atomic-cell",
  "tutti-rt-gauge",
  "tutti-rt-scope",
 ]
@@ -464,7 +454,6 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "loom",
- "tutti-rt-atomic-cell",
  "tutti-rt-gauge",
  "tutti-rt-scope",
 ]

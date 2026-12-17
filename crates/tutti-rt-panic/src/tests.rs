@@ -1,6 +1,6 @@
 use super::*;
 use std::panic::AssertUnwindSafe;
-use tutti_rt_atomic_cell::Count;
+use tutti_rt_gauge::Count;
 use tutti_rt_gauge::Tally;
 
 /// A count of calls, as an owner would name one.

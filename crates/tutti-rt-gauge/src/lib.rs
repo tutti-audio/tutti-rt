@@ -32,9 +32,21 @@
 //! writer is dropped inside an `RtScope`.
 //!
 //! The cell knows no reading: `U` is whatever the owner of the measurement
-//! defines. A gauge's `U` is an [`AtomicWord`] (`()`, `[u32; 2]`, a fieldless enum
-//! with `#[derive(AtomicWord)]`, or an owner's own type that implements it). A counter's is a
-//! [`Count`], which `u64` implements.
+//! defines. A gauge's `U` is a [`NoUninit`] type that is stored whole in one atomic word
+//! (see "A gauge's value" below). A counter's is a [`Count`], which `u64` implements.
+//!
+//! # A gauge's value
+//!
+//! A gauge stores its `U` in an [`atomic::Atomic<U>`](atomic::Atomic), so `U` must be
+//! 1, 2, 4 or 8 bytes, aligned to its size, with no padding: a `#[repr(transparent)]`
+//! wrapper of a number, a `#[repr(u8)]` fieldless enum, or a `#[repr(C, align(8))]` pair of
+//! `u32`. Any other `U` would take one of that crate's global spin locks, which the audio
+//! thread must never wait on, so [`gauge()`] refuses it when it is compiled. Derive
+//! [`NoUninit`] (it refuses padding the same way; it needs the `bytemuck` crate, with its
+//! `derive` feature, in your dependencies). `()` is not a gauge value: it has no bytes.
+//!
+//! Loom does not model `Atomic`, so under `--cfg loom` the value's bytes travel in a loom
+//! atomic word instead and the model explores them like any other word.
 //!
 //! **Closed.** [`Gauge::is_closed`] and [`Counter::is_closed`] return `true` once
 //! the writer has been dropped. After that the reading no longer changes unless
@@ -47,10 +59,10 @@
 //! ```
 //! use std::thread;
 //!
-//! use tutti_rt_atomic_cell::AtomicWord;
-//! use tutti_rt_gauge::{counter, gauge};
+//! use tutti_rt_gauge::{NoUninit, counter, gauge};
 //!
-//! #[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]
+//! #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
+//! #[repr(u8)]
 //! enum Level {
 //!     Quiet,
 //!     Loud,
@@ -84,39 +96,22 @@
 
 use std::marker::PhantomData;
 
+mod count;
 mod sync;
 mod tally;
+pub use bytemuck::NoUninit;
+pub use count::{Count, Words};
 pub use tally::Tally;
 
-use sync::{Arc, AtomicBool, AtomicU64, Ordering};
-use tutti_rt_atomic_cell::AtomicWord;
-use tutti_rt_atomic_cell::{Count, Words};
+use atomic::Atomic;
+use sync::{Arc, AtomicBool, AtomicU64, Ordering, Value};
 use tutti_rt_scope::ControlDrop;
-
-/// The word `value` encodes, checked to decode: a gauge holds only such
-/// words, so `get` is total.
-///
-/// # Panics
-///
-/// When `U`'s `from_word` refuses the word its `to_word` wrote: a broken
-/// [`AtomicWord`] impl, named at the write, never at a read.
-#[inline]
-#[track_caller]
-fn encode<U: AtomicWord>(value: U) -> u64 {
-    let word = value.to_word();
-    assert!(
-        U::from_word(word).is_some(),
-        "{}'s `from_word` refuses the word its `to_word` wrote",
-        std::any::type_name::<U>()
-    );
-    word
-}
 
 /// A [`Count`] of no tallies is refused when its counter or tally is built, at
 /// compile time.
 ///
 /// ```compile_fail,E0080
-/// use tutti_rt_atomic_cell::Count;
+/// use tutti_rt_gauge::Count;
 /// use tutti_rt_gauge::counter;
 ///
 /// #[derive(Clone, Copy)]
@@ -138,7 +133,7 @@ fn encode<U: AtomicWord>(value: U) -> u64 {
 /// A tally refuses it the same way.
 ///
 /// ```compile_fail,E0080
-/// use tutti_rt_atomic_cell::Count;
+/// use tutti_rt_gauge::Count;
 /// use tutti_rt_gauge::Tally;
 ///
 /// #[derive(Clone, Copy)]
@@ -159,24 +154,55 @@ fn encode<U: AtomicWord>(value: U) -> u64 {
 #[cfg(doctest)]
 struct NoTallies;
 
-/// The cell both shapes read: the value's word and the writer's gone flag.
+/// The writer's gone flag, which both shapes' cells carry.
+#[derive(Debug)]
+struct Closed(AtomicBool);
+
+impl Closed {
+    /// Raises the flag. The `Release` store follows the writer's last
+    /// value store, so a reader that sees it closed sees every value written.
+    #[inline]
+    fn close(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    /// Whether the writer has dropped. Read before the value, so a closed
+    /// cell is read at its last value.
+    #[inline]
+    fn is_closed(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// Takes the writer's place if it has dropped: one exchange from closed to
+    /// open. The `Acquire` side pairs with the dropping writer's `Release`
+    /// store of the flag, which follows its last value store, so the new
+    /// writer starts from that value; two callers race on one exchange and
+    /// one wins. No store-load pair exists to fence: the exchange is the one
+    /// access to the flag that decides.
+    fn reopen(&self) -> bool {
+        self.0
+            .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+}
+
+/// A counter's cell: its words and the writer's gone flag.
 #[derive(Debug)]
 struct Shared {
-    /// Word 0 of the value: a gauge's whole value, a counter's first tally.
+    /// Word 0 of the value: a counter's first tally.
     value: AtomicU64,
-    /// A counter's tallies after the first; empty for a gauge and a one-word
-    /// count. Allocated once, with the cell.
+    /// A counter's tallies after the first; empty for a one-word count.
+    /// Allocated once, with the cell.
     rest: Box<[AtomicU64]>,
-    /// Raised (`Release`) by the writer's drop, after its last store.
-    closed: AtomicBool,
+    closed: Closed,
 }
 
 impl Shared {
-    fn new(initial: u64, extra_words: usize) -> Arc<Self> {
+    fn new(extra_words: usize) -> Arc<Self> {
         Arc::new(Self {
-            value: AtomicU64::new(initial),
+            value: AtomicU64::new(0),
             rest: (0..extra_words).map(|_| AtomicU64::new(0)).collect(),
-            closed: AtomicBool::new(false),
+            closed: Closed(AtomicBool::new(false)),
         })
     }
 
@@ -188,31 +214,28 @@ impl Shared {
             Some(j) => &self.rest[j],
         }
     }
+}
 
-    /// Raises the closed flag. The `Release` store follows the writer's last
-    /// value store, so a reader that sees it closed sees every value written.
-    #[inline]
-    fn close(&self) {
-        self.closed.store(true, Ordering::Release);
-    }
+/// A gauge's cell: its value and the writer's gone flag.
+struct GaugeCell<U: NoUninit> {
+    value: Value<U>,
+    closed: Closed,
+}
 
-    /// Whether the writer has dropped. Read before the value, so a closed
-    /// cell is read at its last value.
-    #[inline]
-    fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
-    }
-
-    /// Takes the writer's place if it has dropped: one exchange from closed to
-    /// open. The `Acquire` side pairs with the dropping writer's `Release`
-    /// store of `closed`, which follows its last value store, so the new
-    /// writer starts from that value; two callers race on one exchange and
-    /// one wins. No store-load pair exists to fence: the exchange is the one
-    /// access to the flag that decides.
-    fn reopen(&self) -> bool {
-        self.closed
-            .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+impl<U: NoUninit> GaugeCell<U> {
+    /// A cell holding `initial`, open. Refuses at compile time a `U` that is not
+    /// lock-free in `Atomic`.
+    fn new(initial: U) -> Arc<Self> {
+        const {
+            assert!(
+                Atomic::<U>::is_lock_free(),
+                "a gauge's value must be 1, 2, 4 or 8 bytes, aligned to its size (add `#[repr(transparent)]`, `#[repr(u8)]` or `#[repr(C, align(8))]`)"
+            );
+        }
+        Arc::new(Self {
+            value: Value::new(initial),
+            closed: Closed(AtomicBool::new(false)),
+        })
     }
 }
 
@@ -222,10 +245,10 @@ impl Shared {
 /// code writes, never a control another thread sets.
 ///
 /// ```
-/// use tutti_rt_atomic_cell::AtomicWord;
-/// use tutti_rt_gauge::gauge;
+/// use tutti_rt_gauge::{NoUninit, gauge};
 ///
-/// #[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]
+/// #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
+/// #[repr(u8)]
 /// enum Level {
 ///     Quiet,
 ///     Loud,
@@ -237,12 +260,12 @@ impl Shared {
 /// writer.set(Level::Quiet); // a level moves both ways
 /// assert_eq!(reduction.clone().get(), Level::Quiet);
 /// ```
-pub struct Gauge<U: AtomicWord> {
-    cell: Arc<Shared>,
+pub struct Gauge<U: NoUninit> {
+    cell: Arc<GaugeCell<U>>,
     _reading: PhantomData<fn() -> U>,
 }
 
-impl<U: AtomicWord> Clone for Gauge<U> {
+impl<U: NoUninit> Clone for Gauge<U> {
     fn clone(&self) -> Self {
         Self {
             cell: Arc::clone(&self.cell),
@@ -251,19 +274,13 @@ impl<U: AtomicWord> Clone for Gauge<U> {
     }
 }
 
-impl<U: AtomicWord> Gauge<U> {
+impl<U: NoUninit> Gauge<U> {
     /// Returns the latest value written, or the initial one if none was. Does
     /// not allocate, lock or wait.
-    ///
-    /// # Panics
-    ///
-    /// Only for an impl that breaks the [`AtomicWord`] contract: the cell holds
-    /// only words that `gauge` and `set` checked decode.
     #[inline]
     #[must_use]
     pub fn get(&self) -> U {
-        U::from_word(self.cell.word(0).load(Ordering::Acquire))
-            .expect("a gauge holds only words its `to_word` wrote, which `from_word` decodes")
+        self.cell.value.load(Ordering::Acquire)
     }
 
     /// Returns `true` if no writer is attached: the value read is the last one
@@ -271,7 +288,7 @@ impl<U: AtomicWord> Gauge<U> {
     #[inline]
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.cell.is_closed()
+        self.cell.closed.is_closed()
     }
 
     /// Returns a new writer for the cell once the previous one has dropped, and
@@ -284,10 +301,10 @@ impl<U: AtomicWord> Gauge<U> {
     /// cell is open again, and closes again when the new writer drops.
     ///
     /// ```
-    /// use tutti_rt_atomic_cell::AtomicWord;
-    /// use tutti_rt_gauge::gauge;
+    /// use tutti_rt_gauge::{NoUninit, gauge};
     ///
-    /// #[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]
+    /// #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
+    /// #[repr(u8)]
     /// enum Level {
     ///     Quiet,
     ///     Loud,
@@ -303,7 +320,7 @@ impl<U: AtomicWord> Gauge<U> {
     /// assert_eq!(level.get(), Level::Quiet);
     /// ```
     pub fn reopen(&self) -> Option<GaugeWriter<U>> {
-        self.cell.reopen().then(|| GaugeWriter {
+        self.cell.closed.reopen().then(|| GaugeWriter {
             _control: ControlDrop::new(),
             cell: Arc::clone(&self.cell),
             _reading: PhantomData,
@@ -314,29 +331,25 @@ impl<U: AtomicWord> Gauge<U> {
 /// The writer of a [`Gauge`]; there is one per gauge. Move it to the audio
 /// thread. [`set`](Self::set) takes `&mut self`.
 #[must_use]
-pub struct GaugeWriter<U: AtomicWord> {
+pub struct GaugeWriter<U: NoUninit> {
     _control: ControlDrop<Self>,
-    cell: Arc<Shared>,
+    cell: Arc<GaugeCell<U>>,
     _reading: PhantomData<fn(U)>,
 }
 
-impl<U: AtomicWord> GaugeWriter<U> {
+impl<U: NoUninit> GaugeWriter<U> {
     /// Replaces the reading. Does not allocate, lock or wait. Takes `&mut self`:
     /// the one writer is not shared.
     ///
-    /// # Panics
-    ///
-    /// When `U`'s [`AtomicWord`] impl does not decode its own encoding.
     #[inline]
-    #[track_caller]
     pub fn set(&mut self, value: U) {
-        self.cell.word(0).store(encode(value), Ordering::Release);
+        self.cell.value.store(value, Ordering::Release);
     }
 }
 
-impl<U: AtomicWord> Drop for GaugeWriter<U> {
+impl<U: NoUninit> Drop for GaugeWriter<U> {
     fn drop(&mut self) {
-        self.cell.close();
+        self.cell.closed.close();
     }
 }
 
@@ -345,23 +358,25 @@ impl<U: AtomicWord> Drop for GaugeWriter<U> {
 /// Allocates; call it on a control thread, then move the writer to the audio
 /// thread.
 ///
-/// # Panics
+/// A `U` that `Atomic` could not store without a lock is a compile error (see the
+/// crate docs, "A gauge's value"):
 ///
-/// When `U`'s [`AtomicWord`] impl does not decode its own encoding.
+/// ```compile_fail,E0080
+/// let _ = tutti_rt_gauge::gauge([0_u64; 2]); // 16 bytes
+/// ```
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_rt_gauge::gauge;
 ///
-/// let (mut writer, peak) = gauge([0_u32, 0]); // a pair is an `AtomicWord`
-/// writer.set([7, 9]); // on the audio thread
-/// assert_eq!(peak.get(), [7, 9]); // on any thread
+/// let (mut writer, peak) = gauge(0.0_f32);
+/// writer.set(0.5); // on the audio thread
+/// assert_eq!(peak.get(), 0.5); // on any thread
 /// ```
 #[must_use = "the writer is the only way to set the reading"]
-#[track_caller]
-pub fn gauge<U: AtomicWord>(initial: U) -> (GaugeWriter<U>, Gauge<U>) {
-    let cell = Shared::new(encode(initial), 0);
+pub fn gauge<U: NoUninit>(initial: U) -> (GaugeWriter<U>, Gauge<U>) {
+    let cell = GaugeCell::new(initial);
     (
         GaugeWriter {
             _control: ControlDrop::new(),
@@ -483,7 +498,7 @@ impl<U: Count> Counter<U> {
     #[inline]
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.cell.is_closed()
+        self.cell.closed.is_closed()
     }
 
     /// Returns a new writer for the cell once the previous one has dropped, and
@@ -504,7 +519,7 @@ impl<U: Count> Counter<U> {
     /// assert_eq!(lost.get(), 5);
     /// ```
     pub fn reopen(&self) -> Option<CounterWriter<U>> {
-        self.cell.reopen().then(|| CounterWriter {
+        self.cell.closed.reopen().then(|| CounterWriter {
             _control: ControlDrop::new(),
             cell: Arc::clone(&self.cell),
             _count: PhantomData,
@@ -541,7 +556,7 @@ impl<U: Count> CounterWriter<U> {
 
 impl<U: Count> Drop for CounterWriter<U> {
     fn drop(&mut self) {
-        self.cell.close();
+        self.cell.closed.close();
     }
 }
 
@@ -562,7 +577,7 @@ impl<U: Count> Drop for CounterWriter<U> {
 /// ```
 #[must_use = "the writer is the only way to count"]
 pub fn counter<U: Count>() -> (CounterWriter<U>, Counter<U>) {
-    let cell = Shared::new(0, <U::Words as Words>::LEN - 1);
+    let cell = Shared::new(<U::Words as Words>::LEN - 1);
     (
         CounterWriter {
             _control: ControlDrop::new(),
@@ -576,7 +591,7 @@ pub fn counter<U: Count>() -> (CounterWriter<U>, Counter<U>) {
     )
 }
 
-impl<U: AtomicWord> std::fmt::Debug for GaugeWriter<U> {
+impl<U: NoUninit> std::fmt::Debug for GaugeWriter<U> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GaugeWriter").finish_non_exhaustive()
     }
@@ -588,7 +603,7 @@ impl<U: Count> std::fmt::Debug for CounterWriter<U> {
     }
 }
 
-impl<U: AtomicWord> std::fmt::Debug for Gauge<U> {
+impl<U: NoUninit> std::fmt::Debug for Gauge<U> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Gauge")
             .field("closed", &self.is_closed())

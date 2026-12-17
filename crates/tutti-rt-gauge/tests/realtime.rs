@@ -4,11 +4,11 @@
 
 #![cfg(not(loom))]
 
-use tutti_rt_atomic_cell::AtomicWord;
-use tutti_rt_gauge::{Tally, counter, gauge};
+use tutti_rt_gauge::{NoUninit, Tally, counter, gauge};
 use tutti_rt_scope::RtScope;
 
-#[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]
+#[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
+#[repr(u8)]
 enum Level {
     Quiet,
     Loud,

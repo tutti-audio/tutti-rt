@@ -31,7 +31,7 @@ jobs:
       - run: cargo test --locked --workspace --all-features --lib --tests
   # Miri over the unit tests: it catches undefined behaviour and data races on non-atomic
   # memory, which loom and the compiler do not. Miri needs nightly, which overrides
-  # `rust-toolchain.toml`. The derive crates are proc macros, which miri does not run.
+  # `rust-toolchain.toml`.
   miri:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -40,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install nightly --profile minimal --component miri
-      - run: cargo miri test --locked --workspace --lib --exclude tutti-rt-atomic-cell-derive
+      - run: cargo miri test --locked --workspace --lib
   loom:
     runs-on: ubuntu-latest
     # A model that stops terminating fails here.
@@ -51,12 +51,11 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show
       # `--cfg loom` changes what the lints see, and no other job compiles it.
-      - run: cargo clippy --locked -p tutti-rt-seq -p tutti-rt-atomic-cell -p tutti-rt-gauge -p tutti-rt-request-flags -p tutti-rt-bells --all-targets -- -D warnings
+      - run: cargo clippy --locked -p tutti-rt-seq -p tutti-rt-gauge -p tutti-rt-request-flags -p tutti-rt-bells --all-targets -- -D warnings
       - run: |
           cargo test --locked -p tutti-rt-seq --release --test seq_cell_loom
           LOOM_MAX_PREEMPTIONS=4 cargo test --locked -p tutti-rt-seq --release --test block_seq_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-seq --release --test seq_slots_loom
-          cargo test --locked -p tutti-rt-atomic-cell --release --test atomic_cell_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-gauge --release --test gauge_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-request-flags --release --test request_flags_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-bells --release --test bells_loom

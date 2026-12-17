@@ -85,7 +85,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tutti_rt_atomic_cell::Count;
+use tutti_rt_gauge::Count;
 use tutti_rt_gauge::Tally;
 use tutti_rt_scope::ControlDrop;
 

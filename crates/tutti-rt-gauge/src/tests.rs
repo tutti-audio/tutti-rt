@@ -1,5 +1,5 @@
 use super::{Count, Counter, CounterWriter, Gauge, GaugeWriter, Tally, counter, gauge};
-use tutti_rt_atomic_cell::AtomicWord;
+use crate::NoUninit;
 
 /// A count of dropped events, as an owner would name one.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,20 +33,13 @@ impl Count for Two {
 }
 
 /// An owner's own reading: two halves of one word.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
+#[repr(C, align(8))]
 struct Pair([u32; 2]);
 
-impl AtomicWord for Pair {
-    fn to_word(self) -> u64 {
-        u64::from(self.0[0]) << 32 | u64::from(self.0[1])
-    }
-    fn from_word(word: u64) -> Option<Self> {
-        Some(Self([(word >> 32) as u32, word as u32]))
-    }
-}
-
 /// A reading of an owner's own, three levels.
-#[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]
+#[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
+#[repr(u8)]
 enum Level {
     Quiet,
     Loud,

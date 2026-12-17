@@ -18,10 +18,10 @@ Reach for it to get a measurement out of audio code without a mutex:
 ```rust
 use std::thread;
 
-use tutti_rt_atomic_cell::AtomicWord;
-use tutti_rt_gauge::{counter, gauge};
+use tutti_rt_gauge::{NoUninit, counter, gauge};
 
-#[derive(Clone, Copy, Debug, PartialEq, AtomicWord)]
+#[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
+#[repr(u8)]
 enum Level {
     Quiet,
     Loud,

@@ -3,8 +3,7 @@
 use std::sync::Arc;
 
 use crate::sync::{AtomicU32, Ordering, fence};
-use bytemuck::{Pod, Zeroable};
-use tutti_rt_atomic_cell::AtomicWord;
+use bytemuck::{NoUninit, Pod, Zeroable};
 use tutti_rt_gauge::{Gauge, GaugeWriter, gauge};
 
 use crate::{Attempt, SeqReader, SeqWriter};
@@ -32,11 +31,12 @@ const fn before(a: u32, b: u32) -> bool {
 /// callback, or dropped as stale by a new epoch. A sweep that a write overlapped
 /// does not move `swept`, so it lags and never runs ahead.
 ///
-/// It is an [`AtomicWord`] (its serial in the low 32 bits), so a
+/// It is a `#[repr(transparent)]` 32-bit [`NoUninit`] value, so a
 /// `Gauge<Generation>` (from `tutti_rt_gauge::gauge`) carries one to another
 /// thread: the holder of a reader publishes its `swept` there, and the writer's
 /// side reads it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, NoUninit)]
+#[repr(transparent)]
 pub struct Generation(u32);
 
 impl Generation {
@@ -73,8 +73,9 @@ impl Generation {
 ///
 /// [`SeqSlotsReader::epoch`] and a `Gauge<Epoch>` ([`SeqSlotsReader::epoch_watch`])
 /// read it, and a drain's callback gets the one the drain checked its values
-/// against. It is an [`AtomicWord`] (its serial in the low 32 bits).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// against. It is a `#[repr(transparent)]` 32-bit [`NoUninit`] value, like [`Generation`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, NoUninit)]
+#[repr(transparent)]
 pub struct Epoch(u32);
 
 impl Epoch {
@@ -89,26 +90,6 @@ impl Epoch {
     #[must_use]
     pub const fn is_before(self, other: Self) -> bool {
         before(self.0, other.0)
-    }
-}
-
-impl AtomicWord for Generation {
-    fn to_word(self) -> u64 {
-        u64::from(self.0)
-    }
-
-    fn from_word(word: u64) -> Option<Self> {
-        u32::try_from(word).ok().map(Self)
-    }
-}
-
-impl AtomicWord for Epoch {
-    fn to_word(self) -> u64 {
-        u64::from(self.0)
-    }
-
-    fn from_word(word: u64) -> Option<Self> {
-        u32::try_from(word).ok().map(Self)
     }
 }
 

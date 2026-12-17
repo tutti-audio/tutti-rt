@@ -143,23 +143,21 @@ fn a_generation_has_reached_an_earlier_one_across_the_wrap() {
     assert!(late.has_reached(late));
 }
 
-/// **A generation and an epoch are a 32-bit serial in a word**: every `u32`
-/// round-trips and a word above `u32::MAX` is refused.
+/// **A generation and an epoch are a 32-bit serial**: each is four bytes, so a
+/// gauge stores it in one native atomic word, and every `u32` round-trips
+/// through one.
 #[test]
-fn a_generation_and_an_epoch_are_u32_words() {
+fn a_generation_and_an_epoch_are_u32_serials() {
+    assert_eq!(size_of::<Generation>(), 4);
+    assert_eq!(size_of::<Epoch>(), 4);
     for raw in [0, 1, u32::MAX] {
-        let generation = Generation::new(raw);
-        assert_eq!(
-            Generation::from_word(generation.to_word()),
-            Some(generation)
-        );
-        assert_eq!(Epoch::from_word(u64::from(raw)), Some(Epoch(raw)));
-        assert_eq!(Epoch(raw).to_word(), u64::from(raw));
+        let (mut generation, read) = tutti_rt_gauge::gauge(Generation::new(0));
+        generation.set(Generation::new(raw));
+        assert_eq!(read.get(), Generation::new(raw));
+        let (mut epoch, read) = tutti_rt_gauge::gauge(Epoch(0));
+        epoch.set(Epoch(raw));
+        assert_eq!(read.get(), Epoch(raw));
     }
-    let above = u64::from(u32::MAX) + 1;
-    assert_eq!(Generation::from_word(above), None);
-    assert_eq!(Epoch::from_word(above), None);
-    assert_eq!(Generation::from_word(u64::MAX), None);
 }
 
 /// **A generation gauge shows the latest generation set, across the 32-bit
