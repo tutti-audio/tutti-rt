@@ -29,10 +29,9 @@ jobs:
       # sleep or file I/O inside one aborts the test with its stack. Doctests
       # are left out: they show the debug panics, and raising a panic allocates.
       - run: cargo test --locked --workspace --all-features --lib --tests
-  # Miri over the unit tests: it catches undefined behaviour in the `unsafe` code
-  # (claim, parallel) and data races on non-atomic memory, which loom and
-  # the compiler do not. Miri needs nightly, which overrides `rust-toolchain.toml`.
-  # The derive crates are proc macros, which miri does not run.
+  # Miri over the unit tests: it catches undefined behaviour and data races on non-atomic
+  # memory, which loom and the compiler do not. Miri needs nightly, which overrides
+  # `rust-toolchain.toml`. The derive crates are proc macros, which miri does not run.
   miri:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -41,12 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install nightly --profile minimal --component miri
-      - run: cargo miri test --locked --workspace --lib --exclude tutti-rt-atomic-cell-derive --exclude tutti-rt-id-derive
-      # One seed explores one interleaving: 16 for the crates whose `unsafe`
-      # another thread can reach.
-      - run: cargo miri test --locked --lib -p tutti-rt-claim -p tutti-rt-parallel
-        env:
-          MIRIFLAGS: -Zmiri-many-seeds=0..16
+      - run: cargo miri test --locked --workspace --lib --exclude tutti-rt-atomic-cell-derive
   loom:
     runs-on: ubuntu-latest
     # `parker_loom` is most of the models' runtime, so it has a runner of its own.
@@ -63,7 +57,7 @@ jobs:
       - run: rustup show
       # `--cfg loom` changes what the lints see, and no other job compiles it.
       - if: matrix.group == 'rest'
-        run: cargo clippy --locked -p tutti-rt-seq -p tutti-rt-claim -p tutti-rt-atomic-cell -p tutti-rt-parallel -p tutti-rt-gauge -p tutti-rt-fault-latch -p tutti-rt-request-flags -p tutti-rt-parker -p tutti-rt-bells --all-targets -- -D warnings
+        run: cargo clippy --locked -p tutti-rt-seq -p tutti-rt-atomic-cell -p tutti-rt-gauge -p tutti-rt-request-flags -p tutti-rt-parker -p tutti-rt-bells --all-targets -- -D warnings
       - if: matrix.group == 'parker'
         run: cargo test --locked -p tutti-rt-parker --release --test parker_loom
       - if: matrix.group == 'rest'
@@ -71,13 +65,8 @@ jobs:
           cargo test --locked -p tutti-rt-seq --release --test seq_cell_loom
           LOOM_MAX_PREEMPTIONS=4 cargo test --locked -p tutti-rt-seq --release --test block_seq_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-seq --release --test seq_slots_loom
-          cargo test --locked -p tutti-rt-claim --release --test claim_loom
-          LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-claim --release --test split_loom
           cargo test --locked -p tutti-rt-atomic-cell --release --test atomic_cell_loom
-          LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-parallel --release --test job_gate_loom
-          LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-parallel --release --test task_graph_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-gauge --release --test gauge_loom
-          LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-fault-latch --release --test fault_latch_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-request-flags --release --test request_flags_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-bells --release --test bells_loom
   # `tutti-rt-main-thread` is per-OS code (`pthread_main_np`, the primary thread's id), and the
@@ -100,13 +89,6 @@ jobs:
       - run: rustup show
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo check -p tutti-rt-main-thread --target wasm32-unknown-unknown --locked
-  capped-vec-no-std:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup show
-      - run: rustup target add x86_64-unknown-none
-      - run: cargo build -p tutti-rt-capped-vec --target x86_64-unknown-none --locked
   # Each dependency's declared lower bound is a version that builds: resolve every direct
   # dependency to its minimum and check all targets.
   min-versions:
