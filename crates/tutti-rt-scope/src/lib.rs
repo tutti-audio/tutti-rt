@@ -49,6 +49,8 @@
 //! assert!(!RealtimeScope::is_inside());
 //! ```
 
+#![forbid(unsafe_code)]
+
 use std::cell::Cell;
 
 // The sanitizer seam: with the `rtsan` feature on a unix target the module drives
