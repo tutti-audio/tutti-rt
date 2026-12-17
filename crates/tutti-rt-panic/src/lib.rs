@@ -30,7 +30,7 @@
 //! - An OS callback thread or a control thread drops it, or reads
 //!   [`Payload::message`] and then drops it.
 //! - The audio thread moves it out instead: into a slot the control side sized
-//!   beforehand (an `Option<Payload>` in a bounded queue, a handoff cell) and
+//!   beforehand (an `Option<Payload>` in a bounded queue, a cell that moves it) and
 //!   that the control side empties. A refused move gives the `Payload` back to
 //!   the audio thread, which must then keep it in place (the slot stays full
 //!   until the control side drains it) rather than drop it.
@@ -207,7 +207,7 @@ impl Fuse {
     /// ```
     pub fn run<R>(&self, body: impl FnOnce() -> R) -> Fused<R> {
         // `Relaxed`: the flag publishes nothing. A caller that hands the fuse
-        // to another thread orders that handoff itself.
+        // to another thread orders that move itself.
         if self.blown.load(Ordering::Relaxed) {
             return Fused::Skipped;
         }
