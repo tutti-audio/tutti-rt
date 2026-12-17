@@ -12,7 +12,7 @@ The **audio thread** is the thread a sound driver calls to fill each buffer. It 
 
 - `tutti-rt-gauge` to get a measurement out of the audio thread.
 - `tutti-rt-atomic-cell` to set a mode the audio thread reads.
-- `tutti-rt-handoff` to move an object into the audio thread and back.
+- `tutti-rt-slot` to move an object into the audio thread, swap it and get it back.
 
 ## Crates
 
@@ -23,7 +23,7 @@ The **audio thread** is the thread a sound driver calls to fill each buffer. It 
 | [`tutti-rt-claim`](crates/tutti-rt-claim) | `Claim`: a value one holder at a time, taken without waiting; `SplitMut`/`SplitRw`: one slice shared across threads by run-time claims on its elements. |
 | [`tutti-rt-atomic-cell`](crates/tutti-rt-atomic-cell) | `AtomicCell<T>`: a small value stored whole in one atomic word, with `#[derive(AtomicWord)]`. |
 | [`tutti-rt-atomic-cell-derive`](crates/tutti-rt-atomic-cell-derive) | The `#[derive(AtomicWord)]` macro. `tutti-rt-atomic-cell` re-exports it; depend on that crate. |
-| [`tutti-rt-handoff`](crates/tutti-rt-handoff) | One owned value lent to the audio thread and recalled, without a lock. |
+| [`tutti-rt-slot`](crates/tutti-rt-slot) | One owned value sent to the audio thread, replaced and recalled, without a lock. |
 | [`tutti-rt-parallel`](crates/tutti-rt-parallel) | `TaskGraph` and `JobGate`: one audio block's work spread across helper threads, with the audio thread taking part. |
 | [`tutti-rt-parker`](crates/tutti-rt-parker) | `parker()`: wake a parked thread from the audio thread without the waker ever blocking. |
 | [`tutti-rt-bells`](crates/tutti-rt-bells) | `Bells`: the audio thread rings, and an async task wakes, with no `Waker` ever called on the audio thread. |

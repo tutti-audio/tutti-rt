@@ -1,0 +1,384 @@
+//! The slot's behaviour on one thread, where the order of the two ends is the
+//! test's: sends, recalls, replacements, every refusal, and the receiver going
+//! away.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use tutti_rt_slot::{Returned, slot, slot_with_reason};
+
+/// Counts its drops, to show a value is destroyed once and only where it should be.
+struct Counted(Arc<AtomicUsize>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    Rate,
+    Restart,
+}
+
+/// A value sent reaches the receiver at its receive, and a recall brings it back
+/// through `take_back` after the next one, with `on_recall` run on it once.
+#[test]
+fn a_sent_value_comes_back_after_a_recall() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    assert!(!sender.is_pending());
+    sender.send(1).unwrap();
+    assert!(sender.is_pending());
+    assert_eq!(receiver.receive(|_| {}, |_, _| {}), Some(&mut 1));
+    assert!(!sender.is_pending());
+    assert_eq!(sender.recall(()), None, "the receiver has it");
+    let mut runs = 0;
+    assert_eq!(
+        receiver.receive(
+            |value| {
+                runs += 1;
+                *value += 10;
+            },
+            |_, _| panic!("nothing replaced")
+        ),
+        None
+    );
+    assert_eq!(runs, 1);
+    assert_eq!(sender.take_back(), Some(Returned::Recalled(11)));
+    assert_eq!(sender.take_back(), None);
+    assert_eq!(receiver.get_mut(), None);
+}
+
+/// Between receives the value stays: `get_mut` reaches it, and `receive` with
+/// nothing sent and no recall runs neither closure.
+#[test]
+fn the_receiver_keeps_its_value_between_sends() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    *receiver.get_mut().unwrap() = 2;
+    let value = receiver.receive(|_| panic!("no recall"), |_, _| panic!("no send"));
+    assert_eq!(value, Some(&mut 2));
+    assert_eq!(sender.take_back(), None);
+}
+
+/// A recall before the receiver received withdraws the send at once, and the
+/// receiver then finds nothing and clears the recall.
+#[test]
+fn a_recall_withdraws_a_send_not_yet_received() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    assert_eq!(sender.recall(()), Some(1));
+    assert!(!sender.is_pending());
+    assert_eq!(receiver.receive(|_| {}, |_, _| {}), None);
+    assert_eq!(
+        sender.take_back(),
+        None,
+        "the value came back through the recall"
+    );
+    assert!(sender.send(2).is_ok(), "the receiver cleared the recall");
+    assert_eq!(receiver.receive(|_| {}, |_, _| {}), Some(&mut 2));
+}
+
+/// A recall that withdraws a replacement still asks for the old value, which
+/// comes back at the next receive.
+#[test]
+fn a_recall_that_withdraws_a_replacement_still_asks_for_the_old_value() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    sender.send(2).unwrap();
+    assert_eq!(sender.recall(()), Some(2), "the replacement is withdrawn");
+    assert_eq!(receiver.receive(|_| {}, |_, _| panic!("withdrawn")), None);
+    assert_eq!(sender.take_back(), Some(Returned::Recalled(1)));
+    assert_eq!(sender.take_back(), None);
+}
+
+/// A send while the receiver has a value replaces it: `keep` runs with the old
+/// and the new value, the receiver has the new one, and the old comes back as
+/// `Replaced`.
+#[test]
+fn a_replacement_runs_keep_and_returns_the_old_value() {
+    let (mut sender, mut receiver) = slot::<Vec<u32>>();
+    sender.send(vec![1, 2]).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    sender.send(vec![9]).unwrap();
+    let mut kept = None;
+    let value = receiver.receive(
+        |_| panic!("no recall"),
+        |old, new| {
+            kept = Some((old.clone(), new.clone()));
+            new.push(old.len() as u32);
+        },
+    );
+    assert_eq!(value, Some(&mut vec![9, 2]));
+    assert_eq!(kept, Some((vec![1, 2], vec![9])));
+    assert_eq!(sender.take_back(), Some(Returned::Replaced(vec![1, 2])));
+    assert_eq!(receiver.get_mut(), Some(&mut vec![9, 2]));
+}
+
+/// A send into an empty receiver does not run `keep`.
+#[test]
+fn keep_does_not_run_when_the_receiver_has_nothing() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    assert_eq!(
+        receiver.receive(|_| panic!("no recall"), |_, _| panic!("nothing to keep")),
+        Some(&mut 1)
+    );
+}
+
+/// The most returns one send can cause: a replacement and then a recall give back
+/// the old value and the new one, in that order, with room for both.
+#[test]
+fn a_replacement_then_a_recall_returns_both_in_order() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    sender.send(2).unwrap();
+    assert_eq!(receiver.receive(|_| {}, |_, _| {}), Some(&mut 2));
+    assert_eq!(sender.recall(()), None);
+    assert_eq!(receiver.receive(|_| {}, |_, _| {}), None);
+    assert_eq!(sender.take_back(), Some(Returned::Replaced(1)));
+    assert_eq!(sender.take_back(), Some(Returned::Recalled(2)));
+    assert_eq!(sender.take_back(), None);
+}
+
+/// A recall raised with a replacement on its way, both seen by one receive: the
+/// old value comes back replaced, the new one recalled, both with room.
+#[test]
+fn a_recall_raised_beside_a_received_replacement_returns_both() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    sender.send(2).unwrap();
+    // The receiver pops the replacement before the recall's own pop could.
+    let value = receiver.receive(|_| {}, |_, _| {});
+    assert_eq!(value, Some(&mut 2));
+    sender.recall(());
+    assert_eq!(receiver.receive(|_| {}, |_, _| {}), None);
+    assert_eq!(sender.take_back().map(Returned::into_inner), Some(1));
+    assert_eq!(sender.take_back().map(Returned::into_inner), Some(2));
+}
+
+/// **A send is refused with its value while an earlier send is not received.**
+#[test]
+fn a_send_is_refused_while_an_earlier_send_is_not_received() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    assert_eq!(sender.send(2), Err(2));
+    assert_eq!(
+        receiver.receive(|_| {}, |_, _| {}),
+        Some(&mut 1),
+        "the first one"
+    );
+}
+
+/// **A send is refused while a returned value is not taken back.**
+#[test]
+fn a_send_is_refused_while_a_returned_value_is_not_taken_back() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    sender.send(2).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    assert!(!sender.is_pending());
+    assert_eq!(sender.send(3), Err(3), "the replaced value waits");
+    assert_eq!(sender.take_back(), Some(Returned::Replaced(1)));
+    assert!(sender.send(3).is_ok());
+}
+
+/// **A send is refused while a recall is pending**, whether the receiver still
+/// has the value the recall asks for or the recall withdrew a send; the receiver's
+/// next receive answers it.
+#[test]
+fn a_send_is_refused_while_a_recall_is_pending() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    assert_eq!(sender.recall(()), None);
+    assert_eq!(sender.send(2), Err(2), "the receiver still has the value");
+    receiver.receive(|_| {}, |_, _| {});
+    assert_eq!(sender.send(2), Err(2), "the answer is not taken back yet");
+    assert_eq!(sender.take_back(), Some(Returned::Recalled(1)));
+    assert!(sender.send(2).is_ok());
+
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    assert_eq!(sender.recall(()), Some(1));
+    assert_eq!(
+        sender.send(2),
+        Err(2),
+        "a recall with nothing to answer waits too"
+    );
+    receiver.receive(|_| {}, |_, _| {});
+    assert!(sender.send(2).is_ok());
+}
+
+/// **A send is refused once the receiver is dropped**, and the value in flight
+/// is not lost.
+#[test]
+fn a_send_is_refused_once_the_receiver_is_dropped() {
+    let (mut sender, receiver) = slot::<u32>();
+    assert!(!sender.is_receiver_dropped());
+    drop(receiver);
+    assert!(sender.is_receiver_dropped());
+    assert_eq!(sender.send(1), Err(1));
+    assert!(!sender.is_pending());
+    assert_eq!(sender.take_back(), None, "it had nothing");
+}
+
+/// A value the receiver has when it is dropped comes back as `Dropped`, as it
+/// was, and is destroyed only when the sender drops it.
+#[test]
+fn a_dropped_receiver_returns_what_it_has() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let (mut sender, mut receiver) = slot::<Counted>();
+    sender.send(Counted(Arc::clone(&drops))).ok().unwrap();
+    receiver.receive(|_| panic!("no recall"), |_, _| {});
+    drop(receiver);
+    assert_eq!(
+        drops.load(Ordering::Relaxed),
+        0,
+        "not destroyed by the drop"
+    );
+    let Some(Returned::Dropped(value)) = sender.take_back() else {
+        panic!("comes back dropped")
+    };
+    drop(value);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}
+
+/// A send still on its way when the receiver is dropped is withdrawn and comes
+/// back too, after the value the receiver had.
+#[test]
+fn a_dropped_receiver_returns_a_send_on_its_way() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    sender.send(2).unwrap();
+    drop(receiver);
+    assert!(!sender.is_pending());
+    assert_eq!(sender.take_back(), Some(Returned::Dropped(1)));
+    assert_eq!(sender.take_back(), Some(Returned::Dropped(2)));
+    assert_eq!(sender.take_back(), None);
+}
+
+/// A replacement, then a drop: the old value comes back replaced and the new one
+/// dropped, with room for both.
+#[test]
+fn a_replacement_then_a_drop_returns_both() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    sender.send(2).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    drop(receiver);
+    assert_eq!(sender.take_back(), Some(Returned::Replaced(1)));
+    assert_eq!(sender.take_back(), Some(Returned::Dropped(2)));
+}
+
+/// A value taken out of the receiver does not go back: the caller destroys it.
+#[test]
+fn a_value_taken_out_of_the_receiver_does_not_go_back() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let (mut sender, mut receiver) = slot::<Counted>();
+    sender.send(Counted(Arc::clone(&drops))).ok().unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    let value = receiver.take().expect("the receiver has it");
+    assert!(receiver.get_mut().is_none());
+    drop(receiver);
+    assert_eq!(
+        sender.take_back().map(Returned::into_inner).map(|_| ()),
+        None
+    );
+    assert_eq!(drops.load(Ordering::Relaxed), 0);
+    drop(value);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}
+
+/// A recall left pending when the value is taken out is cleared at the next
+/// receive, and a send is then accepted.
+#[test]
+fn a_recall_for_a_taken_value_is_cleared_at_the_next_receive() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    sender.recall(());
+    assert_eq!(receiver.take(), Some(1));
+    assert_eq!(sender.send(2), Err(2));
+    assert_eq!(
+        receiver.receive(|_| panic!("nothing to recall"), |_, _| {}),
+        None
+    );
+    assert!(sender.send(2).is_ok());
+}
+
+/// A value sent and never received is destroyed exactly once: the receiver's drop
+/// returns it, and it is destroyed with the last end.
+#[test]
+fn a_value_in_flight_is_destroyed_once_with_the_last_end() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let (mut sender, receiver) = slot::<Counted>();
+    sender.send(Counted(Arc::clone(&drops))).ok().unwrap();
+    drop(sender);
+    assert_eq!(
+        drops.load(Ordering::Relaxed),
+        0,
+        "the receiver can still receive it"
+    );
+    drop(receiver);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}
+
+/// **A recall's reason is read while the receiver has nothing, from the recall
+/// until the next send.** None before any recall; the reason of a recall of a
+/// value (once it is back) and of one that withdraws a send; a send clears it; a
+/// later recall replaces it.
+#[test]
+fn the_reason_is_the_last_recalls_until_the_next_send() {
+    let (mut sender, mut receiver) = slot_with_reason::<u32, Why>();
+    assert_eq!(receiver.recall_reason(), None, "no recall yet");
+
+    sender.send(1).unwrap();
+    assert_eq!(receiver.recall_reason(), None, "a send says nothing");
+    assert_eq!(sender.recall(Why::Restart), Some(1), "withdrawn");
+    assert_eq!(receiver.recall_reason(), Some(Why::Restart));
+    receiver.receive(|_| {}, |_, _| {});
+
+    sender.send(2).unwrap();
+    assert_eq!(receiver.recall_reason(), None, "the send cleared it");
+    receiver.receive(|_| {}, |_, _| {});
+    assert_eq!(sender.recall(Why::Rate), None);
+    assert_eq!(
+        receiver.recall_reason(),
+        None,
+        "the receiver still has the value"
+    );
+    assert_eq!(receiver.receive(|_| {}, |_, _| {}), None);
+    assert_eq!(receiver.recall_reason(), Some(Why::Rate));
+    assert_eq!(sender.take_back(), Some(Returned::Recalled(2)));
+    assert_eq!(
+        receiver.recall_reason(),
+        Some(Why::Rate),
+        "until the next send"
+    );
+    sender.recall(Why::Restart);
+    assert_eq!(
+        receiver.recall_reason(),
+        Some(Why::Restart),
+        "the latest recall's"
+    );
+}
+
+/// The receiver is control-side state: a debug build panics when it drops inside
+/// an audio block.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "SlotReceiver<u32> dropped on the audio thread")]
+fn the_receiver_dropped_in_a_block_panics() {
+    let (_sender, receiver) = slot::<u32>();
+    let _inside = tutti_rt_scope::RtScope::enter();
+    drop(receiver);
+}

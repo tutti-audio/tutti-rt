@@ -1,0 +1,30 @@
+[package]
+name = "tutti-rt-slot"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "One owned value that moves between a control thread and the audio thread: sent, replaced, recalled and taken back without a lock"
+license.workspace = true
+repository.workspace = true
+keywords = ["audio", "real-time", "lock-free"]
+readme = "README.md"
+categories = ["multimedia::audio", "concurrency"]
+
+[lints]
+workspace = true
+
+[features]
+rtsan = ["tutti-rt-scope/rtsan"]
+
+[dependencies]
+# The two bounded queues the value and its returns travel in: any thread may pop,
+# and neither end allocates after the queues are built.
+crossbeam-queue = "0.3.12"
+# The recall's reason: `AtomicCell<Option<W>>`, read without a lock for a `W` that
+# fits a machine word.
+crossbeam-utils = "0.8.21"
+# The receiver's `ControlDrop`: dropped inside an audio block, it panics in a debug build.
+tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
+
+[dev-dependencies]
+tutti-rt-scope = { path = "../tutti-rt-scope" }

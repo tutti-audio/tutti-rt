@@ -30,7 +30,7 @@ jobs:
       # are left out: they show the debug panics, and raising a panic allocates.
       - run: cargo test --locked --workspace --all-features --lib --tests
   # Miri over the unit tests: it catches undefined behaviour in the `unsafe` code
-  # (claim, handoff, parallel) and data races on non-atomic memory, which loom and
+  # (claim, parallel) and data races on non-atomic memory, which loom and
   # the compiler do not. Miri needs nightly, which overrides `rust-toolchain.toml`.
   # The derive crates are proc macros, which miri does not run.
   miri:
@@ -44,7 +44,7 @@ jobs:
       - run: cargo miri test --locked --workspace --lib --exclude tutti-rt-atomic-cell-derive --exclude tutti-rt-id-derive
       # One seed explores one interleaving: 16 for the crates whose `unsafe`
       # another thread can reach.
-      - run: cargo miri test --locked --lib -p tutti-rt-claim -p tutti-rt-handoff -p tutti-rt-parallel
+      - run: cargo miri test --locked --lib -p tutti-rt-claim -p tutti-rt-parallel
         env:
           MIRIFLAGS: -Zmiri-many-seeds=0..16
   loom:
@@ -63,7 +63,7 @@ jobs:
       - run: rustup show
       # `--cfg loom` changes what the lints see, and no other job compiles it.
       - if: matrix.group == 'rest'
-        run: cargo clippy --locked -p tutti-rt-seq -p tutti-rt-claim -p tutti-rt-atomic-cell -p tutti-rt-handoff -p tutti-rt-parallel -p tutti-rt-gauge -p tutti-rt-fault-latch -p tutti-rt-request-flags -p tutti-rt-parker -p tutti-rt-bells --all-targets -- -D warnings
+        run: cargo clippy --locked -p tutti-rt-seq -p tutti-rt-claim -p tutti-rt-atomic-cell -p tutti-rt-parallel -p tutti-rt-gauge -p tutti-rt-fault-latch -p tutti-rt-request-flags -p tutti-rt-parker -p tutti-rt-bells --all-targets -- -D warnings
       - if: matrix.group == 'parker'
         run: cargo test --locked -p tutti-rt-parker --release --test parker_loom
       - if: matrix.group == 'rest'
@@ -74,7 +74,6 @@ jobs:
           cargo test --locked -p tutti-rt-claim --release --test claim_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-claim --release --test split_loom
           cargo test --locked -p tutti-rt-atomic-cell --release --test atomic_cell_loom
-          cargo test --locked -p tutti-rt-handoff --release --test handoff_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-parallel --release --test job_gate_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-parallel --release --test task_graph_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-gauge --release --test gauge_loom
