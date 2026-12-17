@@ -6,7 +6,7 @@
 use tutti_rt_request_flags::{AtomicRequestFlags, RequestFlag, RequestFlags};
 
 #[test]
-fn the_range_is_held_by_new() {
+fn the_range_is_enforced_by_new() {
     for raw in 0..32u8 {
         let flag = RequestFlag::new(raw).unwrap_or_else(|| panic!("new refused valid {raw}"));
         assert_eq!(flag.get(), raw, "get(new({raw}))");
