@@ -99,3 +99,46 @@ jobs:
       - run: rustup toolchain install nightly --profile minimal
       - run: cargo update -Zdirect-minimal-versions
       - run: cargo check --workspace --all-features --all-targets
+  # `cfg(docsrs)` is how docs.rs builds the docs: it needs nightly (`feature(doc_cfg)`).
+  docsrs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo +nightly doc --workspace --all-features --no-deps --locked
+        env:
+          RUSTDOCFLAGS: --cfg docsrs -D warnings
+  # What each published crate holds: the files it names exist, and nothing of the development
+  # tree (tests, benches, workflows, the CI configuration) goes with it.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      # crates.io takes at most five keywords of at most 20 characters each; a publish with more is
+      # refused after the crates before it have gone out.
+      - run: |
+          bad=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.publish != []) | select((.keywords | length > 5) or (.keywords | any(length > 20))) | .name')
+          test -z "$bad" || { echo "too many or too long keywords: $bad"; exit 1; }
+      - run: |
+          for dir in crates/*; do
+            crate=$(basename "$dir")
+            files=$(cargo package -p "$crate" --list --locked)
+            for required in Cargo.toml README.md LICENSE-MIT LICENSE-APACHE src/lib.rs; do
+              echo "$files" | grep -qx "$required" || { echo "missing from the $crate package: $required"; exit 1; }
+            done
+            if echo "$files" | grep -E '^(tests|benches|\.github)/|^(deny\.toml|release-plz\.toml|rust-toolchain\.toml)$'; then
+              echo "development files in the $crate package"; exit 1
+            fi
+          done
+  # Licences, advisories, bans and sources of the dependency tree, from deny.toml.
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The binary, not the Docker action: the action pulls its image from Docker Hub, which
+      # refuses the runners at times. Same deny.toml, same version as a local `cargo deny`.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.20.2
+      - run: cargo deny check
