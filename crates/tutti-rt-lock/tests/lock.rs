@@ -78,9 +78,9 @@ fn try_lock_inside_a_scope_answers_without_panicking() {
     let m = Mutex::new(1);
     let _block = RealtimeScope::enter();
     {
-        let held = m.try_lock().expect("the lock is free");
-        assert_eq!(*held, 1);
-        assert!(m.try_lock().is_none(), "a held lock is not taken twice");
+        let guard = m.try_lock().expect("the lock is free");
+        assert_eq!(*guard, 1);
+        assert!(m.try_lock().is_none(), "a locked lock is not taken twice");
     }
     assert!(m.try_lock().is_some());
 }
@@ -106,12 +106,12 @@ fn try_read_and_try_write_inside_a_scope_answer_without_panicking() {
 #[test]
 fn a_poisoned_mutex_answers_its_guard_with_the_last_store() {
     let m = Mutex::new(1);
-    let held = catch_unwind(AssertUnwindSafe(|| {
+    let result = catch_unwind(AssertUnwindSafe(|| {
         let mut g = m.lock();
         *g = 2;
         panic!("holder panics");
     }));
-    assert!(held.is_err());
+    assert!(result.is_err());
     assert_eq!(*m.lock(), 2);
     assert_eq!(*m.try_lock().expect("free"), 2);
     assert_eq!(m.into_inner(), 2);

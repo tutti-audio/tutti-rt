@@ -186,9 +186,9 @@ fn the_guards_leave_the_free_to_the_caller() {
     use std::sync::Arc;
     let marker = Arc::new(());
     let guard = PanicCounter::new(SharedCounter::<Calls>::new());
-    let held = Arc::clone(&marker);
+    let sent = Arc::clone(&marker);
     let payload = guard
-        .run(move || -> i32 { std::panic::panic_any(held) })
+        .run(move || -> i32 { std::panic::panic_any(sent) })
         .unwrap_err();
     assert_eq!(Arc::strong_count(&marker), 2, "the payload still holds it");
     drop(payload);
@@ -205,9 +205,9 @@ fn the_guards_leave_the_free_to_the_caller() {
 fn dropping_a_payload_inside_a_block_panics_in_a_debug_build() {
     use std::sync::Arc;
     let marker = Arc::new(());
-    let held = Arc::clone(&marker);
+    let sent = Arc::clone(&marker);
     let payload = PanicCounter::new(SharedCounter::<Calls>::new())
-        .run(move || -> i32 { std::panic::panic_any(held) })
+        .run(move || -> i32 { std::panic::panic_any(sent) })
         .unwrap_err();
     let dropped = {
         let _block = tutti_rt_scope::RealtimeScope::enter();

@@ -201,7 +201,7 @@ fn of_two_concurrent_reopens_exactly_one_wins() {
         let other = total.clone();
         let handle = thread::spawn(move || other.reopen());
         let mine = total.reopen();
-        // Both writers are held until the count: a dropped one would close the
+        // Both writers are kept alive until the count: a dropped one would close the
         // cell again for the other to win.
         let theirs = handle.join().unwrap();
         assert_eq!(

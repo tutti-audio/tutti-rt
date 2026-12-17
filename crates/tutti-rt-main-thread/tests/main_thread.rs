@@ -13,10 +13,10 @@ fn the_main_thread_holds_a_token() {
 
 /// **A thread the process spawns holds none.**
 fn a_spawned_thread_holds_no_token() {
-    let held = std::thread::spawn(|| MainThreadMarker::new().is_some())
+    let on_main = std::thread::spawn(|| MainThreadMarker::new().is_some())
         .join()
         .expect("the probe thread runs");
-    assert!(!held);
+    assert!(!on_main);
 }
 
 /// **The token is the main thread's alone, from the first query on**: asking
