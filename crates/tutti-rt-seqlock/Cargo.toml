@@ -6,6 +6,7 @@ rust-version.workspace = true
 description = "Sequence locks for an audio thread: a value one thread overwrites in place and another copies whole, without either side allocating, locking or waiting"
 license.workspace = true
 repository.workspace = true
+exclude.workspace = true
 keywords = ["audio", "real-time", "seqlock", "lock-free"]
 readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]

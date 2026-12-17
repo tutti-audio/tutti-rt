@@ -6,6 +6,7 @@ rust-version.workspace = true
 description = "Readings an audio thread writes and any thread reads: a latest-value gauge, a saturating counter and a many-writer shared counter, wait-free"
 license.workspace = true
 repository.workspace = true
+exclude.workspace = true
 keywords = ["audio", "real-time", "lock-free", "metrics"]
 readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]

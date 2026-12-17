@@ -6,6 +6,7 @@ rust-version.workspace = true
 description = "One owned value that moves between a control thread and the audio thread: sent, replaced, recalled and taken back without a lock"
 license.workspace = true
 repository.workspace = true
+exclude.workspace = true
 keywords = ["audio", "real-time", "lock-free"]
 readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]

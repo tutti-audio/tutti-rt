@@ -6,6 +6,7 @@ rust-version.workspace = true
 description = "Up to 32 kinds of request, raised wait-free on any thread and taken as one set on another"
 license.workspace = true
 repository.workspace = true
+exclude.workspace = true
 keywords = ["audio", "real-time", "lock-free"]
 readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]

@@ -6,6 +6,7 @@ rust-version.workspace = true
 description = "MainThreadMarker: a !Send proof that the holder is on the process's main thread, made only where the OS says so"
 license.workspace = true
 repository.workspace = true
+exclude.workspace = true
 keywords = ["main-thread", "thread", "ui", "audio"]
 readme = "README.md"
 categories = ["os", "concurrency", "no-std"]

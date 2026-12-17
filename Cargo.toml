@@ -8,6 +8,8 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/tutti-audio/tutti-rt"
+# Tests and their helpers stay out of a published package.
+exclude = ["tests/", "**/tests.rs", "**/tests/"]
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"

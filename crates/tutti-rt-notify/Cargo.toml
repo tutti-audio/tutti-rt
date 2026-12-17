@@ -6,6 +6,7 @@ rust-version.workspace = true
 description = "Carry an audio thread's notification to a future's Waker, with the audio thread never touching the Waker"
 license.workspace = true
 repository.workspace = true
+exclude.workspace = true
 keywords = ["audio", "real-time", "realtime", "async", "lock-free"]
 readme = "README.md"
 categories = ["multimedia::audio", "concurrency", "asynchronous"]

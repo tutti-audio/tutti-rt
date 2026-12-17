@@ -6,6 +6,7 @@ rust-version.workspace = true
 description = "Mutex, RwLock and Condvar over std's that recover a poisoned lock and, in a debug build, panic on a wait inside an audio block"
 license.workspace = true
 repository.workspace = true
+exclude.workspace = true
 keywords = ["audio", "real-time", "realtime", "mutex", "lock"]
 readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]

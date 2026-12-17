@@ -6,6 +6,7 @@ rust-version.workspace = true
 description = "A per-thread marker for \"this code is inside an audio callback\", with debug checks for a drop or a wait inside it"
 license.workspace = true
 repository.workspace = true
+exclude.workspace = true
 keywords = ["audio", "real-time", "realtime"]
 readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]

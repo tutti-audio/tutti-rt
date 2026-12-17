@@ -6,6 +6,7 @@ rust-version.workspace = true
 description = "Guards for a foreign callback's body: a panic is contained, counted or latched, and never unwinds into the caller"
 license.workspace = true
 repository.workspace = true
+exclude.workspace = true
 keywords = ["audio", "real-time", "ffi", "panic"]
 readme = "README.md"
 categories = ["multimedia::audio", "concurrency"]
