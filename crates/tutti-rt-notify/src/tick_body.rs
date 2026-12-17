@@ -5,26 +5,26 @@ use crate::sync::{current, fence, park};
 use crate::{Ordering, Shared, State};
 
 impl State {
-    /// Whether the tick has a waker to wake: rung, and someone waiting.
+    /// Whether the tick has a waker to wake: raised, and someone waiting.
     fn wakeable(&self) -> bool {
-        self.rung.load(Ordering::Acquire) && self.waiting.load(Ordering::Acquire)
+        self.raised.load(Ordering::Acquire) && self.waiting.load(Ordering::Acquire)
     }
 }
 
 impl Shared {
-    /// Some bell is rung and has a waiter: the tick's pending check.
+    /// Some notifier is raised and has a waiter: the tick's pending check.
     pub(super) fn pending(&self) -> bool {
-        self.bells().iter().any(|state| state.wakeable())
+        self.notifiers().iter().any(|state| state.wakeable())
     }
 
-    /// Park until a bell has a waiter to wake or the set is shut, then run
+    /// Park until a notifier has a waiter to wake or the set is shut, then run
     /// one pass; `false` once shut, after the last pass. `Tick::run` loops on it.
     ///
-    /// The first call records the calling thread as the one a ring wakes.
+    /// The first call records the calling thread as the one a notification wakes.
     pub(super) fn tick_once(&self) -> bool {
         if self.tick_thread.get().is_none() {
-            // The ring's fence pairs with this one: a ring that does not find
-            // the thread has its `rung` seen by the check below.
+            // The notification's fence pairs with this one: a notification that does not find
+            // the thread has its `raised` seen by the check below.
             let _ = self.tick_thread.set(current());
             fence(Ordering::SeqCst);
         }

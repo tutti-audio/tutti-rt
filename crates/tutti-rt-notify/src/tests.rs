@@ -30,24 +30,24 @@ impl Wake for Count {
 }
 
 /// A set with its tick running on a thread of this test.
-fn start() -> (Bells, std::thread::JoinHandle<()>) {
-    let (bells, tick) = Bells::new();
+fn start() -> (Notifiers, std::thread::JoinHandle<()>) {
+    let (notifiers, tick) = Notifiers::new();
     (
-        bells,
+        notifiers,
         std::thread::spawn(move || tick.expect("a native target has a tick").run()),
     )
 }
 
 /// A set nobody ticks, for the tests that run a pass by hand.
 /// Drops the set, which ends the tick, and joins the thread running it.
-fn end(bells: Bells, tick: std::thread::JoinHandle<()>) {
-    drop(bells);
+fn end(notifiers: Notifiers, tick: std::thread::JoinHandle<()>) {
+    drop(notifiers);
     tick.join().expect("the tick ran to its end");
 }
 
-fn untick() -> Bells {
-    let shared = Bells::shared();
-    Bells { shared }
+fn untick() -> Notifiers {
+    let shared = Notifiers::shared();
+    Notifiers { shared }
 }
 
 fn poll_once(listener: &mut Listener, waker: &Waker) -> Poll<()> {
@@ -60,79 +60,80 @@ fn block_on(listener: &mut Listener) {
     let (tx, rx) = mpsc::channel();
     let waker = Waker::from(std::sync::Arc::new(Notify(tx)));
     while poll_once(listener, &waker).is_pending() {
-        rx.recv_timeout(HANG).expect("the bell's waker was woken");
+        rx.recv_timeout(HANG)
+            .expect("the notifier's waker was woken");
     }
 }
 
 #[test]
-fn a_ring_from_another_thread_wakes_a_waiting_future() {
-    let (bells, tick) = start();
-    let (bell, mut listener) = bells.bell();
-    let ringer = std::thread::spawn(move || {
-        bell.ring();
-        bell
+fn a_notification_from_another_thread_wakes_a_waiting_future() {
+    let (notifiers, tick) = start();
+    let (notifier, mut listener) = notifiers.notifier();
+    let notifying = std::thread::spawn(move || {
+        notifier.notify();
+        notifier
     });
     block_on(&mut listener);
-    drop(ringer.join().unwrap());
-    end(bells, tick);
+    drop(notifying.join().unwrap());
+    end(notifiers, tick);
 }
 
-/// A ring that lands while the tick has not yet recorded its thread, or has
+/// A notification that lands while the tick has not yet recorded its thread, or has
 /// recorded it and not yet parked, is not lost: the tick's first check sees the
-/// ring, and std's park token covers the rest.
+/// notification, and std's park token covers the rest.
 #[test]
-fn a_ring_before_the_tick_runs_wakes_a_waiting_future() {
-    let (bells, tick) = Bells::new();
-    let (bell, mut listener) = bells.bell();
+fn a_notification_before_the_tick_runs_wakes_a_waiting_future() {
+    let (notifiers, tick) = Notifiers::new();
+    let (notifier, mut listener) = notifiers.notifier();
     let (tx, rx) = mpsc::channel();
     let waker = Waker::from(std::sync::Arc::new(Notify(tx)));
     assert!(poll_once(&mut listener, &waker).is_pending());
-    bell.ring();
+    notifier.notify();
     let ticking = std::thread::spawn(move || tick.expect("a native target has a tick").run());
     rx.recv_timeout(HANG)
         .expect("the tick woke the waiting future");
     assert!(poll_once(&mut listener, &waker).is_ready());
-    drop(bell);
-    end(bells, ticking);
+    drop(notifier);
+    end(notifiers, ticking);
 }
 
 #[test]
-fn a_future_resolves_once_for_two_rings_and_waits_for_the_next() {
-    let (bells, tick) = start();
-    let (bell, mut listener) = bells.bell();
+fn a_future_resolves_once_for_two_notifications_and_waits_for_the_next() {
+    let (notifiers, tick) = start();
+    let (notifier, mut listener) = notifiers.notifier();
     let (tx, _rx) = mpsc::channel();
     let waker = Waker::from(std::sync::Arc::new(Notify(tx)));
-    bell.ring();
-    bell.clone().ring();
+    notifier.notify();
+    notifier.clone().notify();
     assert!(poll_once(&mut listener, &waker).is_ready());
     assert!(poll_once(&mut listener, &waker).is_pending());
-    bell.ring();
+    notifier.notify();
     assert!(poll_once(&mut listener, &waker).is_ready());
-    drop(bell);
-    end(bells, tick);
+    drop(notifier);
+    end(notifiers, tick);
 }
 
 #[test]
 fn tick_does_nothing_on_a_native_target() {
-    let (bells, tick) = start();
-    let (bell, mut listener) = bells.bell();
+    let (notifiers, tick) = start();
+    let (notifier, mut listener) = notifiers.notifier();
     let count = std::sync::Arc::new(Count::default());
     let waker = Waker::from(std::sync::Arc::clone(&count));
     assert!(poll_once(&mut listener, &waker).is_pending());
-    // Nothing rang, so nothing is woken by the tick task or by this call.
-    bells.tick();
+    // Nothing notified, so nothing is woken by the tick task or by this call.
+    notifiers.tick();
     assert_eq!(count.0.load(Ordering::SeqCst), 0);
-    drop(bell);
-    end(bells, tick);
+    drop(notifier);
+    end(notifiers, tick);
 }
 
 #[test]
-fn dropping_the_bells_ends_the_tick() {
-    let (bells, tick) = Bells::new();
+fn dropping_the_notifiers_ends_the_tick() {
+    let (notifiers, tick) = Notifiers::new();
     // The tick holds a clone of the shared state until `run` returns.
-    let shared = std::sync::Arc::clone(&bells.shared);
+    let shared = std::sync::Arc::clone(&notifiers.shared);
     let running = std::thread::spawn(move || tick.expect("a native target has a tick").run());
-    drop(bells);
+    drop(notifiers);
     running.join().expect("the tick returned after the drop");
     assert_eq!(
         std::sync::Arc::strong_count(&shared),
@@ -141,31 +142,41 @@ fn dropping_the_bells_ends_the_tick() {
     );
 }
 
-/// **Making a bell forgets the bells whose both sides are gone**, with no pass
-/// between: a set whose rings find nobody waiting stays as large as its live
-/// bells.
+/// **Making a notifier forgets the notifiers whose both sides are gone**, with no pass
+/// between: a set whose notifications find nobody waiting stays as large as its live
+/// notifiers.
 #[test]
-fn making_a_bell_forgets_the_dead_ones() {
-    let bells = untick();
+fn making_a_notifier_forgets_the_dead_ones() {
+    let notifiers = untick();
     for _ in 0..3 {
-        let (bell, listener) = bells.bell();
-        bell.ring();
-        drop((bell, listener));
+        let (notifier, listener) = notifiers.notifier();
+        notifier.notify();
+        drop((notifier, listener));
     }
-    let (_bell, _listener) = bells.bell();
-    assert_eq!(bells.shared.bells().len(), 1, "only the live bell is kept");
+    let (_notifier, _listener) = notifiers.notifier();
+    assert_eq!(
+        notifiers.shared.notifiers().len(),
+        1,
+        "only the live notifier is kept"
+    );
 }
 
 #[test]
-fn a_pass_wakes_a_rung_bell_and_not_an_unrung_one() {
-    let bells = untick();
-    let (rung_bell, mut rung) = bells.bell();
-    let (_quiet_bell, mut quiet) = bells.bell();
-    let (rung_count, quiet_count) = (
+fn a_pass_wakes_a_raised_notifier_and_not_an_unraised_one() {
+    let notifiers = untick();
+    let (raised_notifier, mut raised) = notifiers.notifier();
+    let (_quiet_notifier, mut quiet) = notifiers.notifier();
+    let (raised_count, quiet_count) = (
         std::sync::Arc::new(Count::default()),
         std::sync::Arc::new(Count::default()),
     );
-    assert!(poll_once(&mut rung, &Waker::from(std::sync::Arc::clone(&rung_count))).is_pending());
+    assert!(
+        poll_once(
+            &mut raised,
+            &Waker::from(std::sync::Arc::clone(&raised_count))
+        )
+        .is_pending()
+    );
     assert!(
         poll_once(
             &mut quiet,
@@ -173,40 +184,44 @@ fn a_pass_wakes_a_rung_bell_and_not_an_unrung_one() {
         )
         .is_pending()
     );
-    rung_bell.ring();
-    bells.shared.pass();
-    assert_eq!(rung_count.0.load(Ordering::SeqCst), 1);
+    raised_notifier.notify();
+    notifiers.shared.pass();
+    assert_eq!(raised_count.0.load(Ordering::SeqCst), 1);
     assert_eq!(quiet_count.0.load(Ordering::SeqCst), 0);
     // The pass took the waker and left the flag: nothing is pending, and the
     // listener still resolves.
-    assert!(!bells.shared.pending());
-    assert!(poll_once(&mut rung, Waker::noop()).is_ready());
+    assert!(!notifiers.shared.pending());
+    assert!(poll_once(&mut raised, Waker::noop()).is_ready());
 }
 
 #[test]
-fn a_ring_then_the_drop_wakes_the_stored_waker_exactly_once() {
-    let (bells, tick) = start();
-    let (bell, mut listener) = bells.bell();
+fn a_notification_then_the_drop_wakes_the_stored_waker_exactly_once() {
+    let (notifiers, tick) = start();
+    let (notifier, mut listener) = notifiers.notifier();
     let count = std::sync::Arc::new(Count::default());
     let waker = Waker::from(std::sync::Arc::clone(&count));
     assert!(poll_once(&mut listener, &waker).is_pending());
-    bell.ring();
+    notifier.notify();
     // Ending joins the tick, whose last pass has run by then.
-    end(bells, tick);
+    end(notifiers, tick);
     assert_eq!(count.0.load(Ordering::SeqCst), 1);
-    drop(bell);
+    drop(notifier);
 }
 
 #[test]
-fn the_drop_releases_an_unrung_listeners_waker() {
-    let (bells, tick) = start();
-    let (bell, mut listener) = bells.bell();
+fn the_drop_releases_an_unraised_listeners_waker() {
+    let (notifiers, tick) = start();
+    let (notifier, mut listener) = notifiers.notifier();
     let count = std::sync::Arc::new(Count::default());
     let waker = Waker::from(std::sync::Arc::clone(&count));
     assert!(poll_once(&mut listener, &waker).is_pending());
     drop(waker);
-    assert_eq!(std::sync::Arc::strong_count(&count), 2, "the bell holds it");
-    end(bells, tick);
+    assert_eq!(
+        std::sync::Arc::strong_count(&count),
+        2,
+        "the notifier holds it"
+    );
+    end(notifiers, tick);
     assert_eq!(
         std::sync::Arc::strong_count(&count),
         1,
@@ -215,22 +230,22 @@ fn the_drop_releases_an_unrung_listeners_waker() {
     assert_eq!(
         count.0.load(Ordering::SeqCst),
         0,
-        "an unrung bell is not woken"
+        "an unraised notifier is not woken"
     );
-    drop(bell);
+    drop(notifier);
 }
 
 #[test]
 fn a_poll_after_the_drop_stores_no_waker() {
-    let (bells, tick) = start();
-    let (bell, mut listener) = bells.bell();
-    end(bells, tick);
+    let (notifiers, tick) = start();
+    let (notifier, mut listener) = notifiers.notifier();
+    end(notifiers, tick);
     let count = std::sync::Arc::new(Count::default());
     let waker = Waker::from(std::sync::Arc::clone(&count));
     assert!(poll_once(&mut listener, &waker).is_pending());
     drop(waker);
     assert_eq!(std::sync::Arc::strong_count(&count), 1);
-    // A ring seen before the drop still resolves a later poll.
-    bell.ring();
+    // A notification seen before the drop still resolves a later poll.
+    notifier.notify();
     assert!(poll_once(&mut listener, Waker::noop()).is_ready());
 }

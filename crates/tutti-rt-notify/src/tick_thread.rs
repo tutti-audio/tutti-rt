@@ -3,14 +3,14 @@
 
 use std::sync::Arc;
 
-use crate::{Bells, Shared};
+use crate::{Notifiers, Shared};
 
-/// The tick of a [`Bells`]: the loop that notices a ring and wakes the
-/// waiting future's `Waker`. Made by [`Bells::new`]; inert until
+/// The tick of a [`Notifiers`]: the loop that notices a notification and wakes the
+/// waiting future's `Waker`. Made by [`Notifiers::new`]; inert until
 /// [`run`](Self::run).
 ///
 /// The caller runs it on a thread of its own and joins that thread after
-/// dropping the [`Bells`]. A ring wakes the thread that first called
+/// dropping the [`Notifiers`]. A notification wakes the thread that first called
 /// [`run`](Self::run), which is the only one.
 #[must_use = "a tick does nothing until it runs"]
 pub struct Tick {
@@ -18,10 +18,10 @@ pub struct Tick {
 }
 
 impl Tick {
-    /// Runs the tick on this thread: park until a bell has a waiter to wake or
-    /// the [`Bells`] is dropped, then run one pass over every bell. Once the
-    /// [`Bells`] is dropped it runs the last pass, which wakes a rung bell's
-    /// waker and releases an unrung one's, and returns.
+    /// Runs the tick on this thread: park until a notifier has a waiter to wake or
+    /// the [`Notifiers`] is dropped, then run one pass over every notifier. Once the
+    /// [`Notifiers`] is dropped it runs the last pass, which wakes a raised notifier's
+    /// waker and releases an unraised one's, and returns.
     ///
     /// It blocks, parked, between passes: run it on a thread that may wait.
     pub fn run(self) {
@@ -35,22 +35,22 @@ impl std::fmt::Debug for Tick {
     }
 }
 
-impl Bells {
+impl Notifiers {
     /// Creates an empty set and its [`Tick`].
     ///
     /// The tick is `Some` here: run it with [`Tick::run`] on a thread of your
     /// own. On a target where no thread can start (`wasm32`) it is `None` and
-    /// you call [`Bells::tick`] instead. Drop the set to end the tick, then
+    /// you call [`Notifiers::tick`] instead. Drop the set to end the tick, then
     /// join the thread running it.
     ///
     /// # Examples
     ///
     /// ```
-    /// use tutti_rt_bells::Bells;
+    /// use tutti_rt_notify::Notifiers;
     ///
-    /// let (bells, tick) = Bells::new();
+    /// let (notifiers, tick) = Notifiers::new();
     /// let thread = std::thread::spawn(move || tick.map(|tick| tick.run()));
-    /// drop(bells); // ends the tick
+    /// drop(notifiers); // ends the tick
     /// thread.join().unwrap();
     /// ```
     pub fn new() -> (Self, Option<Tick>) {

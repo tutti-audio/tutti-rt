@@ -1,10 +1,10 @@
-//! The tick where no thread can start: the caller's `Bells::tick` runs the pass.
+//! The tick where no thread can start: the caller's `Notifiers::tick` runs the pass.
 
-use crate::{Bells, Shared};
+use crate::{Notifiers, Shared};
 
-/// The tick of a [`Bells`] where no thread can start: there is none, so no
-/// value of this type exists and [`Bells::new`] returns `None` for it. The
-/// caller runs [`Bells::tick`] instead.
+/// The tick of a [`Notifiers`] where no thread can start: there is none, so no
+/// value of this type exists and [`Notifiers::new`] returns `None` for it. The
+/// caller runs [`Notifiers::tick`] instead.
 #[derive(Debug)]
 pub enum Tick {}
 
@@ -15,9 +15,9 @@ impl Tick {
     }
 }
 
-impl Bells {
+impl Notifiers {
     /// Creates an empty set and no [`Tick`]: there is no thread to run one, so
-    /// call [`Bells::tick`] yourself. On a target where a thread can start the
+    /// call [`Notifiers::tick`] yourself. On a target where a thread can start the
     /// tick is `Some`.
     pub fn new() -> (Self, Option<Tick>) {
         let shared = Self::shared();

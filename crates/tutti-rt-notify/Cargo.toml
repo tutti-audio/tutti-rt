@@ -1,9 +1,9 @@
 [package]
-name = "tutti-rt-bells"
+name = "tutti-rt-notify"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Carry an audio thread's ring to a future's Waker, with the audio thread never touching the Waker"
+description = "Carry an audio thread's notification to a future's Waker, with the audio thread never touching the Waker"
 license.workspace = true
 repository.workspace = true
 keywords = ["audio", "real-time", "realtime", "async", "lock-free"]
@@ -17,11 +17,11 @@ workspace = true
 rtsan = ["tutti-rt-scope/rtsan"]
 
 [dependencies]
-# `ControlDrop`: a `Bell` dropped inside an audio block panics in a debug build; `sanctioned`
+# `ControlDrop`: a `Notifier` dropped inside an audio block panics in a debug build; `sanctioned`
 # marks the wake-up system call.
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
 
-# Under `--cfg loom` the bell's atomics, fences, mutexes and
-# thread park are loom's, so `tests/bells_loom.rs` checks the shipped protocol.
+# Under `--cfg loom` the notifier's atomics, fences, mutexes and
+# thread park are loom's, so `tests/notify_loom.rs` checks the shipped protocol.
 [target.'cfg(loom)'.dependencies]
 loom = "0.7"

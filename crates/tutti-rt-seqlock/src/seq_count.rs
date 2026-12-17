@@ -22,7 +22,7 @@ pub enum SeqState {
 ///
 /// A writer calls [`write_begin`](Self::write_begin), writes the data, then
 /// [`write_end(n)`](Self::write_end); a reader calls [`read_begin`](Self::read_begin), copies
-/// the data, then [`read_retry`](Self::read_retry)s that no write happened during the
+/// the data, then asks [`read_retry`](Self::read_retry) whether a write happened during the
 /// copy.
 ///
 /// A block's data words are the caller's: atomics (or memory every access to which

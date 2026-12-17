@@ -1,4 +1,4 @@
-//! The primitives the bells are written against: `loom`'s under `--cfg loom`,
+//! The primitives the notifiers are written against: `loom`'s under `--cfg loom`,
 //! `std`'s otherwise, so a model checks the code that ships.
 
 #[cfg(loom)]

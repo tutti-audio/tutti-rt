@@ -51,14 +51,14 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show
       # `--cfg loom` changes what the lints see, and no other job compiles it.
-      - run: cargo clippy --locked -p tutti-rt-seqlock -p tutti-rt-metrics -p tutti-rt-request-flags -p tutti-rt-bells --all-targets -- -D warnings
+      - run: cargo clippy --locked -p tutti-rt-seqlock -p tutti-rt-metrics -p tutti-rt-request-flags -p tutti-rt-notify --all-targets -- -D warnings
       - run: |
           cargo test --locked -p tutti-rt-seqlock --release --test seq_lock_loom
           LOOM_MAX_PREEMPTIONS=4 cargo test --locked -p tutti-rt-seqlock --release --test seq_count_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-seqlock --release --test seq_slots_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-metrics --release --test metrics_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-request-flags --release --test request_flags_loom
-          LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-bells --release --test bells_loom
+          LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-notify --release --test notify_loom
   # `tutti-rt-main-thread` is per-OS code (`pthread_main_np`, the primary thread's id), and the
   # jobs above run on Linux only.
   main-thread:

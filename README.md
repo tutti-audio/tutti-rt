@@ -21,7 +21,7 @@ The **audio thread** is the thread a sound driver calls to fill each buffer. It 
 | [`tutti-rt-scope`](crates/tutti-rt-scope) | `RtScope`: marks "this thread is in an audio callback", with RealtimeSanitizer behind the `rtsan` feature; `ControlDrop` for values that must never drop there. |
 | [`tutti-rt-seqlock`](crates/tutti-rt-seqlock) | Sequence locks: a value one thread overwrites and another copies whole (`SeqLockWriter`/`SeqLockReader`, `SeqCount`), and latest-value-per-key slots (`seq_slots`) with `Generation` and `Epoch`. |
 | [`tutti-rt-slot`](crates/tutti-rt-slot) | One owned value sent to the audio thread, replaced and recalled, without a lock. |
-| [`tutti-rt-bells`](crates/tutti-rt-bells) | `Bells`: the audio thread rings, and an async task wakes, with no `Waker` ever called on the audio thread. |
+| [`tutti-rt-notify`](crates/tutti-rt-notify) | `Notifiers`: the audio thread notifies, and an async task wakes, with no `Waker` ever called on the audio thread. |
 | [`tutti-rt-metrics`](crates/tutti-rt-metrics) | `Gauge`, `Counter`, `SharedCounter`, `Count`: readings the audio thread writes and any thread reads. |
 | [`tutti-rt-panic`](crates/tutti-rt-panic) | `PanicTally` and `Fuse`: run a callback from C or the OS so a panic never unwinds across the boundary. |
 | [`tutti-rt-request-flags`](crates/tutti-rt-request-flags) | `AtomicRequestFlags`: requests raised on any thread, taken all at once on one. |
