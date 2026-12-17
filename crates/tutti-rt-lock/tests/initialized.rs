@@ -1,4 +1,4 @@
-//! A `Mutex` made with `new_initialised` is locked once already: the first `lock` after it
+//! A `Mutex` made with `new_initialized` is locked once already: the first `lock` after it
 //! allocates nothing, and the value is kept and the lock free.
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -13,7 +13,7 @@ thread_local! {
 }
 
 // SAFETY: every call forwards to `System` unchanged; the counter is a thread-local `Cell`
-// with a const initialiser, so counting neither allocates nor takes a lock.
+// with a const initializer, so counting neither allocates nor takes a lock.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOCATIONS.with(|count| count.set(count.get() + 1));
@@ -35,8 +35,8 @@ fn allocations() -> usize {
 }
 
 #[test]
-fn the_first_lock_after_new_initialised_allocates_nothing() {
-    let mutex = Mutex::new_initialised(7_u32);
+fn the_first_lock_after_new_initialized_allocates_nothing() {
+    let mutex = Mutex::new_initialized(7_u32);
     let before = allocations();
     *mutex.lock() += 1;
     drop(mutex.lock());
@@ -44,8 +44,8 @@ fn the_first_lock_after_new_initialised_allocates_nothing() {
 }
 
 #[test]
-fn new_initialised_keeps_the_value_and_leaves_the_lock_free() {
-    let mutex = Mutex::new_initialised(String::from("kept"));
+fn new_initialized_keeps_the_value_and_leaves_the_lock_free() {
+    let mutex = Mutex::new_initialized(String::from("kept"));
     let guard = mutex
         .try_lock()
         .expect("the lock is free after construction");

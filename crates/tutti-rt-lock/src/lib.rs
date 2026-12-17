@@ -2,7 +2,7 @@
 //! with the audio thread's neighbours and must never take one on the audio thread.
 //!
 //! Each wraps std's and asserts, in a debug build, that it is not called inside
-//! an [`RealtimeScope`] before it waits, so a block that takes a lock fails every test
+//! a [`RealtimeScope`] before it waits, so a block that takes a lock fails every test
 //! that reaches it. A poisoned lock answers its guard: the caller keeps the
 //! locked state valid wherever a holder can panic, and the guard does not
 //! repair state a panic left half-written.
@@ -64,19 +64,19 @@ impl<T> Mutex<T> {
     /// uncontended lock.
     ///
     /// Not `const`, and it takes the lock: call it on a thread that may wait
-    /// and allocate, never inside an [`RealtimeScope`].
+    /// and allocate, never inside a [`RealtimeScope`].
     ///
     /// # Examples
     ///
     /// ```
     /// use tutti_rt_lock::Mutex;
     ///
-    /// let queue = Mutex::new_initialised(Vec::<u8>::new());
+    /// let queue = Mutex::new_initialized(Vec::<u8>::new());
     /// queue.lock().push(1);
     /// assert_eq!(queue.into_inner(), [1]);
     /// ```
     #[must_use]
-    pub fn new_initialised(value: T) -> Self {
+    pub fn new_initialized(value: T) -> Self {
         let lock = Self::new(value);
         drop(lock.lock());
         lock
@@ -95,7 +95,7 @@ impl<T: ?Sized> Mutex<T> {
     ///
     /// # Panics
     ///
-    /// In a debug build, inside an [`RealtimeScope`].
+    /// In a debug build, inside a [`RealtimeScope`].
     pub fn lock(&self) -> MutexGuard<'_, T> {
         check_not_blocking("Mutex::lock");
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -141,7 +141,7 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for Mutex<T> {
 /// # Panics
 ///
 /// [`read`](Self::read) and [`write`](Self::write) panic, in a debug build,
-/// inside an [`RealtimeScope`].
+/// inside a [`RealtimeScope`].
 ///
 /// # Examples
 ///
@@ -168,7 +168,7 @@ impl<T: ?Sized> RwLock<T> {
     ///
     /// # Panics
     ///
-    /// In a debug build, inside an [`RealtimeScope`].
+    /// In a debug build, inside a [`RealtimeScope`].
     pub fn read(&self) -> RwLockReadGuard<'_, T> {
         check_not_blocking("RwLock::read");
         self.0.read().unwrap_or_else(PoisonError::into_inner)
@@ -200,7 +200,7 @@ impl<T: ?Sized> RwLock<T> {
     ///
     /// # Panics
     ///
-    /// In a debug build, inside an [`RealtimeScope`].
+    /// In a debug build, inside a [`RealtimeScope`].
     pub fn write(&self) -> RwLockWriteGuard<'_, T> {
         check_not_blocking("RwLock::write");
         self.0.write().unwrap_or_else(PoisonError::into_inner)
@@ -216,7 +216,7 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for RwLock<T> {
 /// A condition variable whose waits refuse to run inside an audio block.
 ///
 /// Wraps [`std::sync::Condvar`] over a [`Mutex`]'s guard. Each wait first
-/// checks that it is outside an [`RealtimeScope`], and returns the
+/// checks that it is outside a [`RealtimeScope`], and returns the
 /// guard of a lock whose holder panicked as it does any other. Notifying never
 /// waits and is allowed anywhere.
 ///

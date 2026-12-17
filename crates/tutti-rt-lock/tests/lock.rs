@@ -1,8 +1,8 @@
-//! The locks recover poison everywhere, panic on a wait inside an `RealtimeScope` in a debug
+//! The locks recover poison everywhere, panic on a wait inside a `RealtimeScope` in a debug
 //! build, and let the `try_*` calls through.
 //!
 //! The tests of the debug panic are compiled out with the `rtsan` feature: raising a panic
-//! allocates, and RealtimeSanitizer aborts on an allocation inside an `RealtimeScope`. The default
+//! allocates, and RealtimeSanitizer aborts on an allocation inside a `RealtimeScope`. The default
 //! test run, without the feature, runs them.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -11,6 +11,7 @@ use std::time::Duration;
 use tutti_rt_lock::{Condvar, Mutex, RwLock};
 use tutti_rt_scope::RealtimeScope;
 
+#[cfg(all(debug_assertions, not(feature = "rtsan")))]
 fn panic_text(result: std::thread::Result<()>) -> String {
     let payload = result.expect_err("the call panicked");
     payload

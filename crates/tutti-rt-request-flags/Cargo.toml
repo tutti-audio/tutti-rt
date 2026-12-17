@@ -14,7 +14,7 @@ categories = ["multimedia::audio", "concurrency"]
 workspace = true
 
 [dev-dependencies]
-# `tests/realtime.rs` raises and takes inside an `RealtimeScope`.
+# `tests/realtime.rs` raises and takes inside a `RealtimeScope`.
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
 
 # Under `--cfg loom` the flag word is loom's, so `tests/request_flags_loom.rs`

@@ -1,4 +1,4 @@
-//! The audio side of the sequence locks inside an `RealtimeScope`: under the scope's
+//! The audio side of the sequence locks inside a `RealtimeScope`: under the scope's
 //! `rtsan` feature, RealtimeSanitizer aborts if any of these calls allocates,
 //! frees, locks or waits.
 

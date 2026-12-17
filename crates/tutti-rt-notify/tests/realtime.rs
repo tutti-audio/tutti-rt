@@ -1,4 +1,4 @@
-//! A notifier's notification inside an `RealtimeScope`: under the scope's `rtsan` feature,
+//! A notifier's notification inside a `RealtimeScope`: under the scope's `rtsan` feature,
 //! RealtimeSanitizer aborts if the notification allocates, frees, locks or waits. The
 //! tick it wakes, and the future waiting on the listener, live outside the
 //! scope.

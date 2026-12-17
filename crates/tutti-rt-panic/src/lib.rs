@@ -36,7 +36,7 @@
 //!   until the control side drains it) rather than drop it.
 //!
 //! A `Payload` holds a [`tutti_rt_scope::ControlDrop`], so a drop
-//! inside an [`tutti_rt_scope::RealtimeScope`] panics in a debug build and
+//! inside a [`tutti_rt_scope::RealtimeScope`] panics in a debug build and
 //! the mistake shows in a test run. It frees the payload before that check
 //! fires, so the check leaks nothing. A payload whose own drop panics is caught
 //! inside `Payload`'s drop, which retries with each new payload that panic
@@ -242,7 +242,7 @@ impl Fuse {
 /// The guards never free a payload: whoever receives a `Payload` frees it by
 /// dropping it, on a thread where freeing is allowed (see the
 /// [crate docs](crate#who-frees-the-payload)). It holds a
-/// [`ControlDrop`], so a drop inside an [`tutti_rt_scope::RealtimeScope`]
+/// [`ControlDrop`], so a drop inside a [`tutti_rt_scope::RealtimeScope`]
 /// panics in a debug build. Its drop never unwinds, even when the payload's own
 /// drop panics.
 ///

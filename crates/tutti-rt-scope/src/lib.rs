@@ -12,7 +12,7 @@
 //! marks the current thread for as long as it lives, rather than naming one
 //! thread as "the" audio thread, because some hosts (CoreAudio) move their
 //! callback between threads. It is cheap enough to enter every block: a
-//! `const`-initialised thread-local counter, so entering neither allocates nor
+//! `const`-initialized thread-local counter, so entering neither allocates nor
 //! registers a destructor.
 //!
 //! - [`RealtimeScope::assert_outside`] and [`ControlDrop`]: a value that must be freed

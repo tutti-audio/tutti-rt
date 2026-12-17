@@ -1,4 +1,4 @@
-//! The audio end of a gauge, a counter and a shared counter inside an `RealtimeScope`: under
+//! The audio end of a gauge, a counter and a shared counter inside a `RealtimeScope`: under
 //! the scope's `rtsan` feature, RealtimeSanitizer aborts if any of these calls
 //! allocates, frees, locks or waits.
 

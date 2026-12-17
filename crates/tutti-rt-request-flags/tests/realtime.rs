@@ -1,4 +1,4 @@
-//! A set's raise and take inside an `RealtimeScope`: under the scope's `rtsan`
+//! A set's raise and take inside a `RealtimeScope`: under the scope's `rtsan`
 //! feature, RealtimeSanitizer aborts if any of these calls allocates, frees,
 //! locks or waits.
 
