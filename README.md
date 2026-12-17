@@ -10,7 +10,7 @@ The **audio thread** is the thread a sound driver calls to fill each buffer. It 
 
 ## Where to start
 
-- `tutti-rt-gauge` to get a measurement out of the audio thread.
+- `tutti-rt-metrics` to get a measurement out of the audio thread.
 - The `atomic` crate's `Atomic<T>` to set a mode the audio thread reads: a `#[repr(u8)]` enum with `bytemuck::NoUninit`, with `const { assert!(Atomic::<T>::is_lock_free()) }` where `T` is generic.
 - `tutti-rt-slot` to move an object into the audio thread, swap it and get it back.
 
@@ -22,7 +22,7 @@ The **audio thread** is the thread a sound driver calls to fill each buffer. It 
 | [`tutti-rt-seq`](crates/tutti-rt-seq) | Sequence locks: a value one thread overwrites and another copies whole (`SeqWriter`/`SeqReader`, `BlockSeq`), and latest-value-per-key slots (`seq_slots`) with `Generation` and `Epoch`. |
 | [`tutti-rt-slot`](crates/tutti-rt-slot) | One owned value sent to the audio thread, replaced and recalled, without a lock. |
 | [`tutti-rt-bells`](crates/tutti-rt-bells) | `Bells`: the audio thread rings, and an async task wakes, with no `Waker` ever called on the audio thread. |
-| [`tutti-rt-gauge`](crates/tutti-rt-gauge) | `Gauge`, `Counter`, `Tally`, `Count`: readings the audio thread writes and any thread reads. |
+| [`tutti-rt-metrics`](crates/tutti-rt-metrics) | `Gauge`, `Counter`, `SharedCounter`, `Count`: readings the audio thread writes and any thread reads. |
 | [`tutti-rt-panic`](crates/tutti-rt-panic) | `PanicTally` and `Fuse`: run a callback from C or the OS so a panic never unwinds across the boundary. |
 | [`tutti-rt-request-flags`](crates/tutti-rt-request-flags) | `AtomicRequestFlags`: requests raised on any thread, taken all at once on one. |
 | [`tutti-rt-main-thread`](crates/tutti-rt-main-thread) | `MainThreadMarker`: a `!Send` proof that the holder is on the process's main thread, made only where the OS says so. |

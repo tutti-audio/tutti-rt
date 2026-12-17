@@ -151,10 +151,10 @@ fn a_generation_and_an_epoch_are_u32_serials() {
     assert_eq!(size_of::<Generation>(), 4);
     assert_eq!(size_of::<Epoch>(), 4);
     for raw in [0, 1, u32::MAX] {
-        let (mut generation, read) = tutti_rt_gauge::gauge(Generation::new(0));
+        let (mut generation, read) = tutti_rt_metrics::gauge(Generation::new(0));
         generation.set(Generation::new(raw));
         assert_eq!(read.get(), Generation::new(raw));
-        let (mut epoch, read) = tutti_rt_gauge::gauge(Epoch(0));
+        let (mut epoch, read) = tutti_rt_metrics::gauge(Epoch(0));
         epoch.set(Epoch(raw));
         assert_eq!(read.get(), Epoch(raw));
     }
@@ -164,7 +164,7 @@ fn a_generation_and_an_epoch_are_u32_serials() {
 /// wrap.**
 #[test]
 fn a_generation_gauge_reads_the_latest_set() {
-    let (mut writer, watch) = tutti_rt_gauge::gauge(Generation::new(0));
+    let (mut writer, watch) = tutti_rt_metrics::gauge(Generation::new(0));
     assert_eq!(watch.get(), Generation::new(0));
     writer.set(Generation::new(u32::MAX - 1));
     assert_eq!(watch.get(), Generation::new(u32::MAX - 1));

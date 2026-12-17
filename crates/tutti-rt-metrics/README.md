@@ -1,10 +1,10 @@
-# tutti-rt-gauge
+# tutti-rt-metrics
 
-[![crates.io](https://img.shields.io/crates/v/tutti-rt-gauge.svg)](https://crates.io/crates/tutti-rt-gauge)
-[![docs.rs](https://docs.rs/tutti-rt-gauge/badge.svg)](https://docs.rs/tutti-rt-gauge)
-[![license](https://img.shields.io/crates/l/tutti-rt-gauge.svg)](#license)
+[![crates.io](https://img.shields.io/crates/v/tutti-rt-metrics.svg)](https://crates.io/crates/tutti-rt-metrics)
+[![docs.rs](https://docs.rs/tutti-rt-metrics/badge.svg)](https://docs.rs/tutti-rt-metrics)
+[![license](https://img.shields.io/crates/l/tutti-rt-metrics.svg)](#license)
 
-Readings an audio thread writes and any thread reads: a `Gauge` is a latest value (a level), a `Counter` is a count that only grows (dropped events), and a `Tally` is a count with many writers. Reading never blocks the writer, and writing never allocates, locks or waits.
+Readings an audio thread writes and any thread reads: a `Gauge` is a latest value (a level), a `Counter` is a count that only grows (dropped events), and a `SharedCounter` is a count with many writers. Reading never blocks the writer, and writing never allocates, locks or waits.
 
 Reach for it to get a measurement out of audio code without a mutex:
 
@@ -18,7 +18,7 @@ Reach for it to get a measurement out of audio code without a mutex:
 ```rust
 use std::thread;
 
-use tutti_rt_gauge::{NoUninit, counter, gauge};
+use tutti_rt_metrics::{NoUninit, counter, gauge};
 
 #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
 #[repr(u8)]
@@ -51,7 +51,7 @@ assert_eq!(level.get(), Level::Loud); // the latest value
 assert_eq!(dropped.get(), 8); // the cumulative count
 ```
 
-See the [documentation](https://docs.rs/tutti-rt-gauge) for the full API and its guarantees.
+See the [documentation](https://docs.rs/tutti-rt-metrics) for the full API and its guarantees.
 
 Part of [tutti-rt](https://github.com/tutti-audio/tutti-rt): small crates for code that runs
 on an audio thread.

@@ -1,7 +1,7 @@
-//! [`Tally`]: a [`Count`] that many threads add to.
+//! [`SharedCounter`]: a [`Count`] that many threads add to.
 //!
 //! A [`Counter`](super::Counter) has one writer, by type, and a `reopen` that
-//! fails while the old writer lives. A tally is for a count whose adders
+//! fails while the old writer lives. A shared counter is for a count whose adders
 //! overlap (for example, two threads that each count dropped buffers for one device): it is `Clone`,
 //! every clone shares the count, and `add` takes `&self`, so any number of
 //! threads add at once. No add is lost to another.
@@ -10,14 +10,14 @@
 //!   [`Counter`](super::Counter)'s does, never carrying into the next. With
 //!   many adders that is a compare-and-swap loop per word: lock-free (an add
 //!   retries only because another add landed), not wait-free.
-//! - **Relaxed.** A tally orders no other memory: reading a total tells you
-//!   nothing about other data the adder touched. No total of a [`Tally::get`] is
+//! - **Relaxed.** A shared counter orders no other memory: reading a total tells you
+//!   nothing about other data the adder touched. No total of a [`SharedCounter::get`] is
 //!   less than in an earlier `get`.
 //! - **No closed flag.** Any clone may add, so "the last adder dropped" is
 //!   never final. Use a [`Counter`](super::Counter) for a count with one
 //!   writer that a reader must see end.
 //!
-//! **Freeing.** Drop the last clone of a tally on a control thread: freeing the
+//! **Freeing.** Drop the last clone of a shared counter on a control thread: freeing the
 //! cells allocates. A clone dropped on the audio thread is harmless only while
 //! other clones live.
 //!
@@ -39,21 +39,21 @@ struct Cells {
 /// every clone adds to and reads the same cell.
 ///
 /// ```
-/// use tutti_rt_gauge::Tally;
+/// use tutti_rt_metrics::SharedCounter;
 ///
-/// let lost = Tally::<u64>::new();
+/// let lost = SharedCounter::<u64>::new();
 /// let (a, b) = (lost.clone(), lost.clone());
 /// a.add(2);
 /// b.add(3);
 /// assert_eq!(lost.get(), 5);
 /// ```
-pub struct Tally<U: Count> {
+pub struct SharedCounter<U: Count> {
     cells: Arc<Cells>,
     _count: PhantomData<fn(U) -> U>,
 }
 
-impl<U: Count> Tally<U> {
-    /// Creates a tally at zero. Allocates; call it on a control thread.
+impl<U: Count> SharedCounter<U> {
+    /// Creates a shared counter at zero. Allocates; call it on a control thread.
     #[must_use]
     pub fn new() -> Self {
         let len = <U::Words as Words>::LEN;
@@ -69,7 +69,7 @@ impl<U: Count> Tally<U> {
     ///
     /// Does not allocate or lock. It is a compare-and-swap loop per total that
     /// retries only when another add landed. It takes `&self`, so threads add
-    /// at once, through one shared tally or several clones.
+    /// at once, through one shared shared counter or several clones.
     #[inline]
     pub fn add(&self, by: U) {
         let by = by.to_words();
@@ -95,13 +95,13 @@ impl<U: Count> Tally<U> {
     }
 }
 
-impl<U: Count> Default for Tally<U> {
+impl<U: Count> Default for SharedCounter<U> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<U: Count> Clone for Tally<U> {
+impl<U: Count> Clone for SharedCounter<U> {
     fn clone(&self) -> Self {
         Self {
             cells: Arc::clone(&self.cells),
@@ -120,8 +120,8 @@ fn read<U: Count>(cells: &Cells) -> U {
     U::from_words(words)
 }
 
-impl<U: Count> std::fmt::Debug for Tally<U> {
+impl<U: Count> std::fmt::Debug for SharedCounter<U> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Tally").finish_non_exhaustive()
+        f.debug_struct("SharedCounter").finish_non_exhaustive()
     }
 }

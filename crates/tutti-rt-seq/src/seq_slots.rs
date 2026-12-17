@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::sync::{AtomicU32, Ordering, fence};
 use bytemuck::{NoUninit, Pod, Zeroable};
-use tutti_rt_gauge::{Gauge, GaugeWriter, gauge};
+use tutti_rt_metrics::{Gauge, GaugeWriter, gauge};
 
 use crate::{Attempt, SeqReader, SeqWriter};
 
@@ -32,7 +32,7 @@ const fn before(a: u32, b: u32) -> bool {
 /// does not move `swept`, so it lags and never runs ahead.
 ///
 /// It is a `#[repr(transparent)]` 32-bit [`NoUninit`] value, so a
-/// `Gauge<Generation>` (from `tutti_rt_gauge::gauge`) carries one to another
+/// `Gauge<Generation>` (from `tutti_rt_metrics::gauge`) carries one to another
 /// thread: the holder of a reader publishes its `swept` there, and the writer's
 /// side reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, NoUninit)]

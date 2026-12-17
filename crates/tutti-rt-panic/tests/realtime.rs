@@ -4,8 +4,8 @@
 
 #![cfg(not(loom))]
 
-use tutti_rt_gauge::Count;
-use tutti_rt_gauge::Tally;
+use tutti_rt_metrics::Count;
+use tutti_rt_metrics::SharedCounter;
 use tutti_rt_panic::{Fuse, Fused, PanicTally};
 use tutti_rt_scope::RtScope;
 
@@ -27,7 +27,7 @@ impl Count for Panics {
 /// nothing.
 #[test]
 fn a_returning_body_runs_inside_a_scope() {
-    let panics = Tally::<Panics>::new();
+    let panics = SharedCounter::<Panics>::new();
     let guard = PanicTally::new(panics.clone());
     let fuse = Fuse::new();
     {

@@ -13,7 +13,7 @@
 //! - [`seq_slots`]: an array of such cells keyed by slot, drained by one reader,
 //!   with an [`Epoch`] that makes every earlier write stale and a [`Generation`]
 //!   that says how far the reader has swept. `Generation` and `Epoch` are
-//!   32-bit `NoUninit` values, so a `tutti_rt_gauge::Gauge` carries either to any thread.
+//!   32-bit `NoUninit` values, so a `tutti_rt_metrics::Gauge` carries either to any thread.
 //! - [`BlockSeq`]: the sequence word alone, for a block of memory that one side
 //!   writes in place and another copies (shared memory between processes).
 //!

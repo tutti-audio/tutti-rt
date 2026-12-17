@@ -401,16 +401,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tutti-rt-gauge"
-version = "0.1.0"
-dependencies = [
- "atomic",
- "bytemuck",
- "loom",
- "tutti-rt-scope",
-]
-
-[[package]]
 name = "tutti-rt-lock"
 version = "0.1.0"
 dependencies = [
@@ -426,10 +416,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-rt-metrics"
+version = "0.1.0"
+dependencies = [
+ "atomic",
+ "bytemuck",
+ "loom",
+ "tutti-rt-scope",
+]
+
+[[package]]
 name = "tutti-rt-panic"
 version = "0.1.0"
 dependencies = [
- "tutti-rt-gauge",
+ "tutti-rt-metrics",
  "tutti-rt-scope",
 ]
 
@@ -454,7 +454,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "loom",
- "tutti-rt-gauge",
+ "tutti-rt-metrics",
  "tutti-rt-scope",
 ]
 

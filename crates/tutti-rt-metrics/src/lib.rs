@@ -12,7 +12,7 @@
 //! - A [`Counter<U>`] is a total that only grows (dropped buffers). It holds one
 //!   or more `u64` totals ([`Count`]). [`CounterWriter::add`] adds to each and
 //!   saturates it at `u64::MAX`.
-//! - A [`Tally<U>`] is a counter that many threads can add to ([`Tally::new`]):
+//! - A [`SharedCounter<U>`] is a counter that many threads can add to ([`SharedCounter::new`]):
 //!   `Clone` shares the count and `add` takes `&self`. It has no closed flag.
 //!
 //! Writing never allocates, locks or waits, and reading never blocks the
@@ -59,7 +59,7 @@
 //! ```
 //! use std::thread;
 //!
-//! use tutti_rt_gauge::{NoUninit, counter, gauge};
+//! use tutti_rt_metrics::{NoUninit, counter, gauge};
 //!
 //! #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
 //! #[repr(u8)]
@@ -97,22 +97,22 @@
 use std::marker::PhantomData;
 
 mod count;
+mod shared_counter;
 mod sync;
-mod tally;
 pub use bytemuck::NoUninit;
 pub use count::{Count, Words};
-pub use tally::Tally;
+pub use shared_counter::SharedCounter;
 
 use atomic::Atomic;
 use sync::{Arc, AtomicBool, AtomicU64, Ordering, Value};
 use tutti_rt_scope::ControlDrop;
 
-/// A [`Count`] of no tallies is refused when its counter or tally is built, at
+/// A [`Count`] of no totals is refused when its counter or shared counter is built, at
 /// compile time.
 ///
 /// ```compile_fail,E0080
-/// use tutti_rt_gauge::Count;
-/// use tutti_rt_gauge::counter;
+/// use tutti_rt_metrics::Count;
+/// use tutti_rt_metrics::counter;
 ///
 /// #[derive(Clone, Copy)]
 /// struct ZeroCount;
@@ -130,11 +130,11 @@ use tutti_rt_scope::ControlDrop;
 /// let _ = counter::<ZeroCount>();
 /// ```
 ///
-/// A tally refuses it the same way.
+/// A shared counter refuses it the same way.
 ///
 /// ```compile_fail,E0080
-/// use tutti_rt_gauge::Count;
-/// use tutti_rt_gauge::Tally;
+/// use tutti_rt_metrics::Count;
+/// use tutti_rt_metrics::SharedCounter;
 ///
 /// #[derive(Clone, Copy)]
 /// struct ZeroCount;
@@ -149,10 +149,10 @@ use tutti_rt_scope::ControlDrop;
 ///     }
 /// }
 ///
-/// let _ = Tally::<ZeroCount>::new();
+/// let _ = SharedCounter::<ZeroCount>::new();
 /// ```
 #[cfg(doctest)]
-struct NoTallies;
+struct NoTotals;
 
 /// The writer's gone flag, which both shapes' cells carry.
 #[derive(Debug)]
@@ -189,9 +189,9 @@ impl Closed {
 /// A counter's cell: its words and the writer's gone flag.
 #[derive(Debug)]
 struct Shared {
-    /// Word 0 of the value: a counter's first tally.
+    /// Word 0 of the value: a counter's first total.
     value: AtomicU64,
-    /// A counter's tallies after the first; empty for a one-word count.
+    /// A counter's totals after the first; empty for a one-word count.
     /// Allocated once, with the cell.
     rest: Box<[AtomicU64]>,
     closed: Closed,
@@ -245,7 +245,7 @@ impl<U: NoUninit> GaugeCell<U> {
 /// code writes, never a control another thread sets.
 ///
 /// ```
-/// use tutti_rt_gauge::{NoUninit, gauge};
+/// use tutti_rt_metrics::{NoUninit, gauge};
 ///
 /// #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
 /// #[repr(u8)]
@@ -301,7 +301,7 @@ impl<U: NoUninit> Gauge<U> {
     /// cell is open again, and closes again when the new writer drops.
     ///
     /// ```
-    /// use tutti_rt_gauge::{NoUninit, gauge};
+    /// use tutti_rt_metrics::{NoUninit, gauge};
     ///
     /// #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
     /// #[repr(u8)]
@@ -362,13 +362,13 @@ impl<U: NoUninit> Drop for GaugeWriter<U> {
 /// crate docs, "A gauge's value"):
 ///
 /// ```compile_fail,E0080
-/// let _ = tutti_rt_gauge::gauge([0_u64; 2]); // 16 bytes
+/// let _ = tutti_rt_metrics::gauge([0_u64; 2]); // 16 bytes
 /// ```
 ///
 /// # Examples
 ///
 /// ```
-/// use tutti_rt_gauge::gauge;
+/// use tutti_rt_metrics::gauge;
 ///
 /// let (mut writer, peak) = gauge(0.0_f32);
 /// writer.set(0.5); // on the audio thread
@@ -404,7 +404,7 @@ pub fn gauge<U: NoUninit>(initial: U) -> (GaugeWriter<U>, Gauge<U>) {
 /// whose `Release` set pairs with its `Acquire` read.
 ///
 /// ```
-/// use tutti_rt_gauge::counter;
+/// use tutti_rt_metrics::counter;
 ///
 /// let (mut writer, lost) = counter::<u64>();
 /// writer.add(2);
@@ -416,7 +416,7 @@ pub fn gauge<U: NoUninit>(initial: U) -> (GaugeWriter<U>, Gauge<U>) {
 /// The writer is one: two threads cannot share it to add.
 ///
 /// ```compile_fail,E0499
-/// let (mut writer, _lost) = tutti_rt_gauge::counter::<u64>();
+/// let (mut writer, _lost) = tutti_rt_metrics::counter::<u64>();
 /// std::thread::scope(|s| {
 ///     s.spawn(|| writer.add(1));
 ///     s.spawn(|| writer.add(1));
@@ -442,10 +442,10 @@ impl<U: Count> Counter<U> {
     ///
     /// Each word is read on its own, in order, so a read that races the
     /// writer may pair word 0 from before an `add` with a later word from
-    /// after it. Every word is a real total of its own tally; none is torn.
+    /// after it. Every word is a real total of its own total; none is torn.
     /// `get` does not load the `closed` flag: a reader that wants the final
     /// total reads [`is_closed`](Self::is_closed) first, and once that is
-    /// `true` the `get` that follows reads every tally whole (the writer's
+    /// `true` the `get` that follows reads every total whole (the writer's
     /// last store precedes its `Release` store of `closed`).
     #[inline]
     #[must_use]
@@ -466,7 +466,7 @@ impl<U: Count> Counter<U> {
     /// Does not wait, as [`get`](Self::get).
     ///
     /// ```
-    /// use tutti_rt_gauge::counter;
+    /// use tutti_rt_metrics::counter;
     ///
     /// let (mut writer, lost) = counter::<u64>();
     /// let mut seen = 0;
@@ -508,7 +508,7 @@ impl<U: Count> Counter<U> {
     /// thread.
     ///
     /// ```
-    /// use tutti_rt_gauge::counter;
+    /// use tutti_rt_metrics::counter;
     ///
     /// let (mut writer, lost) = counter::<u64>();
     /// writer.add(2);
@@ -546,7 +546,7 @@ impl<U: Count> CounterWriter<U> {
         for (i, add) in by.as_slice().iter().enumerate() {
             let word = self.cell.word(i);
             let total = word.load(Ordering::Relaxed).saturating_add(*add);
-            // Relaxed: this word's coherence order keeps each tally monotonic
+            // Relaxed: this word's coherence order keeps each total monotonic
             // for a reader, and the `Release` store of `closed` in the drop
             // publishes every word to a reader that saw it closed.
             word.store(total, Ordering::Relaxed);
@@ -568,7 +568,7 @@ impl<U: Count> Drop for CounterWriter<U> {
 /// # Examples
 ///
 /// ```
-/// use tutti_rt_gauge::counter;
+/// use tutti_rt_metrics::counter;
 ///
 /// let (mut writer, dropped) = counter::<u64>();
 /// writer.add(2); // on the audio thread

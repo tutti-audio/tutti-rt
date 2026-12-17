@@ -20,7 +20,7 @@ workspace = true
 bytemuck = { version = "1.16", features = ["derive"] }
 
 # The epoch a writer sets is a `Gauge<Epoch>`.
-tutti-rt-gauge = { version = "0.1.0", path = "../tutti-rt-gauge" }
+tutti-rt-metrics = { version = "0.1.0", path = "../tutti-rt-metrics" }
 
 # Under `--cfg loom` the atomics and fences are loom's, so the models in
 # `tests/*_loom.rs` check the shipped code.

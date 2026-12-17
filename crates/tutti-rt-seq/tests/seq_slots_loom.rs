@@ -27,7 +27,7 @@
 use loom::sync::Arc;
 use loom::sync::atomic::{AtomicBool, Ordering};
 use loom::thread;
-use tutti_rt_gauge::gauge;
+use tutti_rt_metrics::gauge;
 use tutti_rt_seq::{Generation, WriteHolds, seq_slots};
 
 #[test]

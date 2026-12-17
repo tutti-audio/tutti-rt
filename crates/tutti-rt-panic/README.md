@@ -16,11 +16,11 @@ Use `PanicTally` when the callback may be called again and each call stands alon
 ## Example
 
 ```rust
-use tutti_rt_gauge::Tally;
+use tutti_rt_metrics::SharedCounter;
 use tutti_rt_panic::{Fuse, Fused, PanicTally};
 
 // A callback that may be called again: a panic is counted and its payload returned.
-let panics = Tally::<u64>::new();
+let panics = SharedCounter::<u64>::new();
 let guard = PanicTally::new(panics.clone());
 assert_eq!(guard.run(|| 7).ok(), Some(7));
 let payload = guard.run(|| -> i32 { panic!("a plugin callback went wrong") }).unwrap_err();

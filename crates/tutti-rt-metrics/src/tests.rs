@@ -1,4 +1,4 @@
-use super::{Count, Counter, CounterWriter, Gauge, GaugeWriter, Tally, counter, gauge};
+use super::{Count, Counter, CounterWriter, Gauge, GaugeWriter, SharedCounter, counter, gauge};
 use crate::NoUninit;
 
 /// A count of dropped events, as an owner would name one.
@@ -15,7 +15,7 @@ impl Count for Dropped {
     }
 }
 
-/// An owner's two-tally count.
+/// An owner's two-total count.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Two {
     lost: u64,
@@ -119,10 +119,10 @@ fn a_counter_read_takes_nothing() {
     assert_eq!((lost.get(), lost.get()), (4, 4));
 }
 
-/// **A reader's take is what was counted since its own baseline, per tally,
+/// **A reader's take is what was counted since its own baseline, per total,
 /// and leaves the total and every other reader's baseline alone.**
 #[test]
-fn take_since_answers_each_tallys_growth_and_leaves_the_total() {
+fn take_since_answers_each_totals_growth_and_leaves_the_total() {
     let (mut writer, a) = counter::<Two>();
     let b = a.clone();
     let (mut seen_a, mut seen_b) = (Two { lost: 0, late: 0 }, Two { lost: 0, late: 0 });
@@ -220,7 +220,7 @@ fn a_gauge_holds_its_last_reading_across_writers() {
 }
 
 #[test]
-fn a_two_tally_counter_adds_each_tally_on_its_own() {
+fn a_two_total_counter_adds_each_total_on_its_own() {
     let (mut writer, total) = counter::<Two>();
     writer.add(Two { lost: 1, late: 10 });
     writer.add(Two { lost: 2, late: 0 });
@@ -228,7 +228,7 @@ fn a_two_tally_counter_adds_each_tally_on_its_own() {
 }
 
 #[test]
-fn a_tally_saturates_without_carrying_into_the_next() {
+fn a_total_saturates_without_carrying_into_the_next() {
     let (mut writer, total) = counter::<Two>();
     writer.add(Two {
         lost: u64::MAX - 1,
@@ -241,12 +241,12 @@ fn a_tally_saturates_without_carrying_into_the_next() {
             lost: u64::MAX,
             late: 5
         },
-        "the full tally stops at the top and the other goes on"
+        "the full total stops at the top and the other goes on"
     );
 }
 
 #[test]
-fn a_two_tally_counter_stays_cumulative_across_writers() {
+fn a_two_total_counter_stays_cumulative_across_writers() {
     let (mut first, total) = counter::<Two>();
     first.add(Two { lost: 2, late: 3 });
     drop(first);
@@ -257,7 +257,7 @@ fn a_two_tally_counter_stays_cumulative_across_writers() {
 }
 
 #[test]
-fn a_reader_of_a_two_tally_counter_never_sees_a_tally_go_back() {
+fn a_reader_of_a_two_total_counter_never_sees_a_total_go_back() {
     let (mut writer, total) = counter::<Two>();
     let reader = std::thread::spawn(move || {
         let mut last = Two { lost: 0, late: 0 };
@@ -282,8 +282,8 @@ fn a_reader_of_a_two_tally_counter_never_sees_a_tally_go_back() {
 }
 
 #[test]
-fn two_tally_writers_add_to_one_exact_total() {
-    let total = Tally::<u64>::new();
+fn two_shared_counter_writers_add_to_one_exact_total() {
+    let total = SharedCounter::<u64>::new();
     let handles: Vec<_> = (0..2)
         .map(|_| {
             let writer = total.clone();
@@ -301,8 +301,8 @@ fn two_tally_writers_add_to_one_exact_total() {
 }
 
 #[test]
-fn a_tally_adds_each_tally_of_a_two_tally_count() {
-    let total = Tally::<Two>::new();
+fn a_shared_counter_adds_each_total_of_a_two_total_count() {
+    let total = SharedCounter::<Two>::new();
     let a = total.clone();
     let b = a.clone();
     a.add(Two { lost: 1, late: 10 });
@@ -311,8 +311,8 @@ fn a_tally_adds_each_tally_of_a_two_tally_count() {
 }
 
 #[test]
-fn a_tally_reader_never_sees_a_tally_go_back() {
-    let total = Tally::<Two>::new();
+fn a_shared_counter_reader_never_sees_a_total_go_back() {
+    let total = SharedCounter::<Two>::new();
     let writers = [total.clone(), total.clone()];
     let reader = std::thread::spawn({
         let total = total.clone();
@@ -341,8 +341,8 @@ fn a_tally_reader_never_sees_a_tally_go_back() {
 }
 
 #[test]
-fn a_tally_outlives_every_clone_but_one_and_keeps_its_total() {
-    let total = Tally::<u64>::new();
+fn a_shared_counter_outlives_every_clone_but_one_and_keeps_its_total() {
+    let total = SharedCounter::<u64>::new();
     let first = total.clone();
     first.add(2);
     drop(first);
@@ -351,8 +351,8 @@ fn a_tally_outlives_every_clone_but_one_and_keeps_its_total() {
 }
 
 #[test]
-fn a_tally_clone_reads_and_adds_to_the_same_cell() {
-    let lost = Tally::<u64>::new();
+fn a_shared_counter_clone_reads_and_adds_to_the_same_cell() {
+    let lost = SharedCounter::<u64>::new();
     lost.add(4);
     let report = lost.clone();
     lost.add(3);
@@ -361,8 +361,8 @@ fn a_tally_clone_reads_and_adds_to_the_same_cell() {
 }
 
 #[test]
-fn a_tally_saturates_each_word_without_carrying_into_the_next() {
-    let total = Tally::<Two>::new();
+fn a_shared_counter_saturates_each_word_without_carrying_into_the_next() {
+    let total = SharedCounter::<Two>::new();
     total.add(Two {
         lost: u64::MAX - 1,
         late: 4,
@@ -379,7 +379,7 @@ fn a_tally_saturates_each_word_without_carrying_into_the_next() {
     );
 }
 
-/// A four-tally count, as an owner's per-port losses would be.
+/// A four-total count, as an owner's per-port losses would be.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 struct Four {
     lost: u64,
@@ -403,10 +403,10 @@ impl Count for Four {
     }
 }
 
-/// A four-tally counter adds field by field, saturating each on its own,
+/// A four-total counter adds field by field, saturating each on its own,
 /// and carries on across a reopened writer.
 #[test]
-fn a_four_tally_counter_tallies_each_field() {
+fn a_four_total_counter_adds_each_field() {
     let (mut writer, total) = counter::<Four>();
     writer.add(Four {
         lost: 2,

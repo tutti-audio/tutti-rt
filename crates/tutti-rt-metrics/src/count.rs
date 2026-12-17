@@ -22,7 +22,7 @@ mod words {
 
 impl<const N: usize> Words for [u64; N] {
     const LEN: usize = {
-        assert!(N >= 1, "a count has at least one tally");
+        assert!(N >= 1, "a count has at least one total");
         N
     };
     #[inline]
@@ -47,7 +47,7 @@ impl<const N: usize> Words for [u64; N] {
 /// `from_words(u.to_words()) == u`. A counter keeps one atomic per total and
 /// adds each total separately, saturating it at `u64::MAX`, so a carry never
 /// crosses from one total to the next. A [`Counter`](crate::Counter)
-/// and a [`Tally`](crate::Tally) hold a `Count`.
+/// and a [`SharedCounter`](crate::SharedCounter) hold a `Count`.
 ///
 /// Each total only grows. A reader that runs at the same time as an add may see
 /// the first total from before the add and the second from after it. If your
@@ -59,7 +59,7 @@ impl<const N: usize> Words for [u64; N] {
 /// # Examples
 ///
 /// ```
-/// use tutti_rt_gauge::Count;
+/// use tutti_rt_metrics::Count;
 ///
 /// #[derive(Clone, Copy, Debug, PartialEq)]
 /// struct Dropped(u64);

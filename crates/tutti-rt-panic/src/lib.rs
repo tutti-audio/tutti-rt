@@ -56,11 +56,11 @@
 //! # Examples
 //!
 //! ```
-//! use tutti_rt_gauge::Tally;
+//! use tutti_rt_metrics::SharedCounter;
 //! use tutti_rt_panic::{Fuse, Fused, PanicTally};
 //!
 //! // A callback that may be called again: a panic is counted and its payload returned.
-//! let panics = Tally::<u64>::new();
+//! let panics = SharedCounter::<u64>::new();
 //! let guard = PanicTally::new(panics.clone());
 //! assert_eq!(guard.run(|| 7).ok(), Some(7));
 //! let payload = guard.run(|| -> i32 { panic!("a plugin callback went wrong") }).unwrap_err();
@@ -85,8 +85,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tutti_rt_gauge::Count;
-use tutti_rt_gauge::Tally;
+use tutti_rt_metrics::Count;
+use tutti_rt_metrics::SharedCounter;
 use tutti_rt_scope::ControlDrop;
 
 /// Runs a callback body that may be called again after a panic: a panic returns
@@ -94,13 +94,13 @@ use tutti_rt_scope::ControlDrop;
 /// panic runs in a [`Fuse`] instead.
 ///
 /// `C` is a counting type (see [`Count`]) such as `u64` with one total; each
-/// contained panic adds one to the shared [`Tally`].
+/// contained panic adds one to the shared [`SharedCounter`].
 ///
 /// A panic's payload is handed back as a [`Payload`], never freed here. The panic
 /// hook runs before the guard sees the panic, and the default one writes to
 /// stderr; an app picks its own.
 pub struct PanicTally<C: Count<Words = [u64; 1]>> {
-    panics: Tally<C>,
+    panics: SharedCounter<C>,
 }
 
 impl<C: Count<Words = [u64; 1]>> Clone for PanicTally<C> {
@@ -122,7 +122,7 @@ impl<C: Count<Words = [u64; 1]>> std::fmt::Debug for PanicTally<C> {
 impl<C: Count<Words = [u64; 1]>> PanicTally<C> {
     /// Creates a guard that counts each contained panic into `panics`.
     #[must_use]
-    pub fn new(panics: Tally<C>) -> Self {
+    pub fn new(panics: SharedCounter<C>) -> Self {
         Self { panics }
     }
 
@@ -136,10 +136,10 @@ impl<C: Count<Words = [u64; 1]>> PanicTally<C> {
     /// # Examples
     ///
     /// ```
-    /// use tutti_rt_gauge::Tally;
+    /// use tutti_rt_metrics::SharedCounter;
     /// use tutti_rt_panic::PanicTally;
     ///
-    /// let panics = Tally::<u64>::new();
+    /// let panics = SharedCounter::<u64>::new();
     /// let guard = PanicTally::new(panics.clone());
     /// assert_eq!(guard.run(|| 5).ok(), Some(5));
     /// let payload = guard.run(|| -> i32 { panic!("callback failed") }).unwrap_err();
@@ -251,9 +251,9 @@ impl Fuse {
 ///
 /// ```
 /// use tutti_rt_panic::PanicTally;
-/// use tutti_rt_gauge::Tally;
+/// use tutti_rt_metrics::SharedCounter;
 ///
-/// let guard = PanicTally::new(Tally::<u64>::new());
+/// let guard = PanicTally::new(SharedCounter::<u64>::new());
 /// let payload = guard.run(|| panic!("lost the {}", "device")).unwrap_err();
 /// assert_eq!(payload.message(), "lost the device");
 /// ```

@@ -18,7 +18,7 @@ workspace = true
 rtsan = ["tutti-rt-scope/rtsan"]
 
 [dependencies]
-# `Count`, the type of the tally a `PanicTally` adds to.
-tutti-rt-gauge = { version = "0.1.0", path = "../tutti-rt-gauge" }
+# `Count`, the type of the total a `PanicTally` adds to.
+tutti-rt-metrics = { version = "0.1.0", path = "../tutti-rt-metrics" }
 # `ControlDrop`, which makes a `Payload` dropped inside an audio block a debug-build panic.
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
