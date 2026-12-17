@@ -4,7 +4,7 @@
 //! such a callback (one that C, the OS or a plugin calls) runs inside one of
 //! these guards. What the body's owner does after a panic chooses which:
 //!
-//! - [`PanicTally`] catches the panic, counts it and returns the [`Payload`]
+//! - [`PanicCounter`] catches the panic, counts it and returns the [`Payload`]
 //!   as the `Err` of a [`Result`]. Use it for a callback that may be called
 //!   again and whose calls are independent.
 //! - [`Fuse`] catches the first panic and then refuses to run the body again.
@@ -57,11 +57,11 @@
 //!
 //! ```
 //! use tutti_rt_metrics::SharedCounter;
-//! use tutti_rt_panic::{Fuse, Fused, PanicTally};
+//! use tutti_rt_panic::{Fuse, Fused, PanicCounter};
 //!
 //! // A callback that may be called again: a panic is counted and its payload returned.
 //! let panics = SharedCounter::<u64>::new();
-//! let guard = PanicTally::new(panics.clone());
+//! let guard = PanicCounter::new(panics.clone());
 //! assert_eq!(guard.run(|| 7).ok(), Some(7));
 //! let payload = guard.run(|| -> i32 { panic!("a plugin callback went wrong") }).unwrap_err();
 //! assert_eq!(payload.message(), "a plugin callback went wrong");
@@ -99,11 +99,11 @@ use tutti_rt_scope::ControlDrop;
 /// A panic's payload is handed back as a [`Payload`], never freed here. The panic
 /// hook runs before the guard sees the panic, and the default one writes to
 /// stderr; an app picks its own.
-pub struct PanicTally<C: Count<Words = [u64; 1]>> {
+pub struct PanicCounter<C: Count<Words = [u64; 1]>> {
     panics: SharedCounter<C>,
 }
 
-impl<C: Count<Words = [u64; 1]>> Clone for PanicTally<C> {
+impl<C: Count<Words = [u64; 1]>> Clone for PanicCounter<C> {
     fn clone(&self) -> Self {
         Self {
             panics: self.panics.clone(),
@@ -111,15 +111,15 @@ impl<C: Count<Words = [u64; 1]>> Clone for PanicTally<C> {
     }
 }
 
-impl<C: Count<Words = [u64; 1]>> std::fmt::Debug for PanicTally<C> {
+impl<C: Count<Words = [u64; 1]>> std::fmt::Debug for PanicCounter<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PanicTally")
+        f.debug_struct("PanicCounter")
             .field("panics", &self.panics)
             .finish()
     }
 }
 
-impl<C: Count<Words = [u64; 1]>> PanicTally<C> {
+impl<C: Count<Words = [u64; 1]>> PanicCounter<C> {
     /// Creates a guard that counts each contained panic into `panics`.
     #[must_use]
     pub fn new(panics: SharedCounter<C>) -> Self {
@@ -137,10 +137,10 @@ impl<C: Count<Words = [u64; 1]>> PanicTally<C> {
     ///
     /// ```
     /// use tutti_rt_metrics::SharedCounter;
-    /// use tutti_rt_panic::PanicTally;
+    /// use tutti_rt_panic::PanicCounter;
     ///
     /// let panics = SharedCounter::<u64>::new();
-    /// let guard = PanicTally::new(panics.clone());
+    /// let guard = PanicCounter::new(panics.clone());
     /// assert_eq!(guard.run(|| 5).ok(), Some(5));
     /// let payload = guard.run(|| -> i32 { panic!("callback failed") }).unwrap_err();
     /// assert_eq!(payload.message(), "callback failed");
@@ -156,11 +156,11 @@ impl<C: Count<Words = [u64; 1]>> PanicTally<C> {
 
 /// A guard that runs a callback body until it panics once. After the first
 /// panic, [`run`](Fuse::run) skips the body. A callback that may run again after
-/// a panic runs in a [`PanicTally`] instead.
+/// a panic runs in a [`PanicCounter`] instead.
 ///
 /// The fuse records nothing about the panic: the call that blew it returns
 /// [`Fused::Panicked`] with its [`Payload`], and the caller records the panic and
-/// frees the payload as [`PanicTally`]'s caller does.
+/// frees the payload as [`PanicCounter`]'s caller does.
 #[derive(Debug, Default)]
 pub struct Fuse {
     blown: AtomicBool,
@@ -250,10 +250,10 @@ impl Fuse {
 /// `Clone`: there is one owner and one free.
 ///
 /// ```
-/// use tutti_rt_panic::PanicTally;
+/// use tutti_rt_panic::PanicCounter;
 /// use tutti_rt_metrics::SharedCounter;
 ///
-/// let guard = PanicTally::new(SharedCounter::<u64>::new());
+/// let guard = PanicCounter::new(SharedCounter::<u64>::new());
 /// let payload = guard.run(|| panic!("lost the {}", "device")).unwrap_err();
 /// assert_eq!(payload.message(), "lost the device");
 /// ```
