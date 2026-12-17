@@ -1,11 +1,11 @@
-//! The audio end of a gauge, a counter and a shared counter inside an `RtScope`: under
+//! The audio end of a gauge, a counter and a shared counter inside an `RealtimeScope`: under
 //! the scope's `rtsan` feature, RealtimeSanitizer aborts if any of these calls
 //! allocates, frees, locks or waits.
 
 #![cfg(not(loom))]
 
 use tutti_rt_metrics::{NoUninit, SharedCounter, counter, gauge};
-use tutti_rt_scope::RtScope;
+use tutti_rt_scope::RealtimeScope;
 
 #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
 #[repr(u8)]
@@ -22,7 +22,7 @@ fn a_gauge_counter_and_shared_counter_write_inside_a_scope() {
     let (mut lost, total) = counter::<u64>();
     let dropped = SharedCounter::<u64>::new();
     {
-        let _block = RtScope::enter();
+        let _block = RealtimeScope::enter();
         level.set(Level::Loud);
         lost.add(2);
         lost.add(3);

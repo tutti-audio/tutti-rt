@@ -1,11 +1,11 @@
-//! A set's raise and take inside an `RtScope`: under the scope's `rtsan`
+//! A set's raise and take inside an `RealtimeScope`: under the scope's `rtsan`
 //! feature, RealtimeSanitizer aborts if any of these calls allocates, frees,
 //! locks or waits.
 
 #![cfg(not(loom))]
 
 use tutti_rt_request_flags::{AtomicRequestFlags, RequestFlag};
-use tutti_rt_scope::RtScope;
+use tutti_rt_scope::RealtimeScope;
 
 const RESTART: RequestFlag = RequestFlag::new(0).unwrap();
 const LATENCY: RequestFlag = RequestFlag::new(31).unwrap();
@@ -15,7 +15,7 @@ const LATENCY: RequestFlag = RequestFlag::new(31).unwrap();
 #[test]
 fn raise_and_take_run_inside_a_scope() {
     let flags = AtomicRequestFlags::new();
-    let _block = RtScope::enter();
+    let _block = RealtimeScope::enter();
     assert!(flags.take().is_empty());
     flags.raise(RESTART);
     flags.raise(LATENCY);

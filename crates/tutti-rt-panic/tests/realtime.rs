@@ -1,5 +1,5 @@
 //! A `PanicCounter` and a `Fuse` running a body that does not panic inside an
-//! `RtScope`: under the scope's `rtsan` feature, RealtimeSanitizer aborts if
+//! `RealtimeScope`: under the scope's `rtsan` feature, RealtimeSanitizer aborts if
 //! either guard allocates, frees, locks or waits on the path that returns.
 
 #![cfg(not(loom))]
@@ -7,7 +7,7 @@
 use tutti_rt_metrics::Count;
 use tutti_rt_metrics::SharedCounter;
 use tutti_rt_panic::{Fuse, Fused, PanicCounter};
-use tutti_rt_scope::RtScope;
+use tutti_rt_scope::RealtimeScope;
 
 /// A count of contained panics.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,7 +31,7 @@ fn a_returning_body_runs_inside_a_scope() {
     let guard = PanicCounter::new(panics.clone());
     let fuse = Fuse::new();
     {
-        let _block = RtScope::enter();
+        let _block = RealtimeScope::enter();
         assert_eq!(guard.run(|| 41 + 1).ok(), Some(42));
         assert!(matches!(fuse.run(|| 7), Fused::Ran(7)));
         assert!(!fuse.is_blown());

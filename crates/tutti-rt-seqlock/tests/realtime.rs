@@ -1,10 +1,10 @@
-//! The audio side of the sequence locks inside an `RtScope`: under the scope's
+//! The audio side of the sequence locks inside an `RealtimeScope`: under the scope's
 //! `rtsan` feature, RealtimeSanitizer aborts if any of these calls allocates,
 //! frees, locks or waits.
 
 #![cfg(not(loom))]
 
-use tutti_rt_scope::RtScope;
+use tutti_rt_scope::RealtimeScope;
 use tutti_rt_seqlock::{SeqCount, SeqLockWriter, SeqState, seq_slots};
 
 /// Writes and reads a cell, writes and drains slots, and runs a block's
@@ -17,7 +17,7 @@ fn the_audio_side_of_the_sequence_locks_runs_inside_a_scope() {
     let block = SeqCount::new();
     let mut drained = 0;
     {
-        let _block = RtScope::enter();
+        let _block = RealtimeScope::enter();
         writer.write(7);
         assert_eq!(reader.read(), Some(7));
         assert_eq!(writer.last(), Some(7));

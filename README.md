@@ -18,7 +18,7 @@ The **audio thread** is the thread a sound driver calls to fill each buffer. It 
 
 | Crate | What it is |
 |---|---|
-| [`tutti-rt-scope`](crates/tutti-rt-scope) | `RtScope`: marks "this thread is in an audio callback", with RealtimeSanitizer behind the `rtsan` feature; `ControlDrop` for values that must never drop there. |
+| [`tutti-rt-scope`](crates/tutti-rt-scope) | `RealtimeScope`: marks "this thread is in an audio callback", with RealtimeSanitizer behind the `rtsan` feature; `ControlDrop` for values that must never drop there. |
 | [`tutti-rt-seqlock`](crates/tutti-rt-seqlock) | Sequence locks: a value one thread overwrites and another copies whole (`SeqLockWriter`/`SeqLockReader`, `SeqCount`), and latest-value-per-key slots (`seq_slots`) with `Generation` and `Epoch`. |
 | [`tutti-rt-slot`](crates/tutti-rt-slot) | One owned value sent to the audio thread, replaced and recalled, without a lock. |
 | [`tutti-rt-notify`](crates/tutti-rt-notify) | `Notifiers`: the audio thread notifies, and an async task wakes, with no `Waker` ever called on the audio thread. |
@@ -26,7 +26,7 @@ The **audio thread** is the thread a sound driver calls to fill each buffer. It 
 | [`tutti-rt-panic`](crates/tutti-rt-panic) | `PanicCounter` and `Fuse`: run a callback from C or the OS so a panic never unwinds across the boundary. |
 | [`tutti-rt-request-flags`](crates/tutti-rt-request-flags) | `AtomicRequestFlags`: requests raised on any thread, taken all at once on one. |
 | [`tutti-rt-main-thread`](crates/tutti-rt-main-thread) | `MainThreadMarker`: a `!Send` proof that the holder is on the process's main thread, made only where the OS says so. |
-| [`tutti-rt-lock`](crates/tutti-rt-lock) | `Mutex`, `RwLock`, `Condvar`: std's locks that recover a poisoned lock and, in a debug build, panic on a wait inside an `RtScope`. |
+| [`tutti-rt-lock`](crates/tutti-rt-lock) | `Mutex`, `RwLock`, `Condvar`: std's locks that recover a poisoned lock and, in a debug build, panic on a wait inside an `RealtimeScope`. |
 
 ## Minimum Rust version
 

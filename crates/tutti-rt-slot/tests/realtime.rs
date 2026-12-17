@@ -1,8 +1,8 @@
-//! The receiver of a slot inside an `RtScope`: under the scope's `rtsan`
+//! The receiver of a slot inside an `RealtimeScope`: under the scope's `rtsan`
 //! feature, RealtimeSanitizer aborts if any of these calls allocates, frees,
 //! locks or waits.
 
-use tutti_rt_scope::RtScope;
+use tutti_rt_scope::RealtimeScope;
 use tutti_rt_slot::{Returned, slot_with_reason};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,7 +18,7 @@ fn the_receiver_of_a_slot_runs_inside_a_scope() {
     let (mut sender, mut receiver) = slot_with_reason::<Box<u32>, Why>();
     sender.send(Box::new(1)).expect("nothing is in flight");
     {
-        let _block = RtScope::enter();
+        let _block = RealtimeScope::enter();
         **receiver
             .receive(|_| {}, |_, _| {})
             .expect("the value is taken") += 1;
@@ -26,7 +26,7 @@ fn the_receiver_of_a_slot_runs_inside_a_scope() {
     }
     sender.send(Box::new(10)).expect("the first was received");
     {
-        let _block = RtScope::enter();
+        let _block = RealtimeScope::enter();
         let current = receiver
             .receive(|_| {}, |old, new| **new += **old)
             .expect("the replacement is taken");
@@ -43,7 +43,7 @@ fn the_receiver_of_a_slot_runs_inside_a_scope() {
     );
     let mut stopped = 0;
     {
-        let _block = RtScope::enter();
+        let _block = RealtimeScope::enter();
         assert!(
             receiver
                 .receive(|value| stopped = **value, |_, _| {})

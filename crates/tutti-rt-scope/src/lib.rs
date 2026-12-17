@@ -6,8 +6,8 @@
 //! one call of the audio callback. A **control thread** is any other thread,
 //! where all of that is fine.
 //!
-//! The audio callback wraps each block in [`RtScope::enter`]; a destructor, a
-//! checking allocator or a lock can then ask [`RtScope::is_inside`] and, in a
+//! The audio callback wraps each block in [`RealtimeScope::enter`]; a destructor, a
+//! checking allocator or a lock can then ask [`RealtimeScope::is_inside`] and, in a
 //! debug build, panic instead of freeing memory on the audio thread. The scope
 //! marks the current thread for as long as it lives, rather than naming one
 //! thread as "the" audio thread, because some hosts (CoreAudio) move their
@@ -15,19 +15,19 @@
 //! `const`-initialised thread-local counter, so entering neither allocates nor
 //! registers a destructor.
 //!
-//! - [`RtScope::check_outside`] and [`ControlDrop`]: a value that must be freed
+//! - [`RealtimeScope::assert_outside`] and [`ControlDrop`]: a value that must be freed
 //!   off the audio thread panics, in a debug build, when dropped inside a scope.
 //!   `ControlDrop` is a field that does this check for its owner.
-//! - [`RtScope::is_inside`]: what a checking global allocator asks on every
+//! - [`RealtimeScope::is_inside`]: what a checking global allocator asks on every
 //!   allocation.
 //! - The `rtsan` feature (Linux and macOS): each scope also enables LLVM's
-//!   RealtimeSanitizer, and [`sanctioned`] marks the system calls the audio
+//!   RealtimeSanitizer, and [`permit`] marks the system calls the audio
 //!   thread makes by design.
 //!
 //! # Examples
 //!
 //! ```
-//! use tutti_rt_scope::{ControlDrop, RtScope};
+//! use tutti_rt_scope::{ControlDrop, RealtimeScope};
 //!
 //! struct Buffers {
 //!     _control: ControlDrop<Buffers>,
@@ -37,16 +37,16 @@
 //! let buffers = Buffers { _control: ControlDrop::new(), frames: vec![0.0; 64] };
 //! assert_eq!(buffers.frames.len(), 64);
 //!
-//! assert!(!RtScope::is_inside());
-//! let block = RtScope::enter();
-//! assert!(RtScope::is_inside());
+//! assert!(!RealtimeScope::is_inside());
+//! let block = RealtimeScope::enter();
+//! assert!(RealtimeScope::is_inside());
 //!
 //! // Freeing the buffers inside a block is a bug: a debug build panics.
 //! let dropped = std::panic::catch_unwind(move || drop(buffers));
 //! assert_eq!(dropped.is_err(), cfg!(debug_assertions));
 //!
 //! drop(block);
-//! assert!(!RtScope::is_inside());
+//! assert!(!RealtimeScope::is_inside());
 //! ```
 
 use std::cell::Cell;
@@ -69,7 +69,7 @@ thread_local! {
 /// It records that the current thread is running a block, for as long as the
 /// value [`enter`](Self::enter) returns lives. What it answers is the question a
 /// destructor needs: "am I about to free memory inside a block?"
-/// [`check_outside`](Self::check_outside) is that question asked from a `Drop`
+/// [`assert_outside`](Self::assert_outside) is that question asked from a `Drop`
 /// impl. Code that may block and allocate (an offline render) does not enter a
 /// scope.
 ///
@@ -81,20 +81,20 @@ thread_local! {
 /// # Examples
 ///
 /// ```
-/// use tutti_rt_scope::RtScope;
+/// use tutti_rt_scope::RealtimeScope;
 ///
-/// // `check_outside` panics, in a debug build, only inside a block.
-/// let outside = || std::panic::catch_unwind(|| RtScope::check_outside("a value")).is_ok();
+/// // `assert_outside` panics, in a debug build, only inside a block.
+/// let outside = || std::panic::catch_unwind(|| RealtimeScope::assert_outside("a value")).is_ok();
 /// assert!(outside());
 /// {
-///     let _block = RtScope::enter();
+///     let _block = RealtimeScope::enter();
 ///     assert_eq!(outside(), !cfg!(debug_assertions));
 /// }
 /// assert!(outside());
 /// ```
 #[must_use = "the thread is marked only while the scope lives"]
 #[derive(Debug)]
-pub struct RtScope {
+pub struct RealtimeScope {
     // `!Send`: the mark is per thread, so the scope must be dropped on the
     // thread that made it.
     _not_send: core::marker::PhantomData<*const ()>,
@@ -102,7 +102,7 @@ pub struct RtScope {
     _region: region::Region,
 }
 
-impl RtScope {
+impl RealtimeScope {
     /// Marks the current thread as inside a block until the returned scope
     /// drops. Scopes nest: the thread stays marked until the last one drops.
     /// The scope is not `Send`, so it drops on the thread that made it.
@@ -130,7 +130,7 @@ impl RtScope {
     }
 
     /// In a debug build, panics if the current thread is inside an
-    /// [`RtScope`]. Does nothing in a release build.
+    /// [`RealtimeScope`]. Does nothing in a release build.
     ///
     /// Call it from `Drop` for a value that must be freed on a control thread.
     /// `what` names the value in the message.
@@ -140,7 +140,7 @@ impl RtScope {
     /// In debug builds, when called inside an [`enter`](Self::enter) scope,
     /// unless the thread is already unwinding (so a first panic is not turned
     /// into an abort).
-    pub fn check_outside(what: &str) {
+    pub fn assert_outside(what: &str) {
         Self::forbid(
             what,
             "dropped on the audio thread: it must be freed on the control thread",
@@ -171,34 +171,34 @@ impl RtScope {
 /// # Examples
 ///
 /// ```
-/// use tutti_rt_scope::sanctioned;
+/// use tutti_rt_scope::permit;
 ///
-/// let answer = sanctioned(|| {
+/// let answer = permit(|| {
 ///     std::thread::yield_now();
 ///     42
 /// });
 /// assert_eq!(answer, 42);
 /// ```
-pub fn sanctioned<R>(call: impl FnOnce() -> R) -> R {
-    let _sanctioned = region::Quiet::new();
+pub fn permit<R>(call: impl FnOnce() -> R) -> R {
+    let _permit = region::Quiet::new();
     call()
 }
 
-impl Drop for RtScope {
+impl Drop for RealtimeScope {
     fn drop(&mut self) {
         DEPTH.with(|d| d.set(d.get() - 1));
     }
 }
 
 /// A field whose drop asserts, in a debug build, that its owner is dropped
-/// outside an audio block: [`RtScope::check_outside`] named for `Owner`.
+/// outside an audio block: [`RealtimeScope::assert_outside`] named for `Owner`.
 ///
 /// A value that must be freed on a control thread holds one instead of writing
 /// a `Drop` impl, so it can still be taken apart by a move. It is zero-sized,
 /// and `Send` and `Sync` whatever `Owner` is.
 ///
 /// ```
-/// use tutti_rt_scope::{ControlDrop, RtScope};
+/// use tutti_rt_scope::{ControlDrop, RealtimeScope};
 ///
 /// struct Buffers {
 ///     _control: ControlDrop<Buffers>,
@@ -206,7 +206,7 @@ impl Drop for RtScope {
 /// }
 ///
 /// let buffers = Buffers { _control: ControlDrop::new(), frames: vec![0.0; 64] };
-/// let _block = RtScope::enter();
+/// let _block = RealtimeScope::enter();
 /// let dropped = std::panic::catch_unwind(move || drop(buffers));
 /// assert_eq!(dropped.is_err(), cfg!(debug_assertions));
 /// ```
@@ -238,7 +238,7 @@ impl<Owner: ?Sized> core::fmt::Debug for ControlDrop<Owner> {
 
 impl<Owner: ?Sized> Drop for ControlDrop<Owner> {
     fn drop(&mut self) {
-        RtScope::check_outside(core::any::type_name::<Owner>());
+        RealtimeScope::assert_outside(core::any::type_name::<Owner>());
     }
 }
 

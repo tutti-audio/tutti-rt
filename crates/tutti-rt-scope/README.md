@@ -8,14 +8,14 @@ A per-thread marker for "this code is inside an audio callback". A destructor, a
 
 Reach for it when a value must never be freed on the audio thread, or when a checking allocator needs to know whether the current thread is inside a block.
 
-- `RtScope::enter` marks the thread for as long as the returned scope lives; it allocates nothing and scopes nest.
+- `RealtimeScope::enter` marks the thread for as long as the returned scope lives; it allocates nothing and scopes nest.
 - `ControlDrop` is a field that panics, in a debug build, when its owner is dropped inside a block.
 - The optional `rtsan` feature (Linux and macOS) also opens LLVM's RealtimeSanitizer region, so a stray `malloc` or lock inside the scope aborts with its stack.
 
 ## Example
 
 ```rust
-use tutti_rt_scope::{ControlDrop, RtScope};
+use tutti_rt_scope::{ControlDrop, RealtimeScope};
 
 struct Buffers {
     _control: ControlDrop<Buffers>,
@@ -25,16 +25,16 @@ struct Buffers {
 let buffers = Buffers { _control: ControlDrop::new(), frames: vec![0.0; 64] };
 assert_eq!(buffers.frames.len(), 64);
 
-assert!(!RtScope::is_inside());
-let block = RtScope::enter();
-assert!(RtScope::is_inside());
+assert!(!RealtimeScope::is_inside());
+let block = RealtimeScope::enter();
+assert!(RealtimeScope::is_inside());
 
 // Freeing the buffers inside a block is a bug: a debug build panics.
 let dropped = std::panic::catch_unwind(move || drop(buffers));
 assert_eq!(dropped.is_err(), cfg!(debug_assertions));
 
 drop(block);
-assert!(!RtScope::is_inside());
+assert!(!RealtimeScope::is_inside());
 ```
 
 See the [documentation](https://docs.rs/tutti-rt-scope) for the full API and its guarantees.

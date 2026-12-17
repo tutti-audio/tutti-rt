@@ -210,7 +210,7 @@ fn dropping_a_payload_inside_a_block_panics_in_a_debug_build() {
         .run(move || -> i32 { std::panic::panic_any(held) })
         .unwrap_err();
     let dropped = {
-        let _block = tutti_rt_scope::RtScope::enter();
+        let _block = tutti_rt_scope::RealtimeScope::enter();
         std::panic::catch_unwind(AssertUnwindSafe(move || drop(payload)))
     };
     assert!(dropped.is_err(), "a drop inside a block panics");

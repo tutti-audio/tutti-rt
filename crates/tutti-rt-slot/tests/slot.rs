@@ -379,6 +379,6 @@ fn the_reason_is_the_last_recalls_until_the_next_send() {
 #[should_panic(expected = "SlotReceiver<u32> dropped on the audio thread")]
 fn the_receiver_dropped_in_a_block_panics() {
     let (_sender, receiver) = slot::<u32>();
-    let _inside = tutti_rt_scope::RtScope::enter();
+    let _inside = tutti_rt_scope::RealtimeScope::enter();
     drop(receiver);
 }

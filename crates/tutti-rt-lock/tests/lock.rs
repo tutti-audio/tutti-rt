@@ -1,15 +1,15 @@
-//! The locks recover poison everywhere, panic on a wait inside an `RtScope` in a debug
+//! The locks recover poison everywhere, panic on a wait inside an `RealtimeScope` in a debug
 //! build, and let the `try_*` calls through.
 //!
 //! The tests of the debug panic are compiled out with the `rtsan` feature: raising a panic
-//! allocates, and RealtimeSanitizer aborts on an allocation inside an `RtScope`. The default
+//! allocates, and RealtimeSanitizer aborts on an allocation inside an `RealtimeScope`. The default
 //! test run, without the feature, runs them.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 use tutti_rt_lock::{Condvar, Mutex, RwLock};
-use tutti_rt_scope::RtScope;
+use tutti_rt_scope::RealtimeScope;
 
 fn panic_text(result: std::thread::Result<()>) -> String {
     let payload = result.expect_err("the call panicked");
@@ -23,7 +23,7 @@ fn panic_text(result: std::thread::Result<()>) -> String {
 #[test]
 fn locking_inside_a_scope_panics_naming_the_lock_call() {
     let m = Mutex::new(0);
-    let _block = RtScope::enter();
+    let _block = RealtimeScope::enter();
     let text = panic_text(catch_unwind(AssertUnwindSafe(|| drop(m.lock()))));
     assert!(text.contains("Mutex::lock on the audio thread"), "{text}");
 }
@@ -33,7 +33,7 @@ fn locking_inside_a_scope_panics_naming_the_lock_call() {
 fn waiting_on_a_condvar_inside_a_scope_panics_for_every_wait() {
     let m = Mutex::new(false);
     let cv = Condvar::new();
-    let _block = RtScope::enter();
+    let _block = RealtimeScope::enter();
     let text = panic_text(catch_unwind(AssertUnwindSafe(|| {
         drop(cv.wait(m.lock()));
     })));
@@ -42,7 +42,7 @@ fn waiting_on_a_condvar_inside_a_scope_panics_for_every_wait() {
     drop(_block);
 
     let guard = m.lock();
-    let block = RtScope::enter();
+    let block = RealtimeScope::enter();
     let text = panic_text(catch_unwind(AssertUnwindSafe(|| {
         drop(cv.wait_timeout(guard, Duration::ZERO));
     })));
@@ -50,7 +50,7 @@ fn waiting_on_a_condvar_inside_a_scope_panics_for_every_wait() {
     drop(block);
 
     let guard = m.lock();
-    let block = RtScope::enter();
+    let block = RealtimeScope::enter();
     let text = panic_text(catch_unwind(AssertUnwindSafe(|| {
         drop(cv.wait_while(guard, |ready| !*ready));
     })));
@@ -62,7 +62,7 @@ fn waiting_on_a_condvar_inside_a_scope_panics_for_every_wait() {
 #[test]
 fn reading_or_writing_an_rwlock_inside_a_scope_panics_naming_the_call() {
     let l = RwLock::new(0);
-    let _block = RtScope::enter();
+    let _block = RealtimeScope::enter();
     let read = panic_text(catch_unwind(AssertUnwindSafe(|| drop(l.read()))));
     assert!(read.contains("RwLock::read on the audio thread"), "{read}");
     let write = panic_text(catch_unwind(AssertUnwindSafe(|| drop(l.write()))));
@@ -75,7 +75,7 @@ fn reading_or_writing_an_rwlock_inside_a_scope_panics_naming_the_call() {
 #[test]
 fn try_lock_inside_a_scope_answers_without_panicking() {
     let m = Mutex::new(1);
-    let _block = RtScope::enter();
+    let _block = RealtimeScope::enter();
     {
         let held = m.try_lock().expect("the lock is free");
         assert_eq!(*held, 1);
@@ -87,7 +87,7 @@ fn try_lock_inside_a_scope_answers_without_panicking() {
 #[test]
 fn try_read_and_try_write_inside_a_scope_answer_without_panicking() {
     let l = RwLock::new(1);
-    let _block = RtScope::enter();
+    let _block = RealtimeScope::enter();
     {
         let a = l.try_read().expect("free");
         let b = l.try_read().expect("readers share");
@@ -183,7 +183,7 @@ fn condvar_wait_inside_a_scope_panics_naming_the_call() {
     let m = Mutex::new(false);
     let cv = Condvar::new();
     let guard = m.lock();
-    let _block = RtScope::enter();
+    let _block = RealtimeScope::enter();
     let text = panic_text(catch_unwind(AssertUnwindSafe(|| drop(cv.wait(guard)))));
     assert!(text.contains("Condvar::wait on the audio thread"), "{text}");
 }
@@ -194,7 +194,7 @@ fn condvar_wait_timeout_while_inside_a_scope_panics_naming_the_call() {
     let m = Mutex::new(false);
     let cv = Condvar::new();
     let guard = m.lock();
-    let _block = RtScope::enter();
+    let _block = RealtimeScope::enter();
     let text = panic_text(catch_unwind(AssertUnwindSafe(|| {
         drop(cv.wait_timeout_while(guard, Duration::ZERO, |ready| !*ready));
     })));

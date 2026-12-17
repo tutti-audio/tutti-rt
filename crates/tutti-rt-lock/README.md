@@ -9,7 +9,7 @@
 Reach for it in place of std's locks when a panicking holder should not poison the lock for everyone else, and when a test run should catch a lock taken on the audio thread.
 
 - `lock`, `read` and `write` answer the guard directly: a poisoned lock is recovered, never an error. `try_lock`, `try_read` and `try_write` answer an `Option`.
-- In a debug build, every call that can wait panics inside a `tutti_rt_scope::RtScope`, naming the call. The `try_*` calls never wait and never panic for that reason.
+- In a debug build, every call that can wait panics inside a `tutti_rt_scope::RealtimeScope`, naming the call. The `try_*` calls never wait and never panic for that reason.
 - The guards are std's, so `std::sync::Condvar`-style code reads the same.
 
 ## Example

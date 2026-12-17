@@ -163,7 +163,7 @@
 //! thread through the slot: the value goes back as [`Returned::Dropped`], and a
 //! send still on its way is withdrawn and goes back the same way. The drop
 //! belongs on a control thread; a debug build panics if it runs inside an
-//! `RtScope`. A receiver that is leaked returns nothing: the sender must not
+//! `RealtimeScope`. A receiver that is leaked returns nothing: the sender must not
 //! wait for it.
 //!
 //! [`send`]: SlotSender::send
@@ -276,7 +276,7 @@ impl<T, W> std::fmt::Debug for SlotSender<T, W> {
 /// [`receive`](Self::receive), once per block.
 ///
 /// Drop it on a control thread; a debug build panics if it is dropped inside an
-/// `RtScope`. A value it has then goes back to the sender as it is, as
+/// `RealtimeScope`. A value it has then goes back to the sender as it is, as
 /// [`Returned::Dropped`]: this end never destroys what it was sent. To have the
 /// value destroyed, take it out first with [`take`](Self::take) and drop it on a
 /// control thread.

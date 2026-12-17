@@ -17,7 +17,7 @@ workspace = true
 rtsan = ["tutti-rt-scope/rtsan"]
 
 [dependencies]
-# `ControlDrop`: a `Notifier` dropped inside an audio block panics in a debug build; `sanctioned`
+# `ControlDrop`: a `Notifier` dropped inside an audio block panics in a debug build; `permit`
 # marks the wake-up system call.
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
 

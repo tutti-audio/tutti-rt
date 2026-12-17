@@ -1,4 +1,4 @@
-//! A notifier's notification inside an `RtScope`: under the scope's `rtsan` feature,
+//! A notifier's notification inside an `RealtimeScope`: under the scope's `rtsan` feature,
 //! RealtimeSanitizer aborts if the notification allocates, frees, locks or waits. The
 //! tick it wakes, and the future waiting on the listener, live outside the
 //! scope.
@@ -13,7 +13,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use tutti_rt_notify::Notifiers;
-use tutti_rt_scope::RtScope;
+use tutti_rt_scope::RealtimeScope;
 
 /// A waker that sends on a channel.
 struct Notify(mpsc::Sender<()>);
@@ -38,7 +38,7 @@ fn notifying_runs_inside_a_scope() {
 
     assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Pending);
     {
-        let _block = RtScope::enter();
+        let _block = RealtimeScope::enter();
         notifier.notify();
     }
     // A guard against a hang, never a speed claim.
@@ -47,7 +47,7 @@ fn notifying_runs_inside_a_scope() {
     assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
 
     {
-        let _block = RtScope::enter();
+        let _block = RealtimeScope::enter();
         notifier.notify();
         notifier.notify();
     }

@@ -29,7 +29,7 @@
 //!
 //! **Freeing.** Drop a writer on a control thread. The shared cell is freed when
 //! its last handle is dropped, and freeing allocates; a debug build panics if a
-//! writer is dropped inside an `RtScope`.
+//! writer is dropped inside an `RealtimeScope`.
 //!
 //! The cell knows no reading: `U` is whatever the owner of the measurement
 //! defines. A gauge's `U` is a [`NoUninit`] type that is stored whole in one atomic word

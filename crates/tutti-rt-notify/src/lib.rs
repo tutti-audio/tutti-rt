@@ -153,7 +153,7 @@
 use std::sync::{OnceLock, PoisonError};
 use std::task::{Context, Poll, Waker};
 
-use tutti_rt_scope::{ControlDrop, sanctioned};
+use tutti_rt_scope::{ControlDrop, permit};
 
 use crate::sync::{Arc, AtomicBool, Mutex, MutexGuard, Ordering, Thread, fence};
 
@@ -219,7 +219,7 @@ impl Shared {
     /// when the thread is parked.
     fn wake_tick(&self) {
         if let Some(thread) = self.tick_thread.get() {
-            sanctioned(|| thread.unpark());
+            permit(|| thread.unpark());
         }
     }
 

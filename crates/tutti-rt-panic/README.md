@@ -10,7 +10,7 @@ Use `PanicCounter` when the callback may be called again and each call stands al
 
 - Both take `&self` and never unwind, even if a panic payload's own drop panics (`Payload`'s drop catches it).
 - On a body that returns, they add no waiting, allocating or freeing; on a body that panics they free nothing. The panic runtime still allocates the payload's box and runs the panic hook, which the guards cannot avoid.
-- A `Payload` dropped inside an `RtScope` panics in a debug build.
+- A `Payload` dropped inside an `RealtimeScope` panics in a debug build.
 - Exactly one call per `Fuse` answers `Panicked`, so its owner records the panic once; a body that panics after it answers `Raced`, with its payload.
 
 ## Example
