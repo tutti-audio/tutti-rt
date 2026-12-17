@@ -14,15 +14,14 @@ categories = ["multimedia::audio", "concurrency", "asynchronous"]
 workspace = true
 
 [features]
-rtsan = ["tutti-rt-scope/rtsan", "tutti-rt-parker/rtsan"]
+rtsan = ["tutti-rt-scope/rtsan"]
 
 [dependencies]
-# The wake-up from the audio thread to the tick, without a wait.
-tutti-rt-parker = { version = "0.1.0", path = "../tutti-rt-parker" }
-# `ControlDrop`: a `Bell` dropped inside an audio block panics in a debug build.
+# `ControlDrop`: a `Bell` dropped inside an audio block panics in a debug build; `sanctioned`
+# marks the wake-up system call.
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
 
-# Under `--cfg loom` the bell's atomics, fences, mutexes and the parker are
-# loom's, so `tests/bells_loom.rs` checks the shipped protocol.
+# Under `--cfg loom` the bell's atomics, fences, mutexes and
+# thread park are loom's, so `tests/bells_loom.rs` checks the shipped protocol.
 [target.'cfg(loom)'.dependencies]
 loom = "0.7"

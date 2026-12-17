@@ -46,7 +46,7 @@ fn end(bells: Bells, tick: std::thread::JoinHandle<()>) {
 }
 
 fn untick() -> Bells {
-    let (shared, _parker) = Bells::shared();
+    let shared = Bells::shared();
     Bells { shared }
 }
 
@@ -75,6 +75,25 @@ fn a_ring_from_another_thread_wakes_a_waiting_future() {
     block_on(&mut listener);
     drop(ringer.join().unwrap());
     end(bells, tick);
+}
+
+/// A ring that lands while the tick has not yet recorded its thread, or has
+/// recorded it and not yet parked, is not lost: the tick's first check sees the
+/// ring, and std's park token covers the rest.
+#[test]
+fn a_ring_before_the_tick_runs_wakes_a_waiting_future() {
+    let (bells, tick) = Bells::new();
+    let (bell, mut listener) = bells.bell();
+    let (tx, rx) = mpsc::channel();
+    let waker = Waker::from(std::sync::Arc::new(Notify(tx)));
+    assert!(poll_once(&mut listener, &waker).is_pending());
+    bell.ring();
+    let ticking = std::thread::spawn(move || tick.expect("a native target has a tick").run());
+    rx.recv_timeout(HANG)
+        .expect("the tick woke the waiting future");
+    assert!(poll_once(&mut listener, &waker).is_ready());
+    drop(bell);
+    end(bells, ticking);
 }
 
 #[test]

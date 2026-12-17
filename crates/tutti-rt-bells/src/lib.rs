@@ -75,14 +75,13 @@
 //! Each bell has a flag (`rung`) and a slot for one `Waker`.
 //!
 //! - **ring** (audio thread): set `rung` (a swap), fence, then, only if
-//!   `waiting` is set, [`Unparker::unpark_after_fence`] (the parker's
-//!   publish-then-unpark protocol). A bell nobody waits on costs a
-//!   swap, a fence and a load: it never wakes the tick.
+//!   `waiting` is set, [`Thread::unpark`] the tick thread. A bell nobody waits
+//!   on costs a swap, a fence and a load: it never wakes the tick.
 //! - **tick pass**: for each bell, if `rung` is set **and** a waker is stored,
 //!   take the waker and wake it. A pass never clears `rung`: only the wait side
-//!   does. The tick task parks with a pending check, "some bell is rung and
-//!   has a stored waker", so a rung bell with nobody waiting does not make it
-//!   spin, and a pass that took a waker leaves nothing pending.
+//!   does. The tick thread [parks](std::thread::park) until the set is shut or
+//!   some bell is rung and has a stored waker, so a rung bell with nobody waiting
+//!   does not make it spin, and a pass that took a waker leaves nothing pending.
 //! - **wait poll** (control side):
 //!   1. if `rung.swap(false)`, the poll is `Ready`;
 //!   2. otherwise store the context's waker;
@@ -98,10 +97,25 @@
 //! by polling again. Two rings before one resolve resolve once: the flag is one
 //! bit, and the second ring finds the tick parked or the waker gone.
 //!
-//! Every write to `rung` is a swap, as every write to the parker's flag is
-//! (the parker's crate docs): a plain store racing the wait side's swap is a case loom
+//! Every write to `rung` is a swap: a plain store racing the wait side's swap is a case loom
 //! orders inside the swap's read-modify-write, and its model then loses a
 //! ring no execution of the swap has.
+//!
+//! The tick thread is woken by std's park token: [`Thread::unpark`] makes the
+//! token available if it is not, and a [`park`](std::thread::park) that finds it
+//! returns at once. A ring that races the tick's park is therefore never lost,
+//! and the tick checks its condition again after every return, which absorbs a
+//! stale token or a spurious wake. The ring's fence is the only one the wake-up
+//! needs; the tick adds one when it records its thread, so a ring that finds no
+//! thread yet has its `rung` seen by the tick's first check.
+//!
+//! What `Thread::unpark` costs on the audio thread depends on the target. It
+//! is one atomic swap, and a wake only when the thread is parked: a futex wake
+//! on Linux, Android, Windows and `wasm32` with atomics, a libdispatch
+//! semaphore signal on Apple targets. It takes no lock and allocates nothing
+//! there. On the other unix targets that std parks with a mutex and a condition
+//! variable (such as illumos and Solaris) the wake takes that mutex, so a ring
+//! is not lock-free there.
 //!
 //! # Shutdown
 //!
@@ -136,13 +150,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::PoisonError;
+use std::sync::{OnceLock, PoisonError};
 use std::task::{Context, Poll, Waker};
 
-use tutti_rt_parker::{Parker, Unparker, parker};
-use tutti_rt_scope::ControlDrop;
+use tutti_rt_scope::{ControlDrop, sanctioned};
 
-use crate::sync::{Arc, AtomicBool, Mutex, MutexGuard, Ordering, fence};
+use crate::sync::{Arc, AtomicBool, Mutex, MutexGuard, Ordering, Thread, fence};
 
 mod sync;
 #[cfg_attr(loom, path = "tick_stepped.rs")]
@@ -162,7 +175,7 @@ struct State {
     /// The waker of the future waiting on the bell. Control-side threads only.
     waker: Mutex<Option<Waker>>,
     /// `waker` is `Some`: set and cleared inside `waker`'s lock, and read
-    /// without it, so the tick task's park check is two atomic loads that
+    /// without it, so the tick thread's park check is two atomic loads that
     /// the fences order (a mutex is not ordered by a fence).
     waiting: AtomicBool,
     /// The set's `shut` flag, which the wait poll reads.
@@ -193,10 +206,23 @@ impl State {
 struct Shared {
     bells: Mutex<Vec<Arc<State>>>,
     shut: Arc<AtomicBool>,
-    unparker: Unparker,
+    /// The thread running the tick, set by its first step. Never set where no
+    /// thread runs one.
+    tick_thread: OnceLock<Thread>,
 }
 
 impl Shared {
+    /// Wakes the tick thread if it is parked, or makes its next park return at
+    /// once. Call it after a `SeqCst` fence that follows the write the tick
+    /// reads. It does not allocate or lock: `Thread::unpark` is one atomic swap,
+    /// plus a futex wake (a libdispatch semaphore signal on Apple targets) only
+    /// when the thread is parked.
+    fn wake_tick(&self) {
+        if let Some(thread) = self.tick_thread.get() {
+            sanctioned(|| thread.unpark());
+        }
+    }
+
     fn bells(&self) -> MutexGuard<'_, Vec<Arc<State>>> {
         self.bells.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -257,14 +283,12 @@ pub struct Bells {
 }
 
 impl Bells {
-    fn shared() -> (Arc<Shared>, Parker) {
-        let (unparker, parker) = parker();
-        let shared = Arc::new(Shared {
+    fn shared() -> Arc<Shared> {
+        Arc::new(Shared {
             bells: Mutex::new(Vec::new()),
             shut: Arc::new(AtomicBool::new(false)),
-            unparker,
-        });
-        (shared, parker)
+            tick_thread: OnceLock::new(),
+        })
     }
 
     /// Creates a bell in the set: the [`Bell`] to ring from the audio thread
@@ -363,7 +387,7 @@ impl BellsHandle {
             Bell {
                 _control: ControlDrop::new(),
                 state: Arc::clone(&state),
-                unparker: self.shared.unparker.clone(),
+                shared: Arc::clone(&self.shared),
             },
             Listener { state },
         )
@@ -373,7 +397,8 @@ impl BellsHandle {
 impl Drop for Bells {
     fn drop(&mut self) {
         self.shared.shut.store(true, Ordering::Release);
-        self.shared.unparker.unpark();
+        fence(Ordering::SeqCst);
+        self.shared.wake_tick();
         // With a `Tick`, it runs the last pass on its way out of `run`.
         tick::drop_pass(&self.shared);
     }
@@ -415,7 +440,7 @@ impl std::fmt::Debug for Bells {
 pub struct Bell {
     _control: ControlDrop<Bell>,
     state: Arc<State>,
-    unparker: Unparker,
+    shared: Arc<Shared>,
 }
 
 impl Bell {
@@ -448,7 +473,7 @@ impl Bell {
         // so either this load sees it or the poll sees `rung`.
         fence(Ordering::SeqCst);
         if self.state.waiting.load(Ordering::Acquire) {
-            self.unparker.unpark_after_fence();
+            self.shared.wake_tick();
         }
     }
 }
@@ -458,7 +483,7 @@ impl Clone for Bell {
         Self {
             _control: ControlDrop::new(),
             state: Arc::clone(&self.state),
-            unparker: self.unparker.clone(),
+            shared: Arc::clone(&self.shared),
         }
     }
 }
@@ -538,10 +563,9 @@ impl Listener {
 impl Bells {
     /// A set with no tick task, and the [`Ticker`] that steps it.
     pub fn stepped() -> (Self, Ticker) {
-        let (shared, parker) = Self::shared();
+        let shared = Self::shared();
         let ticker = Ticker {
             shared: Arc::clone(&shared),
-            parker,
         };
         (Self { shared }, ticker)
     }
@@ -549,7 +573,8 @@ impl Bells {
     /// Ask the stepped tick to end: its [`Ticker::tick_once`] returns `false`.
     pub fn shut(&self) {
         self.shared.shut.store(true, Ordering::Release);
-        self.shared.unparker.unpark();
+        fence(Ordering::SeqCst);
+        self.shared.wake_tick();
     }
 }
 
@@ -557,7 +582,6 @@ impl Bells {
 #[cfg(loom)]
 pub struct Ticker {
     shared: Arc<Shared>,
-    parker: Parker,
 }
 
 #[cfg(loom)]
@@ -565,7 +589,7 @@ impl Ticker {
     /// The shipped tick step: park until a bell has a waiter or the set is
     /// shut, then one pass. `false` once shut.
     pub fn tick_once(&mut self) -> bool {
-        self.shared.tick_once(&mut self.parker)
+        self.shared.tick_once()
     }
 }
 

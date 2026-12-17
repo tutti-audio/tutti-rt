@@ -43,11 +43,6 @@ jobs:
       - run: cargo miri test --locked --workspace --lib --exclude tutti-rt-atomic-cell-derive
   loom:
     runs-on: ubuntu-latest
-    # `parker_loom` is most of the models' runtime, so it has a runner of its own.
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [parker, rest]
     # A model that stops terminating fails here.
     timeout-minutes: 20
     env:
@@ -56,12 +51,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show
       # `--cfg loom` changes what the lints see, and no other job compiles it.
-      - if: matrix.group == 'rest'
-        run: cargo clippy --locked -p tutti-rt-seq -p tutti-rt-atomic-cell -p tutti-rt-gauge -p tutti-rt-request-flags -p tutti-rt-parker -p tutti-rt-bells --all-targets -- -D warnings
-      - if: matrix.group == 'parker'
-        run: cargo test --locked -p tutti-rt-parker --release --test parker_loom
-      - if: matrix.group == 'rest'
-        run: |
+      - run: cargo clippy --locked -p tutti-rt-seq -p tutti-rt-atomic-cell -p tutti-rt-gauge -p tutti-rt-request-flags -p tutti-rt-bells --all-targets -- -D warnings
+      - run: |
           cargo test --locked -p tutti-rt-seq --release --test seq_cell_loom
           LOOM_MAX_PREEMPTIONS=4 cargo test --locked -p tutti-rt-seq --release --test block_seq_loom
           LOOM_MAX_PREEMPTIONS=3 cargo test --locked -p tutti-rt-seq --release --test seq_slots_loom

@@ -23,7 +23,6 @@ The **audio thread** is the thread a sound driver calls to fill each buffer. It 
 | [`tutti-rt-atomic-cell`](crates/tutti-rt-atomic-cell) | `AtomicCell<T>`: a small value stored whole in one atomic word, with `#[derive(AtomicWord)]`. |
 | [`tutti-rt-atomic-cell-derive`](crates/tutti-rt-atomic-cell-derive) | The `#[derive(AtomicWord)]` macro. `tutti-rt-atomic-cell` re-exports it; depend on that crate. |
 | [`tutti-rt-slot`](crates/tutti-rt-slot) | One owned value sent to the audio thread, replaced and recalled, without a lock. |
-| [`tutti-rt-parker`](crates/tutti-rt-parker) | `parker()`: wake a parked thread from the audio thread without the waker ever blocking. |
 | [`tutti-rt-bells`](crates/tutti-rt-bells) | `Bells`: the audio thread rings, and an async task wakes, with no `Waker` ever called on the audio thread. |
 | [`tutti-rt-gauge`](crates/tutti-rt-gauge) | `Gauge`, `Counter`, `Tally`: readings the audio thread writes and any thread reads. |
 | [`tutti-rt-panic`](crates/tutti-rt-panic) | `PanicTally` and `Fuse`: run a callback from C or the OS so a panic never unwinds across the boundary. |

@@ -20,7 +20,7 @@ impl Bells {
     /// call [`Bells::tick`] yourself. On a target where a thread can start the
     /// tick is `Some`.
     pub fn new() -> (Self, Option<Tick>) {
-        let (shared, _parker) = Self::shared();
+        let shared = Self::shared();
         (Self { shared }, None)
     }
 }

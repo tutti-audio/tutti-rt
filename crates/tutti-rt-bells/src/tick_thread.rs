@@ -3,19 +3,18 @@
 
 use std::sync::Arc;
 
-use crate::{Bells, Parker, Shared};
+use crate::{Bells, Shared};
 
 /// The tick of a [`Bells`]: the loop that notices a ring and wakes the
 /// waiting future's `Waker`. Made by [`Bells::new`]; inert until
 /// [`run`](Self::run).
 ///
 /// The caller runs it on a thread of its own and joins that thread after
-/// dropping the [`Bells`]. It binds the thread of its first park, so it runs
-/// on one thread only.
+/// dropping the [`Bells`]. A ring wakes the thread that first called
+/// [`run`](Self::run), which is the only one.
 #[must_use = "a tick does nothing until it runs"]
 pub struct Tick {
     shared: Arc<Shared>,
-    parker: Parker,
 }
 
 impl Tick {
@@ -25,8 +24,8 @@ impl Tick {
     /// waker and releases an unrung one's, and returns.
     ///
     /// It blocks, parked, between passes: run it on a thread that may wait.
-    pub fn run(mut self) {
-        while self.shared.tick_once(&mut self.parker) {}
+    pub fn run(self) {
+        while self.shared.tick_once() {}
     }
 }
 
@@ -55,10 +54,9 @@ impl Bells {
     /// thread.join().unwrap();
     /// ```
     pub fn new() -> (Self, Option<Tick>) {
-        let (shared, parker) = Self::shared();
+        let shared = Self::shared();
         let tick = Tick {
             shared: Arc::clone(&shared),
-            parker,
         };
         (Self { shared }, Some(tick))
     }

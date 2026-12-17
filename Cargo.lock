@@ -407,7 +407,6 @@ name = "tutti-rt-bells"
 version = "0.1.0"
 dependencies = [
  "loom",
- "tutti-rt-parker",
  "tutti-rt-scope",
 ]
 
@@ -441,14 +440,6 @@ version = "0.1.0"
 dependencies = [
  "tutti-rt-atomic-cell",
  "tutti-rt-gauge",
- "tutti-rt-scope",
-]
-
-[[package]]
-name = "tutti-rt-parker"
-version = "0.1.0"
-dependencies = [
- "loom",
  "tutti-rt-scope",
 ]
 
