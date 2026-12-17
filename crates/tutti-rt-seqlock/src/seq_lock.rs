@@ -1,12 +1,12 @@
-//! [`SeqWriter`], [`SeqReader`] and [`Attempt`]; the contract is documented on them.
+//! [`SeqLockWriter`], [`SeqLockReader`] and [`Attempt`]; the contract is documented on them.
 
 use std::sync::Arc;
 
 use crate::sync::{AtomicU64, Ordering};
-use crate::{BlockSeq, SeqState};
+use crate::{SeqCount, SeqState};
 use bytemuck::{AnyBitPattern, NoUninit};
 
-/// The copies [`SeqReader::read`] makes before it gives up.
+/// The copies [`SeqLockReader::read`] makes before it gives up.
 const READ_ATTEMPTS: usize = 64;
 
 /// Bytes per storage word.
@@ -16,7 +16,7 @@ const WORD: usize = std::mem::size_of::<u64>();
 /// is unwritten until the first write, then the number of the last write, busy
 /// mid-write.
 struct Cell {
-    seq: Arc<BlockSeq>,
+    seq: Arc<SeqCount>,
     words: Arc<[AtomicU64]>,
 }
 
@@ -41,7 +41,7 @@ fn word_of(chunk: &[u8]) -> u64 {
 /// by readers.
 ///
 /// A reader's copy is always one complete write, never a mix of two. There is one
-/// writer; any number of [`SeqReader`]s copy the value, without either side
+/// writer; any number of [`SeqLockReader`]s copy the value, without either side
 /// allocating, locking or freeing. Use it for a value the audio thread (the
 /// thread a sound driver calls to fill each buffer) produces every block, such as
 /// a meter reading or the transport position, where publishing a fresh
@@ -49,7 +49,7 @@ fn word_of(chunk: &[u8]) -> u64 {
 /// thread a value built on a control thread, use a type that swaps in a shared
 /// allocation instead.
 ///
-/// **One writer, structurally.** A `SeqWriter` is not `Clone`, and
+/// **One writer, structurally.** A `SeqLockWriter` is not `Clone`, and
 /// [`write`](Self::write) takes `&mut self`, so two writes can never
 /// overlap: a second writer would let a reader accept bytes of two writes
 /// (the sequence going 1, 2, 3, 2 under two writers looks stable to a
@@ -63,9 +63,9 @@ fn word_of(chunk: &[u8]) -> u64 {
 /// # Examples
 ///
 /// ```
-/// use tutti_rt_seq::SeqWriter;
+/// use tutti_rt_seqlock::SeqLockWriter;
 ///
-/// let mut writer = SeqWriter::<[f64; 2]>::new();
+/// let mut writer = SeqLockWriter::<[f64; 2]>::new();
 /// let reader = writer.reader();
 /// assert_eq!(reader.read(), None, "never written");
 /// writer.write([1.0, 2.0]);
@@ -75,39 +75,39 @@ fn word_of(chunk: &[u8]) -> u64 {
 /// A second writer cannot be made:
 ///
 /// ```compile_fail
-/// let writer = tutti_rt_seq::SeqWriter::<u64>::new();
+/// let writer = tutti_rt_seqlock::SeqLockWriter::<u64>::new();
 /// let second = writer.clone();
 /// ```
 ///
 /// Nor can a shared writer write:
 ///
 /// ```compile_fail
-/// fn write_shared(writer: &tutti_rt_seq::SeqWriter<u64>) {
+/// fn write_shared(writer: &tutti_rt_seqlock::SeqLockWriter<u64>) {
 ///     writer.write(1);
 /// }
 /// ```
 ///
 /// # Implementation notes
 ///
-/// The value is held as its bytes, in `u64` words: `size_of::<T>()` rounded up
+/// The value is stored as its bytes, in `u64` words: `size_of::<T>()` rounded up
 /// to a whole word, the tail of the last word zero. The sequence is a
-/// [`BlockSeq`], its own word beside the value words: zero is "never written",
+/// [`SeqCount`], its own word beside the value words: zero is "never written",
 /// the busy mark is "a write is copying", and the writes number `1, 2, 3, ...`.
 /// The words are atomics, each stored and loaded `Relaxed`, so a read racing a
 /// write copies stale or mixed words, and the sequence check discards them:
 /// there is no data race to make undefined.
 ///
-/// - **Write:** [`begin`](BlockSeq::begin), store the words,
-///   [`publish`](BlockSeq::publish) the next number.
-/// - **Read:** [`state`](BlockSeq::state) (busy, retry), load the words,
-///   [`recheck`](BlockSeq::recheck); the copy stands only if the sequence is
+/// - **Write:** [`write_begin`](SeqCount::write_begin), store the words,
+///   [`write_end`](SeqCount::write_end) the next number.
+/// - **Read:** [`read_begin`](SeqCount::read_begin) (busy, retry), load the words,
+///   [`read_retry`](SeqCount::read_retry); the copy stands only if the sequence is
 ///   unchanged.
 ///
-/// The fences and their pairing are `BlockSeq`'s. The cell is two allocations,
-/// the sequence and the words, made once in [`SeqWriter::new`]. The protocol is
-/// checked with the loom model checker (see `tests/seq_cell_loom.rs` in the
+/// The fences and their pairing are `SeqCount`'s. The cell is two allocations,
+/// the sequence and the words, made once in [`SeqLockWriter::new`]. The protocol is
+/// checked with the loom model checker (see `tests/seq_lock_loom.rs` in the
 /// repository).
-pub struct SeqWriter<T: NoUninit + AnyBitPattern> {
+pub struct SeqLockWriter<T: NoUninit + AnyBitPattern> {
     cell: Cell,
     /// The number of the last completed write: the writer's own copy, so a
     /// write never loads it.
@@ -116,7 +116,7 @@ pub struct SeqWriter<T: NoUninit + AnyBitPattern> {
     last: Option<T>,
 }
 
-impl<T: NoUninit + AnyBitPattern> SeqWriter<T> {
+impl<T: NoUninit + AnyBitPattern> SeqLockWriter<T> {
     /// Creates a cell that nothing has been written to, and its writer.
     /// Allocates the shared cell once: a sequence word and `size_of::<T>()`
     /// rounded up to whole words for the value.
@@ -125,7 +125,7 @@ impl<T: NoUninit + AnyBitPattern> SeqWriter<T> {
         let words = std::mem::size_of::<T>().div_ceil(WORD);
         Self {
             cell: Cell {
-                seq: Arc::new(BlockSeq::new()),
+                seq: Arc::new(SeqCount::new()),
                 words: (0..words).map(|_| AtomicU64::new(0)).collect(),
             },
             seq: 0,
@@ -134,8 +134,8 @@ impl<T: NoUninit + AnyBitPattern> SeqWriter<T> {
     }
 
     /// Returns a read side of this cell. Clone it for more readers.
-    pub fn reader(&self) -> SeqReader<T> {
-        SeqReader {
+    pub fn reader(&self) -> SeqLockReader<T> {
+        SeqLockReader {
             cell: self.cell.clone(),
             _value: std::marker::PhantomData,
         }
@@ -146,7 +146,7 @@ impl<T: NoUninit + AnyBitPattern> SeqWriter<T> {
     /// A reader on the writer's own thread, after this returns, reads
     /// `value` on its first copy.
     pub fn write(&mut self, value: T) {
-        self.cell.seq.begin();
+        self.cell.seq.write_begin();
         for (word, chunk) in self
             .cell
             .words
@@ -156,9 +156,9 @@ impl<T: NoUninit + AnyBitPattern> SeqWriter<T> {
             word.store(word_of(chunk), Ordering::Relaxed);
         }
         // Reaches the busy mark after 2^64 writes: unreachable (a write per
-        // nanosecond takes ~585 years), and `publish` refuses it.
+        // nanosecond takes ~585 years), and `write_end` refuses it.
         self.seq += 1;
-        self.cell.seq.publish(self.seq);
+        self.cell.seq.write_end(self.seq);
         self.last = Some(value);
     }
 
@@ -170,16 +170,16 @@ impl<T: NoUninit + AnyBitPattern> SeqWriter<T> {
     }
 }
 
-impl<T: NoUninit + AnyBitPattern> Default for SeqWriter<T> {
+impl<T: NoUninit + AnyBitPattern> Default for SeqLockWriter<T> {
     /// Never written.
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<T: NoUninit + AnyBitPattern + std::fmt::Debug> std::fmt::Debug for SeqWriter<T> {
+impl<T: NoUninit + AnyBitPattern + std::fmt::Debug> std::fmt::Debug for SeqLockWriter<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SeqWriter")
+        f.debug_struct("SeqLockWriter")
             .field("seq", &self.seq)
             .field("last", &self.last)
             .finish()
@@ -187,16 +187,16 @@ impl<T: NoUninit + AnyBitPattern + std::fmt::Debug> std::fmt::Debug for SeqWrite
 }
 
 /// A read side of a sequence cell: copies the value of one completed
-/// [`SeqWriter::write`], never bytes of two. `Clone` for more readers; use it
+/// [`SeqLockWriter::write`], never bytes of two. `Clone` for more readers; use it
 /// from any thread.
-pub struct SeqReader<T> {
+pub struct SeqLockReader<T> {
     cell: Cell,
     /// `fn() -> T`: a reader hands out `T`s and holds none, so it is `Send`
     /// and `Sync` whatever `T` is (the cell is atomics).
     _value: std::marker::PhantomData<fn() -> T>,
 }
 
-impl<T: NoUninit + AnyBitPattern> SeqReader<T> {
+impl<T: NoUninit + AnyBitPattern> SeqLockReader<T> {
     /// Returns the value of the last completed write, or `None` if nothing has
     /// been written yet or every copy it was allowed overlapped a write. It does
     /// not wait: at most 64 copies, each discarded if a write overlapped it; the
@@ -231,7 +231,7 @@ impl<T: NoUninit + AnyBitPattern> SeqReader<T> {
     ///
     /// [`read`](Self::read) is this attempt repeated a fixed number of times.
     pub fn read_once(&self) -> Attempt<T> {
-        let before = match self.cell.seq.state() {
+        let before = match self.cell.seq.read_begin() {
             SeqState::Unwritten => return Attempt::Unwritten,
             SeqState::Busy => return Attempt::Torn,
             SeqState::Published(before) => before,
@@ -244,7 +244,7 @@ impl<T: NoUninit + AnyBitPattern> SeqReader<T> {
             let bytes = word.load(Ordering::Relaxed).to_ne_bytes();
             chunk.copy_from_slice(&bytes[..chunk.len()]);
         }
-        if self.cell.seq.recheck(before) {
+        if !self.cell.seq.read_retry(before) {
             Attempt::Stable(before, copy)
         } else {
             Attempt::Torn
@@ -252,7 +252,7 @@ impl<T: NoUninit + AnyBitPattern> SeqReader<T> {
     }
 }
 
-/// What one [`SeqReader::read_once`] found.
+/// What one [`SeqLockReader::read_once`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Attempt<T> {
     /// Nothing has been written yet.
@@ -263,7 +263,7 @@ pub enum Attempt<T> {
     Stable(u64, T),
 }
 
-impl<T> Clone for SeqReader<T> {
+impl<T> Clone for SeqLockReader<T> {
     fn clone(&self) -> Self {
         Self {
             cell: self.cell.clone(),
@@ -272,9 +272,9 @@ impl<T> Clone for SeqReader<T> {
     }
 }
 
-impl<T> std::fmt::Debug for SeqReader<T> {
+impl<T> std::fmt::Debug for SeqLockReader<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SeqReader")
+        f.debug_struct("SeqLockReader")
             .field("words", &self.cell.words.len())
             .finish()
     }

@@ -1,9 +1,9 @@
 //! A `loom` model of [`SeqSlotsWriter`] and [`SeqSlotsReader`]: the shipped code, whose atomics
 //! and fences are loom's under the flag (see `src/seq_slots.rs`'s `sync` module, and
-//! `src/seq_cell.rs`'s for the cells).
+//! `src/seq_lock.rs`'s for the cells).
 //!
 //! ```text
-//! cargo test -p tutti-rt-seq --release --test seq_slots_loom   # with the loom cfg flag set
+//! cargo test -p tutti-rt-seqlock --release --test seq_slots_loom   # with the loom cfg flag set
 //! ```
 //!
 //! The writer writes slot 0 (`1`), ends the epoch, does the work a caller
@@ -28,7 +28,7 @@ use loom::sync::Arc;
 use loom::sync::atomic::{AtomicBool, Ordering};
 use loom::thread;
 use tutti_rt_metrics::gauge;
-use tutti_rt_seq::{Generation, WriteHolds, seq_slots};
+use tutti_rt_seqlock::{Generation, WriteGuards, seq_slots};
 
 #[test]
 fn a_value_before_an_observed_epoch_is_never_yielded_and_a_later_write_never_dropped() {
@@ -77,15 +77,15 @@ fn a_value_before_an_observed_epoch_is_never_yielded_and_a_later_write_never_dro
     });
 }
 
-/// **A watch never shows a sweep whose values were not applied.** The reader
+/// **A published generation never shows a sweep whose values were not applied.** The reader
 /// applies a drained value into `applied` (a plugin's `process`, relaxed), then
-/// publishes its sweep; an observer that sees the watch reach the write sees
+/// publishes its sweep; an observer that sees the published generation reach the write sees
 /// the value applied.
 #[test]
-fn a_watch_that_reached_a_write_shows_it_applied() {
+fn a_published_generation_that_reached_a_write_shows_it_applied() {
     loom::model(|| {
         let (mut writer, mut reader) = seq_slots::<u32>(1);
-        let (mut publisher, watch) = gauge(Generation::new(0));
+        let (mut publisher, published) = gauge(Generation::new(0));
         let applied = Arc::new(loom::sync::atomic::AtomicU32::new(0));
         writer.write(0, 7);
         let reader_applied = Arc::clone(&applied);
@@ -93,18 +93,18 @@ fn a_watch_that_reached_a_write_shows_it_applied() {
             reader.drain(|_, value, _| reader_applied.store(value, Ordering::Relaxed));
             publisher.set(reader.swept());
         });
-        if watch.get().has_reached(Generation::new(1)) {
+        if published.get().has_reached(Generation::new(1)) {
             assert_eq!(applied.load(Ordering::Relaxed), 7, "swept, not applied");
         }
         drainer.join().unwrap();
     });
 }
 
-/// **A drain that yields a write made after a hold began sees the hold.** The
-/// plugin bridge keeps the host's writes owed while a fork's save is in flight:
-/// the control side begins a hold and then writes; the audio lane drains and
-/// only then reads whether a hold is in force ([`SeqSlotsReader::drain_held`]).
-/// Whatever the drain yields of the write, the hold it reports includes the
+/// **A drain that yields a write made after a guard began sees the guard.** The
+/// plugin bridge keeps the host's writes back while a fork's save is in flight:
+/// the control side begins a guard and then writes; the audio lane drains and
+/// only then reads whether a guard is in force ([`SeqSlotsReader::drain_guarded`]).
+/// Whatever the drain yields of the write, the guard it reports includes the
 /// begin, so the write is kept and never sent past the save. A count read before
 /// the drain would miss it: the model fails with the load moved ahead of the
 /// drain, or the begin's release weakened.
@@ -112,20 +112,20 @@ fn a_watch_that_reached_a_write_shows_it_applied() {
 fn a_drained_write_made_after_a_hold_is_seen_under_the_hold() {
     loom::model(|| {
         let (mut writer, mut reader) = seq_slots::<u32>(1);
-        let holds = WriteHolds::default();
-        let control_holds = holds.clone();
+        let guards = WriteGuards::default();
+        let control_guards = guards.clone();
         let control = thread::spawn(move || {
-            let hold = control_holds.begin();
+            let guard = control_guards.begin();
             writer.write(0, 7);
-            hold
+            guard
         });
 
         let mut yielded = Vec::new();
-        let held = reader.drain_held(&holds, |_, value, _| yielded.push(value));
+        let kept = reader.drain_guarded(&guards, |_, value, _| yielded.push(value));
         if yielded.contains(&7) {
-            assert!(held, "a write after the hold was sent past it");
+            assert!(kept, "a write after the guard was sent past it");
         }
-        // The hold ends only once the drain is done.
+        // The guard ends only once the drain is done.
         drop(control.join().unwrap());
     });
 }

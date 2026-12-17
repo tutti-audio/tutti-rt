@@ -1,8 +1,8 @@
-//! A `loom` model of [`SeqWriter`] and [`SeqReader`]: the shipped code, whose atomics and fences
-//! are loom's under the flag (see `src/seq_cell.rs`'s `sync` module).
+//! A `loom` model of [`SeqLockWriter`] and [`SeqLockReader`]: the shipped code, whose atomics and fences
+//! are loom's under the flag (see `src/seq_lock.rs`'s `sync` module).
 //!
 //! ```text
-//! cargo test -p tutti-rt-seq --release --test seq_cell_loom   # with the loom cfg flag set
+//! cargo test -p tutti-rt-seqlock --release --test seq_lock_loom   # with the loom cfg flag set
 //! ```
 //!
 //! The value is a `[u32; 3]`: twelve bytes, so two words, the second only
@@ -22,7 +22,7 @@
 #![cfg(loom)]
 
 use loom::thread;
-use tutti_rt_seq::{Attempt, SeqReader, SeqWriter};
+use tutti_rt_seqlock::{Attempt, SeqLockReader, SeqLockWriter};
 
 type Value = [u32; 3];
 
@@ -54,7 +54,7 @@ fn which(attempt: Attempt<Value>) -> Seen {
 
 /// Two attempts in program order: the second never older than the first, and
 /// never "never written" after a write or a write in flight.
-fn two_reads(reader: &SeqReader<Value>) {
+fn two_reads(reader: &SeqLockReader<Value>) {
     let first = which(reader.read_once());
     let second = which(reader.read_once());
     match (first, second) {
@@ -70,7 +70,7 @@ fn two_reads(reader: &SeqReader<Value>) {
 }
 
 /// `read` is `None` or the value of one whole write, never bytes of two.
-fn read_is_none_or_one_write(reader: &SeqReader<Value>) {
+fn read_is_none_or_one_write(reader: &SeqLockReader<Value>) {
     match reader.read() {
         None => {}
         Some([a, b, c]) => {
@@ -101,7 +101,7 @@ fn read_is_none_or_one_write(reader: &SeqReader<Value>) {
 #[test]
 fn a_spawned_reader_never_sees_a_mixed_or_older_copy() {
     loom::model(|| {
-        let mut writer = SeqWriter::<Value>::new();
+        let mut writer = SeqLockWriter::<Value>::new();
         let reader = writer.reader();
         let handle = {
             let reader = reader.clone();
@@ -119,7 +119,7 @@ fn a_spawned_reader_never_sees_a_mixed_or_older_copy() {
 #[test]
 fn a_reader_beside_a_spawned_writer_never_sees_a_mixed_or_older_copy() {
     loom::model(|| {
-        let mut writer = SeqWriter::<Value>::new();
+        let mut writer = SeqLockWriter::<Value>::new();
         let reader = writer.reader();
         let handle = thread::spawn(move || {
             for w in WRITES {
@@ -137,7 +137,7 @@ fn a_reader_beside_a_spawned_writer_never_sees_a_mixed_or_older_copy() {
 #[test]
 fn a_read_is_none_or_one_whole_write() {
     loom::model(|| {
-        let mut writer = SeqWriter::<Value>::new();
+        let mut writer = SeqLockWriter::<Value>::new();
         let reader = writer.reader();
         let handle = {
             let reader = reader.clone();
@@ -156,7 +156,7 @@ fn a_read_is_none_or_one_whole_write() {
 #[test]
 fn a_read_once_is_unstable_or_one_whole_write_with_its_own_sequence() {
     loom::model(|| {
-        let mut writer = SeqWriter::<Value>::new();
+        let mut writer = SeqLockWriter::<Value>::new();
         let reader = writer.reader();
         let handle = {
             let reader = reader.clone();

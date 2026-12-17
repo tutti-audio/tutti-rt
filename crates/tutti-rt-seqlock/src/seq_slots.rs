@@ -6,7 +6,7 @@ use crate::sync::{AtomicU32, Ordering, fence};
 use bytemuck::{NoUninit, Pod, Zeroable};
 use tutti_rt_metrics::{Gauge, GaugeWriter, gauge};
 
-use crate::{Attempt, SeqReader, SeqWriter};
+use crate::{Attempt, SeqLockReader, SeqLockWriter};
 
 /// A slot's cell: the value and the epoch of the write that stored it. Packed,
 /// so the cell has no padding for any `T` and is plain bytes (`Pod`).
@@ -71,7 +71,7 @@ impl Generation {
 /// a copy from an earlier epoch. Epochs are 32 bits and compare as serial
 /// numbers, so they wrap.
 ///
-/// [`SeqSlotsReader::epoch`] and a `Gauge<Epoch>` ([`SeqSlotsReader::epoch_watch`])
+/// [`SeqSlotsReader::epoch`] and a `Gauge<Epoch>` ([`SeqSlotsReader::epoch_reader`])
 /// read it, and a drain's callback gets the one the drain checked its values
 /// against. It is a `#[repr(transparent)]` 32-bit [`NoUninit`] value, like [`Generation`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, NoUninit)]
@@ -111,7 +111,7 @@ impl Epoch {
 /// # Examples
 ///
 /// ```
-/// use tutti_rt_seq::seq_slots;
+/// use tutti_rt_seqlock::seq_slots;
 ///
 /// let (mut writer, mut reader) = seq_slots::<f32>(4);
 /// writer.write(1, 0.5);
@@ -132,8 +132,8 @@ impl Epoch {
 /// ```
 #[must_use]
 pub fn seq_slots<T: Pod>(len: usize) -> (SeqSlotsWriter<T>, SeqSlotsReader<T>) {
-    let cells: Vec<SeqWriter<Stamped<T>>> = (0..len).map(|_| SeqWriter::new()).collect();
-    let readers = cells.iter().map(SeqWriter::reader).collect();
+    let cells: Vec<SeqLockWriter<Stamped<T>>> = (0..len).map(|_| SeqLockWriter::new()).collect();
+    let readers = cells.iter().map(SeqLockWriter::reader).collect();
     let (epoch_writer, epoch) = gauge(Epoch(0));
     let dirty = Arc::new(AtomicU32::new(0));
     (
@@ -161,7 +161,7 @@ pub fn seq_slots<T: Pod>(len: usize) -> (SeqSlotsWriter<T>, SeqSlotsReader<T>) {
 ///
 /// # Implementation notes
 ///
-/// Each slot is a [`SeqWriter`] and [`SeqReader`] pair, so the copy protocol is
+/// Each slot is a [`SeqLockWriter`] and [`SeqLockReader`] pair, so the copy protocol is
 /// theirs; this type adds the epoch and the generation around it.
 ///
 /// The writer bumps a generation (wrapping, 32 bits) after every cell write. The
@@ -179,7 +179,7 @@ pub fn seq_slots<T: Pod>(len: usize) -> (SeqSlotsWriter<T>, SeqSlotsReader<T>) {
 /// the writer's fence; loom does not reorder loads, so it cannot show the
 /// reader's.
 pub struct SeqSlotsWriter<T: Pod> {
-    cells: Vec<SeqWriter<Stamped<T>>>,
+    cells: Vec<SeqLockWriter<Stamped<T>>>,
     /// The epoch of the writes made now.
     epoch: u32,
     /// The epoch of the last [`new_epoch`](Self::new_epoch), which the reader loads.
@@ -223,7 +223,7 @@ impl<T: Pod> SeqSlotsWriter<T> {
     /// # Examples
     ///
     /// ```
-    /// use tutti_rt_seq::seq_slots;
+    /// use tutti_rt_seqlock::seq_slots;
     ///
     /// let (mut writer, reader) = seq_slots::<u32>(1);
     /// assert_eq!(reader.epoch().get(), 0);
@@ -242,39 +242,39 @@ impl<T: Pod> SeqSlotsWriter<T> {
 /// multi-step update.
 ///
 /// A thread calls [`begin`](Self::begin) before it starts writing and drops the
-/// returned [`WriteHold`] when done; [`SeqSlotsReader::drain_held`] reports
-/// whether any hold was active after it read the slots, so the drainer can keep,
+/// returned [`WriteGuard`] when done; [`SeqSlotsReader::drain_guarded`] reports
+/// whether any guard was active after it read the slots, so the drainer can keep,
 /// rather than act on, values that belong to an unfinished update. Clones share
 /// one count.
 ///
 /// # Examples
 ///
 /// ```
-/// use tutti_rt_seq::{WriteHolds, seq_slots};
+/// use tutti_rt_seqlock::{WriteGuards, seq_slots};
 ///
 /// let (mut writer, mut reader) = seq_slots::<u32>(1);
-/// let holds = WriteHolds::default();
+/// let guards = WriteGuards::default();
 ///
-/// let hold = holds.begin();
+/// let guard = guards.begin();
 /// writer.write(0, 7);
 /// let mut seen = 0;
-/// assert!(reader.drain_held(&holds, |_, v, _| seen = v)); // a hold is active: keep the value
+/// assert!(reader.drain_guarded(&guards, |_, v, _| seen = v)); // a guard is active: keep the value
 /// assert_eq!(seen, 7);
 ///
-/// drop(hold);
-/// assert!(!reader.drain_held(&holds, |_, _, _| {}));
+/// drop(guard);
+/// assert!(!reader.drain_guarded(&guards, |_, _, _| {}));
 /// ```
 #[derive(Clone, Debug, Default)]
-pub struct WriteHolds(Arc<AtomicU32>);
+pub struct WriteGuards(Arc<AtomicU32>);
 
-impl WriteHolds {
-    /// Begins a hold, which lasts until the returned guard is dropped. Call it
+impl WriteGuards {
+    /// Begins a write guard, which lasts until the returned [`WriteGuard`] is dropped. Call it
     /// before the writes it must cover are made, with the writer ordered after
     /// it (under a lock, say): the release makes the count visible to a drain
     /// that yields any of those writes.
-    pub fn begin(&self) -> WriteHold {
+    pub fn begin(&self) -> WriteGuard {
         self.0.fetch_add(1, Ordering::AcqRel);
-        WriteHold(Arc::clone(&self.0))
+        WriteGuard(Arc::clone(&self.0))
     }
 
     fn in_force(&self) -> bool {
@@ -282,13 +282,13 @@ impl WriteHolds {
     }
 }
 
-/// A hold [`WriteHolds::begin`] began: it ends when this is dropped, so a hold
+/// A write guard [`WriteGuards::begin`] began: it ends when this is dropped, so a guard
 /// never outlives its owner.
 #[derive(Debug)]
-#[must_use = "a hold ends when its guard is dropped"]
-pub struct WriteHold(Arc<AtomicU32>);
+#[must_use = "a write guard ends when it is dropped"]
+pub struct WriteGuard(Arc<AtomicU32>);
 
-impl Drop for WriteHold {
+impl Drop for WriteGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
@@ -300,7 +300,7 @@ impl Drop for WriteHold {
 /// A drain reads each slot once and never retries: a slot that a write overlaps
 /// is read on the next drain.
 pub struct SeqSlotsReader<T: Pod> {
-    cells: Vec<SeqReader<Stamped<T>>>,
+    cells: Vec<SeqLockReader<Stamped<T>>>,
     /// The sequence of the last write each slot gave up, per slot.
     seen: Vec<u64>,
     /// The cells [`collect`](Self::collect) read, reserved for every slot.
@@ -327,13 +327,17 @@ impl<T: Pod> SeqSlotsReader<T> {
         self.finish(apply);
     }
 
-    /// Drains as [`drain`](Self::drain), then returns `true` if a hold of `holds`
+    /// Drains as [`drain`](Self::drain), then returns `true` if a guard of `guards`
     /// is in force **after** the drain's reads: a write the drain yields that
-    /// was made after a hold began ([`WriteHolds::begin`], then the write) finds
-    /// the hold in force here, so the caller keeps it rather than acting on it.
-    pub fn drain_held(&mut self, holds: &WriteHolds, apply: impl FnMut(usize, T, Epoch)) -> bool {
+    /// was made after a guard began ([`WriteGuards::begin`], then the write) finds
+    /// the guard in force here, so the caller keeps it rather than acting on it.
+    pub fn drain_guarded(
+        &mut self,
+        guards: &WriteGuards,
+        apply: impl FnMut(usize, T, Epoch),
+    ) -> bool {
         self.drain(apply);
-        holds.in_force()
+        guards.in_force()
     }
 
     /// Returns the generation of the last drain no write overlapped. Once it
@@ -356,7 +360,7 @@ impl<T: Pod> SeqSlotsReader<T> {
     /// not own the reader: the writer's `new_epoch` sets it, so that thread still
     /// learns that a reset happened.
     #[must_use]
-    pub fn epoch_watch(&self) -> Gauge<Epoch> {
+    pub fn epoch_reader(&self) -> Gauge<Epoch> {
         self.epoch.clone()
     }
 

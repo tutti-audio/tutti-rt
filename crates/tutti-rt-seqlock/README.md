@@ -1,14 +1,14 @@
-# tutti-rt-seq
+# tutti-rt-seqlock
 
-[![crates.io](https://img.shields.io/crates/v/tutti-rt-seq.svg)](https://crates.io/crates/tutti-rt-seq)
-[![docs.rs](https://docs.rs/tutti-rt-seq/badge.svg)](https://docs.rs/tutti-rt-seq)
-[![license](https://img.shields.io/crates/l/tutti-rt-seq.svg)](#license)
+[![crates.io](https://img.shields.io/crates/v/tutti-rt-seqlock.svg)](https://crates.io/crates/tutti-rt-seqlock)
+[![docs.rs](https://docs.rs/tutti-rt-seqlock/badge.svg)](https://docs.rs/tutti-rt-seqlock)
+[![license](https://img.shields.io/crates/l/tutti-rt-seqlock.svg)](#license)
 
 Sequence locks for real-time code: one thread overwrites a value in place and any other thread copies it whole, and neither side allocates, locks or waits.
 
 Reach for it to publish a small plain-data value (a meter reading, a transport position, a set of levels) from one thread to another when the reader must never block the writer, or the writer the reader.
 
-- `SeqWriter` is the single writer; `SeqReader` is `Clone`, for any number of readers.
+- `SeqLockWriter` is the single writer; `SeqLockReader` is `Clone`, for any number of readers.
 - A read returns the value of one completed write, never the bytes of two. A copy that overlapped a write is discarded and retried, or reported, never returned.
 - `seq_slots` is an array of latest-value slots keyed by index: the reader's `drain` yields each slot written since the last drain, and `new_epoch` makes every earlier write stale.
 - Every word is an atomic, so there is no data race and no `unsafe`; `loom` models check the shipped code.
@@ -16,9 +16,9 @@ Reach for it to publish a small plain-data value (a meter reading, a transport p
 ## Example
 
 ```rust
-use tutti_rt_seq::SeqWriter;
+use tutti_rt_seqlock::SeqLockWriter;
 
-let mut writer = SeqWriter::<[f32; 2]>::new();
+let mut writer = SeqLockWriter::<[f32; 2]>::new();
 let reader = writer.reader();
 assert_eq!(reader.read(), None, "nothing written yet");
 
@@ -29,7 +29,7 @@ let audio = std::thread::spawn(move || reader.read());
 assert_eq!(audio.join().unwrap(), Some([0.25, -0.5]));
 ```
 
-See the [documentation](https://docs.rs/tutti-rt-seq) for the full API and its guarantees.
+See the [documentation](https://docs.rs/tutti-rt-seqlock) for the full API and its guarantees.
 
 Part of [tutti-rt](https://github.com/tutti-audio/tutti-rt): small crates for code that runs
 on an audio thread.

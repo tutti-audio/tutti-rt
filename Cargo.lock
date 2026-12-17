@@ -449,7 +449,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tutti-rt-seq"
+name = "tutti-rt-seqlock"
 version = "0.1.0"
 dependencies = [
  "bytemuck",

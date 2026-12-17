@@ -84,16 +84,16 @@ fn a_wide_value_round_trips() {
     assert_eq!(got, [(0, [1, 2, 3])]);
 }
 
-/// **The epoch watch sees a new epoch without the reader**: a thread that does
-/// not hold the reader learns of a reset from the word the writer bumps.
+/// **The epoch reader sees a new epoch without the reader**: a thread that does
+/// not own the slot reader learns of a reset from the word the writer bumps.
 #[test]
-fn an_epoch_watch_sees_a_new_epoch_without_the_reader() {
+fn an_epoch_reader_sees_a_new_epoch_without_the_reader() {
     let (mut writer, reader) = seq_slots::<f64>(1);
-    let watch = reader.epoch_watch();
-    assert_eq!(watch.get(), reader.epoch());
-    assert_eq!(watch.get().get(), 0);
+    let epoch = reader.epoch_reader();
+    assert_eq!(epoch.get(), reader.epoch());
+    assert_eq!(epoch.get().get(), 0);
     writer.new_epoch();
-    assert_eq!(watch.get().get(), 1);
+    assert_eq!(epoch.get().get(), 1);
     assert_eq!(reader.epoch().get(), 1);
 }
 
@@ -164,11 +164,11 @@ fn a_generation_and_an_epoch_are_u32_serials() {
 /// wrap.**
 #[test]
 fn a_generation_gauge_reads_the_latest_set() {
-    let (mut writer, watch) = tutti_rt_metrics::gauge(Generation::new(0));
-    assert_eq!(watch.get(), Generation::new(0));
+    let (mut writer, published) = tutti_rt_metrics::gauge(Generation::new(0));
+    assert_eq!(published.get(), Generation::new(0));
     writer.set(Generation::new(u32::MAX - 1));
-    assert_eq!(watch.get(), Generation::new(u32::MAX - 1));
+    assert_eq!(published.get(), Generation::new(u32::MAX - 1));
     writer.set(Generation::new(1));
-    assert_eq!(watch.get(), Generation::new(1));
-    assert!(watch.get().has_reached(Generation::new(u32::MAX - 1)));
+    assert_eq!(published.get(), Generation::new(1));
+    assert!(published.get().has_reached(Generation::new(u32::MAX - 1)));
 }

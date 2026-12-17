@@ -1,11 +1,11 @@
-//! `loom` models of [`BlockSeq`]: the shipped code, whose atomics and fences are loom's
+//! `loom` models of [`SeqCount`]: the shipped code, whose atomics and fences are loom's
 //! under the flag (see the crate's `sync` module).
 //!
 //! ```text
-//! cargo test -p tutti-rt-seq --release --test block_seq_loom   # with the loom cfg flag set
+//! cargo test -p tutti-rt-seqlock --release --test seq_count_loom   # with the loom cfg flag set
 //! ```
 //!
-//! A ring of two slots, each a `BlockSeq` and two data words stored and loaded
+//! A ring of two slots, each a `SeqCount` and two data words stored and loaded
 //! `Relaxed`, so all the ordering is the sequence word's. Two words, so a copy that
 //! spans two blocks shows two values. Block `n` lives in slot `n % 2`.
 
@@ -14,19 +14,19 @@
 use loom::sync::Arc;
 use loom::sync::atomic::{AtomicU64, Ordering};
 use loom::thread;
-use tutti_rt_seq::BlockSeq;
+use tutti_rt_seqlock::SeqCount;
 
 const SLOTS: usize = 2;
 
 struct Region {
-    seq: [BlockSeq; SLOTS],
+    seq: [SeqCount; SLOTS],
     data: [[AtomicU64; 2]; SLOTS],
 }
 
 impl Region {
     fn new() -> Arc<Self> {
         Arc::new(Self {
-            seq: std::array::from_fn(|_| BlockSeq::new()),
+            seq: std::array::from_fn(|_| SeqCount::new()),
             data: std::array::from_fn(|_| [AtomicU64::new(0), AtomicU64::new(0)]),
         })
     }
@@ -34,10 +34,10 @@ impl Region {
     /// Block `n`, whole: `begin`, both words, `publish`.
     fn publish(&self, n: u64) {
         let slot = (n % SLOTS as u64) as usize;
-        self.seq[slot].begin();
+        self.seq[slot].write_begin();
         self.data[slot][0].store(n, Ordering::Relaxed);
         self.data[slot][1].store(n, Ordering::Relaxed);
-        self.seq[slot].publish(n);
+        self.seq[slot].write_end(n);
     }
 
     /// The slot's two words when its sequence is `want` before and after the copy.
@@ -50,12 +50,12 @@ impl Region {
             self.data[slot][0].load(Ordering::Relaxed),
             self.data[slot][1].load(Ordering::Relaxed),
         );
-        self.seq[slot].recheck(want).then_some(words)
+        (!self.seq[slot].read_retry(want)).then_some(words)
     }
 }
 
 /// A reader that observes a published sequence observes the data stored before it.
-/// Needs `publish`'s `Release` store and `state`'s `Acquire` load: with either
+/// Needs `write_end`'s `Release` store and `read_begin`'s `Acquire` load: with either
 /// relaxed, the sequence is visible without the words.
 #[test]
 fn a_matched_sequence_implies_its_data_is_visible() {
@@ -95,8 +95,8 @@ fn a_slot_reused_by_a_later_block_is_not_mistaken_for_an_earlier_one() {
 }
 
 /// The writer laps slot 1 (blocks 1, then 3) while a reader copies block 1: an
-/// accepted read is block 1's two words, never one word of each. Needs `begin`'s
-/// `Release` fence and `recheck`'s `Acquire` fence: without either, a reader that
+/// accepted read is block 1's two words, never one word of each. Needs `write_begin`'s
+/// `Release` fence and `read_retry`'s `Acquire` fence: without either, a reader that
 /// loaded block 3's word rechecks block 1's sequence and accepts the torn pair.
 #[test]
 fn a_reader_overtaken_by_a_lapping_writer_never_accepts_a_torn_block() {

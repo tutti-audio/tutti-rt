@@ -7,14 +7,14 @@
 //! one call of the audio callback. These types let the audio thread write a
 //! reading every block that any other thread copies.
 //!
-//! - [`SeqWriter`] and [`SeqReader`]: one value of a plain-data type (a type
+//! - [`SeqLockWriter`] and [`SeqLockReader`]: one value of a plain-data type (a type
 //!   satisfying `NoUninit` and `AnyBitPattern`, which every `Pod` type does),
 //!   read by copy from any thread.
 //! - [`seq_slots`]: an array of such cells keyed by slot, drained by one reader,
 //!   with an [`Epoch`] that makes every earlier write stale and a [`Generation`]
 //!   that says how far the reader has swept. `Generation` and `Epoch` are
 //!   32-bit `NoUninit` values, so a `tutti_rt_metrics::Gauge` carries either to any thread.
-//! - [`BlockSeq`]: the sequence word alone, for a block of memory that one side
+//! - [`SeqCount`]: the sequence word alone, for a block of memory that one side
 //!   writes in place and another copies (shared memory between processes).
 //!
 //! [`Pod`], [`NoUninit`] and [`AnyBitPattern`] are re-exported from `bytemuck`.
@@ -23,12 +23,22 @@
 //! that the sequence check discards: there is no data race, and the crate has no
 //! `unsafe`. The protocols are checked with the loom model checker.
 //!
+//! # Compared with the `seqlock` crate
+//!
+//! The `seqlock` crate on crates.io (version 0.2.0) is the same technique in one object,
+//! `SeqLock<T>`. Its writer takes a `parking_lot` mutex (`lock_write`), so a writer can
+//! wait for another writer, and it copies the value out with `ptr::read_volatile` inside
+//! `unsafe`, racing a concurrent write. Here there is one writer by type
+//! ([`SeqLockWriter::write`] takes `&mut self`), so a write never locks or waits; every
+//! word of the value is an atomic, so a racing read is not a data race and the crate has no
+//! `unsafe`; and the protocols are checked with loom.
+//!
 //! # Examples
 //!
 //! ```
-//! use tutti_rt_seq::SeqWriter;
+//! use tutti_rt_seqlock::SeqLockWriter;
 //!
-//! let mut writer = SeqWriter::<[f32; 2]>::new();
+//! let mut writer = SeqLockWriter::<[f32; 2]>::new();
 //! let reader = writer.reader();
 //! assert_eq!(reader.read(), None, "nothing written yet");
 //!
@@ -42,7 +52,7 @@
 //! Slots keyed by index, drained by one reader:
 //!
 //! ```
-//! use tutti_rt_seq::seq_slots;
+//! use tutti_rt_seqlock::seq_slots;
 //!
 //! let (mut writer, mut reader) = seq_slots::<u32>(2);
 //! writer.write(0, 10);
@@ -53,16 +63,16 @@
 
 #![forbid(unsafe_code)]
 
-mod block_seq;
-mod seq_cell;
+mod seq_count;
+mod seq_lock;
 mod seq_slots;
 mod sync;
 
-pub use block_seq::{BlockSeq, SeqState};
 pub use bytemuck::{AnyBitPattern, NoUninit, Pod};
-pub use seq_cell::{Attempt, SeqReader, SeqWriter};
+pub use seq_count::{SeqCount, SeqState};
+pub use seq_lock::{Attempt, SeqLockReader, SeqLockWriter};
 pub use seq_slots::{
-    Epoch, Generation, SeqSlotsReader, SeqSlotsWriter, WriteHold, WriteHolds, seq_slots,
+    Epoch, Generation, SeqSlotsReader, SeqSlotsWriter, WriteGuard, WriteGuards, seq_slots,
 };
 
 #[cfg(doctest)]
