@@ -70,7 +70,9 @@
 //! ```
 //!
 //! Replace the value the audio thread has with a new one (a renderer that
-//! switches instances). `keep` runs on the old and the new value, so the new one
+//! switches instances; [`SlotSender::send`] states the order of the `is_pending`
+//! check, the `take_back` drain and the send when the sender is not in step with
+//! the audio thread). `keep` runs on the old and the new value, so the new one
 //! can take over the old one's state before the audio thread switches to it:
 //!
 //! ```
@@ -386,7 +388,66 @@ impl<T, W: Copy> SlotSender<T, W> {
     /// withdrew a send, so try again after the next `take_back` or after the
     /// audio thread's next block.
     ///
+    /// # Sending a replacement
+    ///
+    /// To send while the receiver has a value, do these three steps in this order:
+    ///
+    /// 1. Wait until [`is_pending`](Self::is_pending) is false and
+    ///    [`is_receiver_dropped`](Self::is_receiver_dropped) is false.
+    /// 2. Drain [`take_back`](Self::take_back) until it returns `None`.
+    /// 3. Call `send`.
+    ///
+    /// The order matters because the receiver's `receive` pushes the old value as
+    /// [`Returned::Replaced`] and only then lowers `pending` (`Release`), and
+    /// `is_pending` loads it with `Acquire`. A sender that sees `pending` low also
+    /// sees that return, so the drain in step 2 takes it. A sender that drains
+    /// first and checks `is_pending` after can lose a race: the receiver receives
+    /// between the two, the return is in the queue while `pending` is already low,
+    /// and `send` is refused because a return is not yet taken back.
+    ///
+    /// Once `pending` is seen low and the returns are drained, the receiver pushes
+    /// nothing more until the next send, provided no recall is raised. A recall
+    /// raised after `pending` fell is answered at the receiver's next `receive`,
+    /// which pushes a [`Returned::Recalled`]; until then `send` is refused. Drain
+    /// again and retry after it. A refused `send` returns the value and changes
+    /// nothing.
+    ///
     /// # Examples
+    ///
+    /// The receiver receives a replacement between the sender's drain and its
+    /// `is_pending` check. The wrong order is refused; the right order sends:
+    ///
+    /// ```
+    /// use tutti_rt_slot::{Returned, slot};
+    ///
+    /// let (mut sender, mut receiver) = slot::<u32>();
+    /// sender.send(1).unwrap();
+    /// receiver.receive(|_| {}, |_, _| {});
+    /// sender.send(2).unwrap(); // a replacement the receiver has not received
+    ///
+    /// // Wrong order: drain, then check `is_pending`.
+    /// assert_eq!(sender.take_back(), None);
+    /// // The audio thread's next block, between the drain and the check:
+    /// receiver.receive(|_| {}, |_, _| {});
+    /// assert!(!sender.is_pending()); // the check passes ...
+    /// assert_eq!(sender.send(3), Err(3)); // ... but `Replaced(1)` is not taken back
+    ///
+    /// // Right order: `is_pending` first, then the drain, then the send.
+    /// assert!(!sender.is_pending() && !sender.is_receiver_dropped());
+    /// assert_eq!(sender.take_back(), Some(Returned::Replaced(1)));
+    /// assert_eq!(sender.take_back(), None);
+    /// assert!(sender.send(3).is_ok());
+    ///
+    /// // The next replacement, with the receive during the wait for `is_pending`:
+    /// while sender.is_pending() {
+    ///     receiver.receive(|_| {}, |_, _| {}); // the audio thread, in its own time
+    /// }
+    /// assert_eq!(sender.take_back(), Some(Returned::Replaced(2)));
+    /// assert_eq!(sender.take_back(), None);
+    /// assert!(sender.send(4).is_ok());
+    /// ```
+    ///
+    /// The refusals:
     ///
     /// ```
     /// use tutti_rt_slot::slot;
