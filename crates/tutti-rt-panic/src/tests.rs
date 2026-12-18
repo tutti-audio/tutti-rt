@@ -96,7 +96,7 @@ fn the_first_panic_blows_the_fuse_and_later_bodies_do_not_run() {
 }
 
 /// **One `Panicked` per fuse**: of bodies that panic side by side on several
-/// threads, exactly one call answers `Panicked` and the rest `Raced`, each with
+/// threads, exactly one call answers `Panicked` and the rest `AlsoPanicked`, each with
 /// its payload.
 #[test]
 fn bodies_that_panic_side_by_side_blow_the_fuse_once() {
@@ -120,11 +120,11 @@ fn bodies_that_panic_side_by_side_blow_the_fuse_once() {
             .iter()
             .filter(|a| matches!(a, Fused::Panicked(_)))
             .count();
-        let raced = answers
+        let also = answers
             .iter()
-            .filter(|a| matches!(a, Fused::Raced(p) if p.message() == "side by side"))
+            .filter(|a| matches!(a, Fused::AlsoPanicked(p) if p.message() == "side by side"))
             .count();
-        assert_eq!((blew, raced), (1, 3), "{answers:?}");
+        assert_eq!((blew, also), (1, 3), "{answers:?}");
     }
 }
 

@@ -178,7 +178,7 @@ pub enum Fused<R> {
     /// This call's body panicked after another call's panic had blown the fuse
     /// first. The payload is handed back to be freed; there is nothing to
     /// record, as the call that answered [`Fused::Panicked`] records the panic.
-    Raced(Payload),
+    AlsoPanicked(Payload),
     /// The fuse was already blown: the body did not run.
     Skipped,
 }
@@ -192,7 +192,7 @@ impl Fuse {
 
     /// Runs `body` unless the fuse is blown. A panic in it blows the fuse and
     /// returns [`Fused::Panicked`] with the payload, exactly once per fuse; a
-    /// body that panics after another one blew it returns [`Fused::Raced`]; every
+    /// body that panics after another one blew it returns [`Fused::AlsoPanicked`]; every
     /// later call returns [`Fused::Skipped`] without running its body.
     ///
     /// # Examples
@@ -218,7 +218,7 @@ impl Fuse {
                 // One `Panicked` per fuse: of two bodies that panicked side by
                 // side, the one whose swap finds the fuse whole answers it.
                 if self.blown.swap(true, Ordering::Relaxed) {
-                    Fused::Raced(payload)
+                    Fused::AlsoPanicked(payload)
                 } else {
                     Fused::Panicked(payload)
                 }
@@ -227,7 +227,7 @@ impl Fuse {
     }
 
     /// Returns `true` if a body has panicked in this fuse, so no later body runs.
-    /// A call that returned [`Fused::Panicked`] or [`Fused::Raced`] has blown it before it returned.
+    /// A call that returned [`Fused::Panicked`] or [`Fused::AlsoPanicked`] has blown it before it returned.
     ///
     /// `Relaxed`, as [`run`](Self::run)'s flag: an owner that needs the read
     /// ordered against its own state orders it with its own lock.
