@@ -1,5 +1,5 @@
-//! The audio side allocates and frees nothing: making a record, pushing it into a batch, sending
-//! the batch, sending one record, refusing one, and reading the shared level. The binary installs an
+//! The audio side allocates and frees nothing: setting a thread's level, logging through the macros
+//! and `log`, flushing, sending one record, refusing one, and reading the shared level. The binary installs an
 //! allocator that counts the allocations and frees a thread makes while its own window is open, so
 //! tests that run at once on other threads do not count.
 
@@ -9,7 +9,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use tracing::Level;
 use tracing::level_filters::LevelFilter;
-use tutti_rt_log::{BATCH_CAPACITY, Batch, MaxLevel, Record, Value, channel};
+use tutti_rt_log::{BATCH_CAPACITY, MaxLevel, Record, channel};
 
 thread_local! {
     /// Whether this thread's window is open. Const-initialised: reading it allocates nothing.
@@ -67,28 +67,40 @@ fn counted(work: impl FnOnce()) -> usize {
     COUNTED.with(Cell::get)
 }
 
+/// Runs on a thread of its own, so its first use of the thread's records is inside the window: a
+/// thread local that registered a destructor or was lazily boxed would allocate there.
 #[test]
 fn the_audio_side_allocates_and_frees_nothing() {
     let max_level = MaxLevel::new(LevelFilter::TRACE);
     let (mut sender, receiver) = channel(2);
-    let batch = Batch::new();
-    let made = counted(|| {
-        batch.set_max_level(max_level.get());
-        for channel in 0..=BATCH_CAPACITY as u32 {
-            batch.push(
-                Record::new(Level::WARN, "tests::realtime", "not finite")
-                    .with_fields([("channel", Value::from(channel))])
-                    .with_text("copied"),
-            );
-        }
-        // The ring holds two of the four: two are refused, and one more after.
-        sender.send_batch(&batch, 1, 0);
-        let refused = sender.try_send(Record::new(Level::ERROR, "tests::realtime", "full"));
-        assert!(refused.is_err());
+    let made = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                counted(|| {
+                    tutti_rt_log::set_max_level(max_level.get());
+                    // Four distinct records fill the thread's capacity; the fifth value of the loop,
+                    // the call on another line and the record with text are three more, lost.
+                    for channel in 0..=BATCH_CAPACITY as u32 {
+                        tutti_rt_log::warn!(channel = channel, "not finite");
+                    }
+                    tutti_rt_log::warn!(channel = 0u32, "not finite");
+                    tutti_rt_log::log(
+                        Record::new(Level::ERROR, "tests::realtime", "copied").with_text("text"),
+                    );
+                    // The ring holds two of the four: two are refused at the flush, one more after.
+                    sender.flush(1, 0);
+                    let refused =
+                        sender.try_send(Record::new(Level::ERROR, "tests::realtime", "full"));
+                    assert!(refused.is_err());
+                    assert!(tutti_rt_log::enabled(Level::WARN));
+                })
+            })
+            .join()
+            .unwrap()
     });
     assert_eq!(made, 0, "the audio side allocated or freed");
     assert_eq!(receiver.lost().ring_full, 3);
-    assert_eq!(receiver.lost().batch_full, 1);
+    assert_eq!(receiver.lost().batch_full, 3);
 }
 
 /// The counter sees an allocation made in the window: a passing test above is not a blind one.

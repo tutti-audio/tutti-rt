@@ -1,48 +1,27 @@
-//! [`Batch`], the records of one call before they move into a ring.
+//! The records a thread has logged since its last flush, and the functions the macros call.
 
 use crate::record::Record;
 use core::cell::Cell;
 use tracing::Level;
 use tracing::level_filters::LevelFilter;
 
-/// The most distinct records a batch holds.
+/// The most distinct records a thread holds between two flushes.
 pub const BATCH_CAPACITY: usize = 4;
 
-/// The records one call logs, held until its caller moves them into a ring with
-/// [`Sender::send_batch`](crate::Sender::send_batch).
+/// The records one thread logs between two flushes.
 ///
-/// A batch takes records through `&self`, so code that holds only a shared reference can log. It
-/// holds [`BATCH_CAPACITY`] distinct records: a record [repeated](Record::repeats) adds to the count
-/// of the one it repeats, and a distinct record past the capacity is counted lost. A record above
-/// the batch's [maximum level](Self::set_max_level) is not taken; a new batch takes none until its
-/// level is set. Every call takes a bounded number of steps and allocates nothing.
-///
-/// Send or [drain](Self::drain) a batch after every call it collects: records left in it are sent
-/// with the next call's source and time.
-///
-/// A batch is `Send` but not `Sync`: one thread fills it.
-///
-/// ```compile_fail,E0277
-/// fn sync<T: Sync>() {}
-/// sync::<tutti_rt_log::Batch>();
-/// ```
+/// It holds [`BATCH_CAPACITY`] distinct records: a record [repeated](Record::repeats) adds to the
+/// count of the one it repeats, and a distinct record past the capacity is counted lost. Every call
+/// takes a bounded number of steps and allocates nothing.
 #[derive(Debug)]
-pub struct Batch {
+pub(crate) struct Batch {
     records: [Cell<Option<Record>>; BATCH_CAPACITY],
     lost: Cell<u64>,
     max_level: Cell<LevelFilter>,
 }
 
-impl Default for Batch {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Batch {
-    /// An empty batch that takes no record: its maximum level is [`LevelFilter::OFF`].
-    #[must_use]
-    pub const fn new() -> Self {
+    const fn new() -> Self {
         Self {
             records: [const { Cell::new(None) }; BATCH_CAPACITY],
             lost: Cell::new(0),
@@ -50,29 +29,8 @@ impl Batch {
         }
     }
 
-    /// Sets the most verbose level the batch takes, as a [`MaxLevel`](crate::MaxLevel) reads it once per
-    /// block.
-    pub fn set_max_level(&self, max_level: LevelFilter) {
-        self.max_level.set(max_level);
-    }
-
-    /// The most verbose level the batch takes.
-    #[must_use]
-    pub fn max_level(&self) -> LevelFilter {
-        self.max_level.get()
-    }
-
-    /// Whether a record of `level` would be taken: check it before making a record that costs
-    /// something to make.
-    #[must_use]
-    pub fn enabled(&self, level: Level) -> bool {
-        level <= self.max_level.get()
-    }
-
-    /// Takes `record`: as a repeat of a record it holds, else into a free slot, else counted
-    /// lost. A record above the maximum level is dropped and not counted.
-    pub fn push(&self, record: Record) {
-        if !self.enabled(record.level()) {
+    fn push(&self, record: Record) {
+        if record.level() > self.max_level.get() {
             return;
         }
         for slot in &self.records {
@@ -92,15 +50,9 @@ impl Batch {
         self.lost.set(self.lost.get().saturating_add(1));
     }
 
-    /// Whether the batch holds no record and has counted no loss since it was last drained.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.lost.get() == 0 && self.records[0].get().is_none()
-    }
-
-    /// Hands each record to `each` in the order they were first pushed, empties the batch, and
+    /// Hands each record to `each` in the order they were first logged, empties the batch, and
     /// returns how many distinct records it counted lost since it was last drained.
-    pub fn drain(&self, mut each: impl FnMut(Record)) -> u64 {
+    pub(crate) fn drain(&self, mut each: impl FnMut(Record)) -> u64 {
         for slot in &self.records {
             match slot.take() {
                 Some(record) => each(record),
@@ -109,4 +61,49 @@ impl Batch {
         }
         self.lost.replace(0)
     }
+}
+
+thread_local! {
+    /// This thread's records. Const-initialised, and with no destructor: reaching it allocates
+    /// nothing and registers nothing.
+    static BATCH: Batch = const { Batch::new() };
+}
+
+// A thread local whose type needs dropping registers a destructor on its first use, which may
+// allocate on some platforms: the batch holds only `Copy` cells, so it has none.
+const _: () = assert!(!core::mem::needs_drop::<Batch>());
+
+/// Runs `f` with this thread's batch, or returns `default` on a thread that is tearing down.
+pub(crate) fn with_batch<R>(default: R, f: impl FnOnce(&Batch) -> R) -> R {
+    BATCH.try_with(f).unwrap_or(default)
+}
+
+/// Logs `record` on this thread, as the level macros do: it is held until a
+/// [`Sender::flush`](crate::Sender::flush) on this thread moves it into a ring. Records a thread
+/// never flushes, and the count of those it lost, end with the thread. A record above this
+/// thread's [maximum level](max_level) is dropped, uncounted.
+///
+/// Never allocates, locks or waits.
+pub fn log(record: Record) {
+    with_batch((), |batch| batch.push(record));
+}
+
+/// Whether a record of `level` would be logged on this thread: check it before making a value
+/// that costs something to make, as `tracing::enabled!` is used.
+#[must_use]
+pub fn enabled(level: Level) -> bool {
+    level <= max_level()
+}
+
+/// Sets the most verbose level this thread logs at, as `log::set_max_level` does for a process.
+/// A thread starts at [`LevelFilter::OFF`]: on a thread whose level was never set, nothing is
+/// logged. Read a [`MaxLevel`](crate::MaxLevel) once per block and pass it here.
+pub fn set_max_level(max_level: LevelFilter) {
+    with_batch((), |batch| batch.max_level.set(max_level));
+}
+
+/// The most verbose level this thread logs at.
+#[must_use]
+pub fn max_level() -> LevelFilter {
+    with_batch(LevelFilter::OFF, |batch| batch.max_level.get())
 }

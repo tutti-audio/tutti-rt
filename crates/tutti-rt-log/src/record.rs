@@ -145,7 +145,7 @@ impl fmt::Display for Location {
 /// made, never formatted), the [`Location`] it was made at, up to [`MAX_FIELDS`] named [`Value`]s,
 /// up to [`TEXT_CAPACITY`] bytes of copied text, a source and a time (two numbers the sender
 /// chooses, such as who logged it and when on its clock) and how many more times it was logged in
-/// the same [`Batch`](crate::Batch). It holds no pointer but its `&'static str`s.
+/// the same thread between two flushes. It holds no pointer but its `&'static str`s.
 ///
 /// ```
 /// use tracing::Level;
@@ -311,21 +311,20 @@ impl Record {
         self.time
     }
 
-    /// How many more times the same record was logged in its batch.
+    /// How many more times the same record was logged on its thread between two flushes.
     #[must_use]
     pub const fn repeats(&self) -> u32 {
         self.repeats
     }
 
     /// Whether `other` is the same record logged again: the same level, target, message, location
-    /// and fields, and neither has text. The message is compared by address, as a `&'static str`
-    /// written once at a call site is one string.
+    /// and fields, and neither has text.
     pub(crate) fn repeated_by(&self, other: &Self) -> bool {
         self.text_len.is_none()
             && other.text_len.is_none()
             && self.level == other.level
-            && core::ptr::eq(self.target, other.target)
-            && core::ptr::eq(self.message, other.message)
+            && self.target == other.target
+            && self.message == other.message
             && self.location == other.location
             && self.fields() == other.fields()
     }

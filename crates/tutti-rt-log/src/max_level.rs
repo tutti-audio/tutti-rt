@@ -8,7 +8,7 @@ use tutti_rt_scope::ControlDrop;
 
 /// The most verbose level a log takes, as one atomic byte: the control side
 /// [sets](Self::set) it and the audio thread [reads](Self::get) it, once per block, into each
-/// [`Batch`](crate::Batch). A clone shares the level.
+/// thread, through [`set_max_level`](crate::set_max_level). A clone shares the level.
 ///
 /// Reading and setting never allocate, lock or wait. A read is `Relaxed`: a level set on one
 /// thread reaches another at its next read or soon after, with no other order.

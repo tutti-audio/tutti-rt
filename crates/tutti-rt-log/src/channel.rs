@@ -1,6 +1,6 @@
 //! [`channel`]: the ring one thread writes records into and another reads them from.
 
-use crate::batch::Batch;
+use crate::batch::with_batch;
 use crate::record::Record;
 use core::fmt;
 use std::sync::mpsc::{TryRecvError, TrySendError};
@@ -14,7 +14,8 @@ use tutti_rt_scope::ControlDrop;
 /// sender counts may come from two moments.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Lost {
-    /// Distinct records a [`Batch`] held no slot for.
+    /// Distinct records a thread logged past [`BATCH_CAPACITY`](crate::BATCH_CAPACITY) between two
+    /// flushes.
     pub batch_full: u64,
     /// Records the ring had no room for.
     pub ring_full: u64,
@@ -113,24 +114,27 @@ impl Sender {
             })
     }
 
-    /// Moves every record `batch` holds into the ring, in order, each with `source` and with
-    /// `time` added to its own time (saturating), and empties the batch. A record the ring has no
-    /// room for is counted in [`Lost::ring_full`], and the records the batch lost in
-    /// [`Lost::batch_full`]. Takes at most [`BATCH_CAPACITY`](crate::BATCH_CAPACITY) steps of the
-    /// ring. The batch is emptied whether or not the receiver is still there to read what it held.
-    pub fn send_batch(&mut self, batch: &Batch, source: u64, time: u64) {
-        if batch.is_empty() {
-            return;
-        }
+    /// Moves every record this thread has logged since its last flush into the ring, in the order
+    /// they were first logged, each with `source` and with `time` added to its own time
+    /// (saturating). A record the ring has no room for is counted in [`Lost::ring_full`], and the
+    /// records past [`BATCH_CAPACITY`](crate::BATCH_CAPACITY) in [`Lost::batch_full`]. Takes at most
+    /// `BATCH_CAPACITY` steps of the ring; the thread's records are taken whether or not the
+    /// receiver is still there to read them.
+    ///
+    /// Flush after every call whose records one source owns, on the thread that made the call:
+    /// records logged before are sent with this source.
+    pub fn flush(&mut self, source: u64, time: u64) {
         let mut ring_full = 0;
         let ring = &mut self.ring;
-        let batch_full = batch.drain(|record| {
-            let record = record
-                .with_source(source)
-                .with_time(time.saturating_add(record.time()));
-            if ring.push(record).is_err() {
-                ring_full += 1;
-            }
+        let batch_full = with_batch(0, |batch| {
+            batch.drain(|record| {
+                let record = record
+                    .with_source(source)
+                    .with_time(time.saturating_add(record.time()));
+                if ring.push(record).is_err() {
+                    ring_full += 1;
+                }
+            })
         });
         if batch_full != 0 || ring_full != 0 {
             self.lost.add(Lost {

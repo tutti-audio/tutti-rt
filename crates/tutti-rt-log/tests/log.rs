@@ -5,7 +5,10 @@
 use std::sync::mpsc::{TryRecvError, TrySendError};
 use tracing::Level;
 use tracing::level_filters::LevelFilter;
-use tutti_rt_log::{BATCH_CAPACITY, Batch, Lost, MaxLevel, Record, TEXT_CAPACITY, Value, channel};
+use tutti_rt_log::{
+    BATCH_CAPACITY, Lost, MaxLevel, Record, TEXT_CAPACITY, Value, channel, enabled, log, max_level,
+    set_max_level,
+};
 
 const TARGET: &str = "tests::log";
 static NOT_FINITE: &str = "a sample was not finite";
@@ -19,16 +22,18 @@ fn warning(channel: u32) -> Record {
     at(Level::WARN, channel)
 }
 
-fn open_batch() -> Batch {
-    let batch = Batch::new();
-    batch.set_max_level(LevelFilter::TRACE);
-    batch
+/// Lets every level through on this thread.
+fn open() {
+    set_max_level(LevelFilter::TRACE);
 }
 
-fn drained(batch: &Batch) -> (Vec<Record>, u64) {
-    let mut records = Vec::new();
-    let lost = batch.drain(|record| records.push(record));
-    (records, lost)
+/// What this thread holds, flushed into a ring of its own, and how many records it lost.
+fn drained() -> (Vec<Record>, u64) {
+    let (mut sender, mut receiver) = channel(BATCH_CAPACITY);
+    sender.flush(0, 0);
+    let lost = receiver.lost();
+    assert_eq!(lost.ring_full, 0);
+    (receiver.try_iter().collect(), lost.batch_full)
 }
 
 // Property 1: a record.
@@ -93,11 +98,11 @@ fn a_float_value_equals_itself_by_its_bits() {
 
 #[test]
 fn a_record_displays_its_message_text_fields_and_repeats() {
-    let batch = open_batch();
+    open();
     for _ in 0..3 {
-        batch.push(warning(2));
+        log(warning(2));
     }
-    let (records, _) = drained(&batch);
+    let (records, _) = drained();
     assert_eq!(
         records[0].to_string(),
         "a sample was not finite channel=2 (repeated 2 more times)"
@@ -111,57 +116,57 @@ fn a_record_displays_its_message_text_fields_and_repeats() {
     );
 }
 
-// Property 2: a batch.
+// Property 3: each thread holds its own records.
 
 #[test]
 fn a_repeated_record_adds_to_the_count_of_the_first() {
-    let batch = open_batch();
+    open();
     for _ in 0..5 {
-        batch.push(warning(1));
+        log(warning(1));
     }
-    let (records, lost) = drained(&batch);
+    let (records, lost) = drained();
     assert_eq!((records.len(), lost), (1, 0));
     assert_eq!(records[0].repeats(), 4);
 }
 
 #[test]
 fn a_record_that_differs_in_any_part_is_distinct() {
-    let batch = open_batch();
-    batch.push(warning(1));
-    batch.push(warning(1)); // the same: a repeat
-    batch.push(warning(2)); // a field value
-    batch.push(at(Level::ERROR, 1)); // the level
-    batch.push(warning(1).with_text("")); // text
-    let (records, lost) = drained(&batch);
+    open();
+    log(warning(1));
+    log(warning(1)); // the same: a repeat
+    log(warning(2)); // a field value
+    log(at(Level::ERROR, 1)); // the level
+    log(warning(1).with_text("")); // text
+    let (records, lost) = drained();
     assert_eq!((records.len(), lost), (4, 0));
     assert_eq!(records[0].repeats(), 1);
 }
 
 #[test]
 fn the_same_message_from_another_location_is_distinct() {
-    let batch = open_batch();
-    batch.push(Record::new(Level::WARN, TARGET, NOT_FINITE));
-    batch.push(Record::new(Level::WARN, TARGET, NOT_FINITE));
-    assert_eq!(drained(&batch).0.len(), 2);
+    open();
+    log(Record::new(Level::WARN, TARGET, NOT_FINITE));
+    log(Record::new(Level::WARN, TARGET, NOT_FINITE));
+    assert_eq!(drained().0.len(), 2);
 }
 
 #[test]
 fn a_record_with_text_never_repeats_another() {
-    let batch = open_batch();
+    open();
     let record = warning(1).with_text("same");
-    batch.push(record);
-    batch.push(record);
-    assert_eq!(drained(&batch).0.len(), 2);
+    log(record);
+    log(record);
+    assert_eq!(drained().0.len(), 2);
 }
 
 #[test]
 fn a_distinct_record_past_the_capacity_is_counted_lost_and_a_repeat_is_not() {
-    let batch = open_batch();
+    open();
     for channel in 0..=BATCH_CAPACITY as u32 {
-        batch.push(warning(channel));
+        log(warning(channel));
     }
-    batch.push(warning(0));
-    let (records, lost) = drained(&batch);
+    log(warning(0));
+    let (records, lost) = drained();
     assert_eq!((records.len(), lost), (BATCH_CAPACITY, 1));
     let channels: Vec<_> = records.iter().map(|record| record.fields()[0].1).collect();
     assert_eq!(
@@ -171,49 +176,56 @@ fn a_distinct_record_past_the_capacity_is_counted_lost_and_a_repeat_is_not() {
             .collect::<Vec<_>>()
     );
     assert_eq!(records[0].repeats(), 1);
-    // Drained, the batch starts again.
-    assert!(batch.is_empty());
-    assert_eq!(drained(&batch), (Vec::new(), 0));
+    // Flushed, the thread starts again.
+    assert_eq!(drained(), (Vec::new(), 0));
 }
 
 #[test]
-fn a_record_above_the_maximum_level_is_dropped_and_not_counted() {
-    let batch = Batch::new();
-    assert!(!batch.enabled(Level::ERROR), "a new batch takes nothing");
-    batch.push(warning(1));
-    batch.set_max_level(LevelFilter::WARN);
-    assert!(batch.enabled(Level::WARN) && batch.enabled(Level::ERROR));
-    assert!(!batch.enabled(Level::INFO));
-    batch.push(Record::new(Level::INFO, TARGET, "quiet"));
-    batch.push(warning(2));
-    let (records, lost) = drained(&batch);
+fn a_record_above_the_threads_level_is_dropped_and_not_counted() {
+    assert_eq!(
+        max_level(),
+        LevelFilter::OFF,
+        "a thread starts logging nothing"
+    );
+    assert!(!enabled(Level::ERROR));
+    log(warning(1));
+    set_max_level(LevelFilter::WARN);
+    assert!(enabled(Level::WARN) && enabled(Level::ERROR));
+    assert!(!enabled(Level::INFO));
+    log(Record::new(Level::INFO, TARGET, "quiet"));
+    log(warning(2));
+    let (records, lost) = drained();
     assert_eq!((records.len(), lost), (1, 0));
     assert_eq!(records[0].fields()[0].1, Value::from(2u32));
 }
 
-// Property 3: a ring per writing thread.
+// Property 5: a ring per logging thread.
 
 #[test]
-fn send_batch_gives_each_record_the_source_and_the_base_time() {
+fn flush_gives_each_record_the_source_and_the_base_time() {
     let (mut sender, mut receiver) = channel(8);
-    let batch = open_batch();
-    batch.push(warning(1).with_time(5));
-    batch.push(warning(2).with_time(9).with_source(77));
-    sender.send_batch(&batch, 4, 1000);
+    open();
+    log(warning(1).with_time(5));
+    log(warning(2).with_time(9).with_source(77));
+    sender.flush(4, 1000);
     let got: Vec<_> = receiver
         .try_iter()
         .map(|r| (r.source(), r.time()))
         .collect();
     assert_eq!(got, [(4, 1005), (4, 1009)]);
-    assert!(batch.is_empty());
+    assert_eq!(
+        drained(),
+        (Vec::new(), 0),
+        "the flush took the thread's records"
+    );
 }
 
 #[test]
 fn a_base_time_near_the_end_saturates() {
     let (mut sender, mut receiver) = channel(1);
-    let batch = open_batch();
-    batch.push(warning(1).with_time(5));
-    sender.send_batch(&batch, 0, u64::MAX - 1);
+    open();
+    log(warning(1).with_time(5));
+    sender.flush(0, u64::MAX - 1);
     assert_eq!(receiver.try_recv().unwrap().time(), u64::MAX);
 }
 
@@ -226,10 +238,10 @@ fn a_full_ring_refuses_the_newest_and_counts_it() {
         sender.try_send(warning(3)),
         Err(TrySendError::Full(warning(3)))
     );
-    let batch = open_batch();
-    batch.push(warning(4));
-    batch.push(warning(5));
-    sender.send_batch(&batch, 0, 0);
+    open();
+    log(warning(4));
+    log(warning(5));
+    sender.flush(0, 0);
     assert_eq!(
         receiver.lost(),
         Lost {
@@ -246,14 +258,14 @@ fn a_full_ring_refuses_the_newest_and_counts_it() {
 }
 
 #[test]
-fn a_batch_loss_is_counted_when_the_batch_is_sent() {
+fn a_loss_past_the_capacity_is_counted_at_the_flush() {
     let (mut sender, receiver) = channel(8);
-    let batch = open_batch();
+    open();
     for channel in 0..BATCH_CAPACITY as u32 + 2 {
-        batch.push(warning(channel));
+        log(warning(channel));
     }
     assert_eq!(receiver.lost(), Lost::default());
-    sender.send_batch(&batch, 0, 0);
+    sender.flush(0, 0);
     assert_eq!(
         receiver.lost(),
         Lost {
@@ -300,7 +312,7 @@ fn records_cross_to_another_thread_in_order() {
     assert_eq!(times, (0..1000).collect::<Vec<_>>());
 }
 
-// Property 6: the shared maximum level.
+// Property 4: the shared maximum level.
 
 #[test]
 fn a_max_level_holds_each_level_and_a_clone_shares_it() {
@@ -365,15 +377,15 @@ fn a_single_precision_float_displays_as_written_and_sizes_convert() {
 }
 
 #[test]
-fn a_batch_sent_after_the_receiver_is_gone_is_emptied() {
+fn a_flush_after_the_receiver_is_gone_takes_the_threads_records() {
     let (mut sender, receiver) = channel(1);
     drop(receiver);
-    let batch = open_batch();
-    batch.push(warning(1));
-    batch.push(warning(2));
-    sender.send_batch(&batch, 0, 0);
-    assert!(batch.is_empty());
-    // A later batch is not given the time of what the dead one held.
+    open();
+    log(warning(1));
+    log(warning(2));
+    sender.flush(0, 0);
+    // A later flush does not send what the dead ring's flush took.
+    assert_eq!(drained(), (Vec::new(), 0));
     assert_eq!(
         sender.try_send(warning(3)),
         Err(TrySendError::Disconnected(warning(3)))
@@ -384,11 +396,11 @@ fn a_batch_sent_after_the_receiver_is_gone_is_emptied() {
 fn a_refused_record_counts_once_whatever_its_repeats() {
     let (mut sender, mut receiver) = channel(1);
     sender.try_send(warning(0)).unwrap();
-    let batch = open_batch();
+    open();
     for _ in 0..5 {
-        batch.push(warning(1));
+        log(warning(1));
     }
-    sender.send_batch(&batch, 0, 0);
+    sender.flush(0, 0);
     assert_eq!(
         receiver.lost(),
         Lost {
@@ -404,14 +416,161 @@ fn a_refused_record_counts_once_whatever_its_repeats() {
 }
 
 #[test]
-fn the_ends_and_the_max_level_cross_threads_and_a_batch_is_not_shared() {
+fn the_ends_and_the_max_level_cross_threads() {
     fn send<T: Send>() {}
     fn sync<T: Sync>() {}
     send::<tutti_rt_log::Sender>();
     send::<tutti_rt_log::Receiver>();
-    send::<Batch>();
     send::<MaxLevel>();
     sync::<MaxLevel>();
     send::<Record>();
     sync::<Record>();
+}
+
+// Property 1: the macros.
+
+#[test]
+fn a_macro_logs_at_its_level_with_the_modules_target_and_its_call_site() {
+    open();
+    let line = line!() + 1;
+    tutti_rt_log::warn!(channel = 2u32, gain = 0.5f32, "a sample was not finite");
+    let (records, _) = drained();
+    let [record] = records.as_slice() else {
+        panic!("one record, got {records:?}");
+    };
+    assert_eq!(record.level(), Level::WARN);
+    assert_eq!(record.target(), module_path!());
+    assert_eq!(record.message(), "a sample was not finite");
+    assert_eq!(
+        record.fields(),
+        [("channel", Value::U64(2)), ("gain", Value::F32(0.5))]
+    );
+    assert_eq!(
+        (record.location().file(), record.location().line()),
+        (file!(), line)
+    );
+}
+
+#[test]
+fn each_level_macro_logs_at_its_level_and_a_target_overrides_the_module() {
+    open();
+    tutti_rt_log::error!(target: "my_synth", "e");
+    tutti_rt_log::warn!(target: "my_synth", "w");
+    tutti_rt_log::info!("i");
+    tutti_rt_log::debug!("d",);
+    tutti_rt_log::event!(Level::TRACE, "t");
+    let (records, lost) = drained();
+    assert_eq!(lost, 1, "five distinct records, one past the capacity");
+    let seen: Vec<_> = records
+        .iter()
+        .map(|r| (r.level(), r.target(), r.message()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (Level::ERROR, "my_synth", "e"),
+            (Level::WARN, "my_synth", "w"),
+            (Level::INFO, module_path!(), "i"),
+            (Level::DEBUG, module_path!(), "d"),
+        ]
+    );
+}
+
+#[test]
+fn a_macro_in_a_loop_is_one_record_repeated() {
+    open();
+    for _ in 0..10 {
+        tutti_rt_log::warn!("again");
+    }
+    let (records, _) = drained();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].repeats(), 9);
+}
+
+#[test]
+fn a_macro_above_the_threads_level_evaluates_no_value() {
+    set_max_level(LevelFilter::WARN);
+    let made = std::cell::Cell::new(0);
+    let costly = || {
+        made.set(made.get() + 1);
+        1u32
+    };
+    tutti_rt_log::debug!(value = costly(), "not made");
+    assert_eq!(made.get(), 0, "a record above the level is never made");
+    tutti_rt_log::warn!(value = costly(), "made");
+    assert_eq!(made.get(), 1);
+}
+
+#[test]
+fn each_thread_holds_its_own_records_and_level() {
+    open();
+    tutti_rt_log::info!("on the test thread");
+    std::thread::spawn(|| {
+        assert_eq!(max_level(), LevelFilter::OFF, "a new thread logs nothing");
+        tutti_rt_log::error!("dropped");
+        set_max_level(LevelFilter::TRACE);
+        tutti_rt_log::info!("on the spawned thread");
+        let (records, _) = drained();
+        let messages: Vec<_> = records.iter().map(Record::message).collect();
+        assert_eq!(messages, ["on the spawned thread"]);
+    })
+    .join()
+    .unwrap();
+    let (records, _) = drained();
+    let messages: Vec<_> = records.iter().map(Record::message).collect();
+    assert_eq!(messages, ["on the test thread"]);
+}
+
+/// The macros name every path they use, so a caller without the prelude can call them.
+#[test]
+fn the_macros_build_in_a_module_without_the_prelude() {
+    open();
+    no_prelude::log_every_level();
+    let (records, lost) = drained();
+    assert_eq!((records.len(), lost), (4, 2));
+}
+
+mod no_prelude {
+    #![no_implicit_prelude]
+
+    pub(super) fn log_every_level() {
+        ::tutti_rt_log::error!("e");
+        ::tutti_rt_log::warn!(a = 1u32, "w");
+        ::tutti_rt_log::info!(target: "no_prelude", a = 1u32, b = 2.5f64, "i");
+        ::tutti_rt_log::debug!("d");
+        ::tutti_rt_log::trace!(a = true, "t");
+        ::tutti_rt_log::event!(::tutti_rt_log::Level::WARN, "event");
+    }
+}
+
+#[test]
+fn the_level_expression_is_evaluated_once() {
+    open();
+    let calls = std::cell::Cell::new(0);
+    let level = || {
+        calls.set(calls.get() + 1);
+        Level::WARN
+    };
+    tutti_rt_log::event!(level(), "once");
+    assert_eq!(calls.get(), 1);
+    assert_eq!(drained().0.len(), 1);
+}
+
+#[test]
+fn a_repeat_is_found_by_content() {
+    open();
+    // Two equal strings at two addresses, made into records at one location.
+    let first: &'static str = String::leak(String::from("built at run time"));
+    let second: &'static str = String::leak(String::from("built at run time"));
+    assert!(!std::ptr::eq(first, second));
+    let made = |message: &'static str| Record::new(Level::INFO, TARGET, message);
+    log(made(first));
+    log(made(second));
+    let (records, _) = drained();
+    assert_eq!(
+        records.len(),
+        1,
+        "equal text at another address is a repeat"
+    );
+    assert_eq!(records[0].repeats(), 1);
 }
