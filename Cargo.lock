@@ -412,6 +412,7 @@ dependencies = [
  "rtrb",
  "tracing",
  "tracing-subscriber",
+ "tutti-rt-lock",
  "tutti-rt-metrics",
  "tutti-rt-panic",
  "tutti-rt-scope",

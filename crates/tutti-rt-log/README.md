@@ -67,9 +67,12 @@ assert!(receiver.try_recv().is_err());
    capacity and the records a full ring refused, each once whatever its repeat count, cumulative,
    never reset by reading.
 8. **The control side reads and emits.** `Receiver::try_recv` and `Receiver::try_iter` take records
-   oldest first, as `std::sync::mpsc` does. `emit` sends a record as a `tracing` event on the target
-   `EMIT_TARGET`, with the record's own target, source, time and location as fields. The crate
-   installs no subscriber: the app picks one.
+   oldest first, as `std::sync::mpsc` does. `emit` sends a record as the `tracing` event its level's
+   macro would have sent where the record was made: the record's own target, file and line, its
+   message, its named values as fields, and `source`, `time`, `text` and `repeats` beside them. A
+   subscriber filters it by its target and shows where it was made. The first record of each
+   place in the code makes that place's `tracing` metadata, kept for the life of the process as a
+   macro's is. The crate installs no subscriber: the app picks one.
 9. **A caught panic is a record.** `Record::from_panic` turns the `PanicSite` that
    `tutti-rt-panic`'s hook records into an error record with the panic's location and message.
 
