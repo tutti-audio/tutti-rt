@@ -1,0 +1,120 @@
+//! The audio side allocates and frees nothing: making a record, pushing it into a batch, sending
+//! the batch, sending one record, refusing one, and reading the gate. The binary installs an
+//! allocator that counts the allocations and frees a thread makes while its own window is open, so
+//! tests that run at once on other threads do not count.
+
+#![cfg(not(loom))]
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use tracing::Level;
+use tracing::level_filters::LevelFilter;
+use tutti_rt_log::{BATCH_CAPACITY, Batch, Gate, Record, Value, channel};
+
+thread_local! {
+    /// Whether this thread's window is open. Const-initialised: reading it allocates nothing.
+    static WINDOW: Cell<bool> = const { Cell::new(false) };
+    /// The allocations and frees this thread made while its window was open.
+    static COUNTED: Cell<usize> = const { Cell::new(0) };
+}
+
+fn record() {
+    // `try_with`: a thread that is tearing down has no cells, and allocates outside any window.
+    if WINDOW.try_with(Cell::get).unwrap_or(false) {
+        let _ = COUNTED.try_with(|counted| counted.set(counted.get() + 1));
+    }
+}
+
+struct Counting;
+
+// SAFETY: every method forwards to `System` unchanged; the counting touches only statics and a
+// const-initialised thread local, which allocate nothing.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        record();
+        // SAFETY: the caller's obligations for `alloc` are `System`'s.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        record();
+        // SAFETY: the caller's obligations for `dealloc` are `System`'s.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        record();
+        // SAFETY: the caller's obligations for `alloc_zeroed` are `System`'s.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        record();
+        // SAFETY: the caller's obligations for `realloc` are `System`'s.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOC: Counting = Counting;
+
+/// The allocations and frees `work` makes on this thread.
+fn counted(work: impl FnOnce()) -> usize {
+    COUNTED.with(|counted| counted.set(0));
+    WINDOW.with(|window| window.set(true));
+    work();
+    WINDOW.with(|window| window.set(false));
+    COUNTED.with(Cell::get)
+}
+
+#[test]
+fn the_audio_side_allocates_and_frees_nothing() {
+    let gate = Gate::new(LevelFilter::TRACE);
+    let (mut writer, reader) = channel(2);
+    let batch = Batch::new();
+    let made = counted(|| {
+        batch.set_max_level(gate.get());
+        for channel in 0..=BATCH_CAPACITY as u32 {
+            batch.push(
+                Record::new(Level::WARN, "tests::realtime", "not finite")
+                    .with_fields([("channel", Value::from(channel))])
+                    .with_text("copied"),
+            );
+        }
+        // The ring holds two of the four: two are refused, and one more after.
+        writer.send_batch(&batch, 1, 0);
+        let refused = writer.try_send(Record::new(Level::ERROR, "tests::realtime", "full"));
+        assert!(refused.is_err());
+    });
+    assert_eq!(made, 0, "the audio side allocated or freed");
+    assert_eq!(reader.lost().ring_full, 3);
+    assert_eq!(reader.lost().batch_full, 1);
+}
+
+/// The counter sees an allocation made in the window: a passing test above is not a blind one.
+#[test]
+fn the_window_counts_an_allocation() {
+    let made = counted(|| drop(std::hint::black_box(Box::new(1u8))));
+    assert_eq!(made, 2);
+}
+
+/// A writer or a gate dropped inside a realtime scope panics in a debug build: the drop may free.
+#[cfg(debug_assertions)]
+#[test]
+fn dropping_a_writer_or_a_gate_inside_a_realtime_scope_panics() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use tutti_rt_scope::RealtimeScope;
+
+    fn dropped_inside_a_scope_panics<T>(value: T) -> bool {
+        catch_unwind(AssertUnwindSafe(|| {
+            let _scope = RealtimeScope::enter();
+            drop(value);
+        }))
+        .is_err()
+    }
+
+    let (writer, _reader) = channel(1);
+    assert!(dropped_inside_a_scope_panics(writer));
+    let gate = Gate::new(LevelFilter::OFF);
+    assert!(dropped_inside_a_scope_panics(gate.clone()));
+}

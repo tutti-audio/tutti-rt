@@ -173,8 +173,8 @@ pub struct PanicSite {
 }
 
 impl PanicSite {
-    /// The most bytes of a panic's message a site keeps: 96, the text capacity of the
-    /// graph's real-time log record, which a site's message is copied into whole.
+    /// The most bytes of a panic's message a site keeps: 96, the text capacity of a
+    /// `tutti-rt-log` record, which a site's message is copied into whole.
     pub const MESSAGE_CAPACITY: usize = 96;
 
     fn new(file: &'static str, line: u32, column: u32, text: &str) -> Self {

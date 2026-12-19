@@ -13,10 +13,11 @@ The **audio thread** is the thread a sound driver calls to fill each buffer. It 
 - `tutti-rt-metrics` to get a measurement out of the audio thread.
 - The `atomic` crate's `Atomic<T>` to set a mode the audio thread reads: a `#[repr(u8)]` enum with `bytemuck::NoUninit`, with `const { assert!(Atomic::<T>::is_lock_free()) }` where `T` is generic.
 - `tutti-rt-slot` to move an object into the audio thread, swap it and get it back.
+- `tutti-rt-log` to log from the audio thread.
 
 ## Scope
 
-tutti-rt holds the primitives that code on an audio thread is built from: scopes, locks, slots, sequence locks, wake-ups, readings, panic guards, request flags and the main-thread marker. It has no audio data, no units and no DSP: a crate here does not know what a sample, a rate or a frequency is.
+tutti-rt holds the primitives that code on an audio thread is built from: scopes, locks, slots, sequence locks, wake-ups, readings, logs, panic guards, request flags and the main-thread marker. It has no audio data, no units and no DSP: a crate here does not know what a sample, a rate or a frequency is.
 
 Quantities go to [tutti-units](https://github.com/tutti-audio/tutti-units), views of audio data to [tutti-buffers](https://github.com/tutti-audio/tutti-buffers), algorithms to [tutti-dsp](https://github.com/tutti-audio/tutti-dsp), and MIDI to [tutti-midi-spec](https://github.com/tutti-audio/tutti-midi-spec), [tutti-midi-platform](https://github.com/tutti-audio/tutti-midi-platform) and [tutti-midi](https://github.com/tutti-audio/tutti-midi).
 
@@ -31,6 +32,7 @@ tutti-rt is the bottom of the stack: it depends on no other tutti repository, an
 | [`tutti-rt-slot`](crates/tutti-rt-slot) | One owned value sent to the audio thread, replaced and recalled, without a lock. |
 | [`tutti-rt-notify`](crates/tutti-rt-notify) | `Notifiers`: the audio thread notifies, and an async task wakes, with no `Waker` ever called on the audio thread. |
 | [`tutti-rt-metrics`](crates/tutti-rt-metrics) | `Gauge`, `Counter`, `SharedCounter`, `Count`: readings the audio thread writes and any thread reads. |
+| [`tutti-rt-log`](crates/tutti-rt-log) | `Record`, `Batch`, `channel` and `Gate`: fixed-size log records made on the audio thread, carried through a ring that counts what it drops, and emitted through `tracing` on the control side. |
 | [`tutti-rt-panic`](crates/tutti-rt-panic) | `PanicCounter` and `Fuse`: run a callback from C or the OS so a panic never unwinds across the boundary. |
 | [`tutti-rt-request-flags`](crates/tutti-rt-request-flags) | `AtomicRequestFlags`: requests raised on any thread, taken all at once on one. |
 | [`tutti-rt-main-thread`](crates/tutti-rt-main-thread) | `MainThreadMarker`: a `!Send` proof that the holder is on the process's main thread, made only where the OS says so. |
