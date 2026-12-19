@@ -11,7 +11,7 @@ use tutti_rt_scope::ControlDrop;
 ///
 /// A record counts once however many [repeats](Record::repeats) it carries. Each total only grows
 /// and is exact when read, but the two are read one after the other, so a pair read while the
-/// writer counts may come from two moments.
+/// sender counts may come from two moments.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Lost {
     /// Distinct records a [`Batch`] held no slot for.
@@ -45,28 +45,28 @@ impl Count for Lost {
     }
 }
 
-/// A ring of `capacity` records: the [`Writer`] for the thread that logs and the [`Reader`] for the
+/// A ring of `capacity` records: the [`Sender`] for the thread that logs and the [`Receiver`] for the
 /// thread that reads. Allocates the ring; the two ends then never allocate, lock or wait.
 ///
 /// ```
 /// use tracing::Level;
 /// use tutti_rt_log::{Record, channel};
 ///
-/// let (mut writer, mut reader) = tutti_rt_log::channel(64);
-/// writer.try_send(Record::new(Level::INFO, "app", "started")).unwrap();
-/// assert_eq!(reader.try_recv().unwrap().message(), "started");
+/// let (mut sender, mut receiver) = tutti_rt_log::channel(64);
+/// sender.try_send(Record::new(Level::INFO, "app", "started")).unwrap();
+/// assert_eq!(receiver.try_recv().unwrap().message(), "started");
 /// ```
 #[must_use]
-pub fn channel(capacity: usize) -> (Writer, Reader) {
+pub fn channel(capacity: usize) -> (Sender, Receiver) {
     let (ring, records) = rtrb::RingBuffer::new(capacity);
     let (counting, lost) = counter();
     (
-        Writer {
+        Sender {
             ring,
             lost: counting,
             _control: ControlDrop::new(),
         },
-        Reader {
+        Receiver {
             ring: records,
             lost,
         },
@@ -76,23 +76,23 @@ pub fn channel(capacity: usize) -> (Writer, Reader) {
 /// The end of a [`channel`] a thread logs into. It never allocates, locks or waits: a record it has
 /// no room for is counted in [`Lost::ring_full`] and given back.
 ///
-/// Dropping the writer may free the ring and the count, so drop it on the control side: in a debug
+/// Dropping the sender may free the ring and the count, so drop it on the control side: in a debug
 /// build, dropping it inside a [`RealtimeScope`](tutti_rt_scope::RealtimeScope) panics.
 #[derive(Debug)]
-pub struct Writer {
+pub struct Sender {
     ring: rtrb::Producer<Record>,
     lost: CounterWriter<Lost>,
-    _control: ControlDrop<Writer>,
+    _control: ControlDrop<Sender>,
 }
 
-impl Writer {
-    /// Sends `record` to the reader.
+impl Sender {
+    /// Sends `record` to the receiver.
     ///
     /// # Errors
     ///
     /// [`TrySendError::Full`] with the record when the ring has no room, counted in
     /// [`Lost::ring_full`] when it is refused (a record sent again and refused again counts again),
-    /// and [`TrySendError::Disconnected`] with the record when the reader is gone, which nothing
+    /// and [`TrySendError::Disconnected`] with the record when the receiver is gone, which nothing
     /// counts: no one is left to read a count.
     #[expect(
         clippy::result_large_err,
@@ -114,11 +114,11 @@ impl Writer {
     }
 
     /// Moves every record `batch` holds into the ring, in order, each with `source` and with
-    /// `stamp` added to its own stamp (saturating), and empties the batch. A record the ring has no
+    /// `time` added to its own time (saturating), and empties the batch. A record the ring has no
     /// room for is counted in [`Lost::ring_full`], and the records the batch lost in
     /// [`Lost::batch_full`]. Takes at most [`BATCH_CAPACITY`](crate::BATCH_CAPACITY) steps of the
-    /// ring. The batch is emptied whether or not the reader is still there to read what it held.
-    pub fn send_batch(&mut self, batch: &Batch, source: u64, stamp: u64) {
+    /// ring. The batch is emptied whether or not the receiver is still there to read what it held.
+    pub fn send_batch(&mut self, batch: &Batch, source: u64, time: u64) {
         if batch.is_empty() {
             return;
         }
@@ -127,7 +127,7 @@ impl Writer {
         let batch_full = batch.drain(|record| {
             let record = record
                 .with_source(source)
-                .with_stamp(stamp.saturating_add(record.stamp()));
+                .with_time(time.saturating_add(record.time()));
             if ring.push(record).is_err() {
                 ring_full += 1;
             }
@@ -140,7 +140,7 @@ impl Writer {
         }
     }
 
-    /// Whether the reader is gone.
+    /// Whether the receiver is gone.
     #[must_use]
     pub fn is_disconnected(&self) -> bool {
         self.ring.is_abandoned()
@@ -149,18 +149,18 @@ impl Writer {
 
 /// The end of a [`channel`] the control side reads, oldest record first.
 #[derive(Debug)]
-pub struct Reader {
+pub struct Receiver {
     ring: rtrb::Consumer<Record>,
     lost: Counter<Lost>,
 }
 
-impl Reader {
+impl Receiver {
     /// The oldest record, if there is one.
     ///
     /// # Errors
     ///
     /// [`TryRecvError::Empty`] when the ring holds no record, and [`TryRecvError::Disconnected`]
-    /// when it holds none and the writer is gone, so none will come.
+    /// when it holds none and the sender is gone, so none will come.
     pub fn try_recv(&mut self) -> Result<Record, TryRecvError> {
         if let Ok(record) = self.ring.pop() {
             return Ok(record);
@@ -168,15 +168,15 @@ impl Reader {
         if !self.ring.is_abandoned() {
             return Err(TryRecvError::Empty);
         }
-        // The writer may have sent a last record between the first pop and the check: rtrb's ring
-        // is abandoned only once its writer is dropped, after the writer's last push.
+        // The sender may have sent a last record between the first pop and the check: rtrb's ring
+        // is abandoned only once its sender is dropped, after the sender's last push.
         self.ring.pop().map_err(|_| TryRecvError::Disconnected)
     }
 
     /// An iterator over the records the ring holds now, oldest first. It ends when the ring is
-    /// empty, whether or not the writer is gone: [`try_recv`](Self::try_recv) tells the two apart.
+    /// empty, whether or not the sender is gone: [`try_recv`](Self::try_recv) tells the two apart.
     pub fn try_iter(&mut self) -> TryIter<'_> {
-        TryIter { reader: self }
+        TryIter { receiver: self }
     }
 
     /// The records the log could not carry, so far.
@@ -186,16 +186,16 @@ impl Reader {
     }
 }
 
-/// The iterator of [`Reader::try_iter`].
+/// The iterator of [`Receiver::try_iter`].
 #[derive(Debug)]
 pub struct TryIter<'a> {
-    reader: &'a mut Reader,
+    receiver: &'a mut Receiver,
 }
 
 impl Iterator for TryIter<'_> {
     type Item = Record;
 
     fn next(&mut self) -> Option<Record> {
-        self.reader.try_recv().ok()
+        self.receiver.try_recv().ok()
     }
 }

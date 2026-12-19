@@ -67,7 +67,7 @@ fn a_record_is_one_event_at_its_level_with_its_parts_as_fields() {
         Record::new(level, "tests::emit", "a sample was not finite")
             .with_fields([("channel", Value::from(3u8))])
             .with_source(7)
-            .with_stamp(480)
+            .with_time(480)
     });
     tracing::subscriber::with_default(subscriber, || records.iter().for_each(emit));
     let seen = recorder.0.lock().unwrap();
@@ -77,7 +77,7 @@ fn a_record_is_one_event_at_its_level_with_its_parts_as_fields() {
     assert_eq!(first.target, EMIT_TARGET);
     assert_eq!(field(first, "target"), "tests::emit");
     assert_eq!(field(first, "source"), "7");
-    assert_eq!(field(first, "stamp"), "480");
+    assert_eq!(field(first, "time"), "480");
     let location = records[0].location();
     assert_eq!(location.file(), file!());
     assert_eq!(

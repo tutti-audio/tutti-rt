@@ -143,7 +143,7 @@ impl fmt::Display for Location {
 ///
 /// A record holds a [`Level`], a target and a message (`&'static str`s, written where the record is
 /// made, never formatted), the [`Location`] it was made at, up to [`MAX_FIELDS`] named [`Value`]s,
-/// up to [`TEXT_CAPACITY`] bytes of copied text, a source and a stamp (two numbers the writer
+/// up to [`TEXT_CAPACITY`] bytes of copied text, a source and a time (two numbers the sender
 /// chooses, such as who logged it and when on its clock) and how many more times it was logged in
 /// the same [`Batch`](crate::Batch). It holds no pointer but its `&'static str`s.
 ///
@@ -153,7 +153,7 @@ impl fmt::Display for Location {
 ///
 /// let record = Record::new(Level::WARN, "my_app::filter", "a sample was not finite")
 ///     .with_fields([("channel", Value::from(1u32)), ("gain", Value::from(0.5f32))])
-///     .with_stamp(480);
+///     .with_time(480);
 /// assert_eq!(record.fields()[0], ("channel", Value::U64(1)));
 /// assert_eq!(record.location().file(), file!());
 /// ```
@@ -169,13 +169,13 @@ pub struct Record {
     /// The bytes of `text` in use, or `None` for a record with no text.
     text_len: Option<u8>,
     source: u64,
-    stamp: u64,
+    time: u64,
     repeats: u32,
 }
 
 impl Record {
     /// A record of `level` for `target` with `message`, made at the caller's location, with no
-    /// fields and no text, and a source and stamp of 0.
+    /// fields and no text, and a source and time of 0.
     #[must_use]
     #[track_caller]
     pub fn new(level: Level, target: &'static str, message: &'static str) -> Self {
@@ -189,7 +189,7 @@ impl Record {
             text: [0; TEXT_CAPACITY],
             text_len: None,
             source: 0,
-            stamp: 0,
+            time: 0,
             repeats: 0,
         }
     }
@@ -246,17 +246,17 @@ impl Record {
         self
     }
 
-    /// This record with `source`: who logged it, as the writer numbers its sources.
+    /// This record with `source`: who logged it, as the sender numbers its sources.
     #[must_use]
     pub const fn with_source(mut self, source: u64) -> Self {
         self.source = source;
         self
     }
 
-    /// This record with `stamp`: when it was logged, on the writer's clock and in its unit.
+    /// This record with `time`: when it was logged, on the sender's clock and in its unit.
     #[must_use]
-    pub const fn with_stamp(mut self, stamp: u64) -> Self {
-        self.stamp = stamp;
+    pub const fn with_time(mut self, time: u64) -> Self {
+        self.time = time;
         self
     }
 
@@ -299,16 +299,16 @@ impl Record {
         core::str::from_utf8(&self.text[..len]).ok()
     }
 
-    /// Who logged it, as the writer numbers its sources.
+    /// Who logged it, as the sender numbers its sources.
     #[must_use]
     pub const fn source(&self) -> u64 {
         self.source
     }
 
-    /// When it was logged, on the writer's clock.
+    /// When it was logged, on the sender's clock.
     #[must_use]
-    pub const fn stamp(&self) -> u64 {
-        self.stamp
+    pub const fn time(&self) -> u64 {
+        self.time
     }
 
     /// How many more times the same record was logged in its batch.

@@ -1,4 +1,4 @@
-//! [`Gate`], the most verbose level a log takes, set on one thread and read on another.
+//! [`MaxLevel`], the most verbose level a log takes, set on one thread and read on another.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -16,12 +16,12 @@ use tutti_rt_scope::ControlDrop;
 /// Dropping the last clone frees the level, so drop every clone on the control side: in a debug
 /// build, dropping one inside a [`RealtimeScope`](tutti_rt_scope::RealtimeScope) panics.
 #[derive(Debug)]
-pub struct Gate {
+pub struct MaxLevel {
     level: Arc<AtomicU8>,
-    _control: ControlDrop<Gate>,
+    _control: ControlDrop<MaxLevel>,
 }
 
-impl Clone for Gate {
+impl Clone for MaxLevel {
     fn clone(&self) -> Self {
         Self {
             level: Arc::clone(&self.level),
@@ -30,8 +30,8 @@ impl Clone for Gate {
     }
 }
 
-impl Gate {
-    /// A gate at `max_level`. Allocates.
+impl MaxLevel {
+    /// A shared level at `max_level`. Allocates.
     #[must_use]
     pub fn new(max_level: LevelFilter) -> Self {
         Self {

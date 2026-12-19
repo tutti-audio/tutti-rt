@@ -1,5 +1,5 @@
 //! The audio side allocates and frees nothing: making a record, pushing it into a batch, sending
-//! the batch, sending one record, refusing one, and reading the gate. The binary installs an
+//! the batch, sending one record, refusing one, and reading the shared level. The binary installs an
 //! allocator that counts the allocations and frees a thread makes while its own window is open, so
 //! tests that run at once on other threads do not count.
 
@@ -9,7 +9,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use tracing::Level;
 use tracing::level_filters::LevelFilter;
-use tutti_rt_log::{BATCH_CAPACITY, Batch, Gate, Record, Value, channel};
+use tutti_rt_log::{BATCH_CAPACITY, Batch, MaxLevel, Record, Value, channel};
 
 thread_local! {
     /// Whether this thread's window is open. Const-initialised: reading it allocates nothing.
@@ -69,11 +69,11 @@ fn counted(work: impl FnOnce()) -> usize {
 
 #[test]
 fn the_audio_side_allocates_and_frees_nothing() {
-    let gate = Gate::new(LevelFilter::TRACE);
-    let (mut writer, reader) = channel(2);
+    let max_level = MaxLevel::new(LevelFilter::TRACE);
+    let (mut sender, receiver) = channel(2);
     let batch = Batch::new();
     let made = counted(|| {
-        batch.set_max_level(gate.get());
+        batch.set_max_level(max_level.get());
         for channel in 0..=BATCH_CAPACITY as u32 {
             batch.push(
                 Record::new(Level::WARN, "tests::realtime", "not finite")
@@ -82,13 +82,13 @@ fn the_audio_side_allocates_and_frees_nothing() {
             );
         }
         // The ring holds two of the four: two are refused, and one more after.
-        writer.send_batch(&batch, 1, 0);
-        let refused = writer.try_send(Record::new(Level::ERROR, "tests::realtime", "full"));
+        sender.send_batch(&batch, 1, 0);
+        let refused = sender.try_send(Record::new(Level::ERROR, "tests::realtime", "full"));
         assert!(refused.is_err());
     });
     assert_eq!(made, 0, "the audio side allocated or freed");
-    assert_eq!(reader.lost().ring_full, 3);
-    assert_eq!(reader.lost().batch_full, 1);
+    assert_eq!(receiver.lost().ring_full, 3);
+    assert_eq!(receiver.lost().batch_full, 1);
 }
 
 /// The counter sees an allocation made in the window: a passing test above is not a blind one.
@@ -98,10 +98,10 @@ fn the_window_counts_an_allocation() {
     assert_eq!(made, 2);
 }
 
-/// A writer or a gate dropped inside a realtime scope panics in a debug build: the drop may free.
+/// A sender or a `MaxLevel` dropped inside a realtime scope panics in a debug build: the drop may free.
 #[cfg(debug_assertions)]
 #[test]
-fn dropping_a_writer_or_a_gate_inside_a_realtime_scope_panics() {
+fn dropping_a_sender_or_a_max_level_inside_a_realtime_scope_panics() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use tutti_rt_scope::RealtimeScope;
 
@@ -113,8 +113,8 @@ fn dropping_a_writer_or_a_gate_inside_a_realtime_scope_panics() {
         .is_err()
     }
 
-    let (writer, _reader) = channel(1);
-    assert!(dropped_inside_a_scope_panics(writer));
-    let gate = Gate::new(LevelFilter::OFF);
-    assert!(dropped_inside_a_scope_panics(gate.clone()));
+    let (sender, _receiver) = channel(1);
+    assert!(dropped_inside_a_scope_panics(sender));
+    let max_level = MaxLevel::new(LevelFilter::OFF);
+    assert!(dropped_inside_a_scope_panics(max_level.clone()));
 }

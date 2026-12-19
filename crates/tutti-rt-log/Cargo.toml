@@ -3,7 +3,7 @@ name = "tutti-rt-log"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Logging from an audio thread: fixed-size records collected per call, a ring per thread that drops and counts when full, and a control-side reader that emits through tracing"
+description = "Logging from an audio thread: fixed-size records collected per call, a ring per thread that drops and counts when full, and a control-side receiver that emits through tracing"
 license.workspace = true
 repository.workspace = true
 exclude.workspace = true
@@ -17,17 +17,17 @@ workspace = true
 [dependencies]
 # The single-producer single-consumer ring each writing thread owns.
 rtrb = "0.3.6"
-# `Level` and `LevelFilter`, which a record and the gate use, and the events `emit` sends.
+# `Level` and `LevelFilter`, which a record and `MaxLevel` use, and the events `emit` sends.
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 # `Count` and the counter of the records the log could not carry.
 tutti-rt-metrics = { version = "0.1.0", path = "../tutti-rt-metrics" }
 # `PanicSite`, which `Record::from_panic` turns into a record.
 tutti-rt-panic = { version = "0.1.0", path = "../tutti-rt-panic" }
-# `ControlDrop`, which makes a `Writer` or a `Gate` dropped inside an audio block a debug-build panic.
+# `ControlDrop`, which makes a `Sender` or a `MaxLevel` dropped inside an audio block a debug-build panic.
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
 
 [dev-dependencies]
-# `RealtimeScope`, inside which a dropped writer or gate panics in a debug build.
+# `RealtimeScope`, inside which a dropped sender or `MaxLevel` panics in a debug build.
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
 # The subscriber the emit tests record events with.
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "registry"] }

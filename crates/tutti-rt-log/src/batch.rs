@@ -9,7 +9,7 @@ use tracing::level_filters::LevelFilter;
 pub const BATCH_CAPACITY: usize = 4;
 
 /// The records one call logs, held until its caller moves them into a ring with
-/// [`Writer::send_batch`](crate::Writer::send_batch).
+/// [`Sender::send_batch`](crate::Sender::send_batch).
 ///
 /// A batch takes records through `&self`, so code that holds only a shared reference can log. It
 /// holds [`BATCH_CAPACITY`] distinct records: a record [repeated](Record::repeats) adds to the count
@@ -18,7 +18,7 @@ pub const BATCH_CAPACITY: usize = 4;
 /// level is set. Every call takes a bounded number of steps and allocates nothing.
 ///
 /// Send or [drain](Self::drain) a batch after every call it collects: records left in it are sent
-/// with the next call's source and stamp.
+/// with the next call's source and time.
 ///
 /// A batch is `Send` but not `Sync`: one thread fills it.
 ///
@@ -50,7 +50,7 @@ impl Batch {
         }
     }
 
-    /// Sets the most verbose level the batch takes, as a [`Gate`](crate::Gate) reads it once per
+    /// Sets the most verbose level the batch takes, as a [`MaxLevel`](crate::MaxLevel) reads it once per
     /// block.
     pub fn set_max_level(&self, max_level: LevelFilter) {
         self.max_level.set(max_level);

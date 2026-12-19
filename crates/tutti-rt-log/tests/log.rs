@@ -5,7 +5,7 @@
 use std::sync::mpsc::{TryRecvError, TrySendError};
 use tracing::Level;
 use tracing::level_filters::LevelFilter;
-use tutti_rt_log::{BATCH_CAPACITY, Batch, Gate, Lost, Record, TEXT_CAPACITY, Value, channel};
+use tutti_rt_log::{BATCH_CAPACITY, Batch, Lost, MaxLevel, Record, TEXT_CAPACITY, Value, channel};
 
 const TARGET: &str = "tests::log";
 static NOT_FINITE: &str = "a sample was not finite";
@@ -42,7 +42,7 @@ fn a_record_keeps_what_it_was_made_with_and_where() {
             ("gain", Value::from(-0.5f64)),
         ])
         .with_source(3)
-        .with_stamp(99);
+        .with_time(99);
     assert_eq!(record.level(), Level::INFO);
     assert_eq!((record.target(), record.message()), (TARGET, "started"));
     assert_eq!(
@@ -54,7 +54,7 @@ fn a_record_keeps_what_it_was_made_with_and_where() {
         [("rate", Value::U64(48_000)), ("gain", Value::F64(-0.5))]
     );
     assert_eq!(
-        (record.source(), record.stamp(), record.repeats()),
+        (record.source(), record.time(), record.repeats()),
         (3, 99, 0)
     );
     assert_eq!(record.text(), None);
@@ -194,47 +194,50 @@ fn a_record_above_the_maximum_level_is_dropped_and_not_counted() {
 // Property 3: a ring per writing thread.
 
 #[test]
-fn send_batch_gives_each_record_the_source_and_the_base_stamp() {
-    let (mut writer, mut reader) = channel(8);
+fn send_batch_gives_each_record_the_source_and_the_base_time() {
+    let (mut sender, mut receiver) = channel(8);
     let batch = open_batch();
-    batch.push(warning(1).with_stamp(5));
-    batch.push(warning(2).with_stamp(9).with_source(77));
-    writer.send_batch(&batch, 4, 1000);
-    let got: Vec<_> = reader.try_iter().map(|r| (r.source(), r.stamp())).collect();
+    batch.push(warning(1).with_time(5));
+    batch.push(warning(2).with_time(9).with_source(77));
+    sender.send_batch(&batch, 4, 1000);
+    let got: Vec<_> = receiver
+        .try_iter()
+        .map(|r| (r.source(), r.time()))
+        .collect();
     assert_eq!(got, [(4, 1005), (4, 1009)]);
     assert!(batch.is_empty());
 }
 
 #[test]
-fn a_base_stamp_near_the_end_saturates() {
-    let (mut writer, mut reader) = channel(1);
+fn a_base_time_near_the_end_saturates() {
+    let (mut sender, mut receiver) = channel(1);
     let batch = open_batch();
-    batch.push(warning(1).with_stamp(5));
-    writer.send_batch(&batch, 0, u64::MAX - 1);
-    assert_eq!(reader.try_recv().unwrap().stamp(), u64::MAX);
+    batch.push(warning(1).with_time(5));
+    sender.send_batch(&batch, 0, u64::MAX - 1);
+    assert_eq!(receiver.try_recv().unwrap().time(), u64::MAX);
 }
 
 #[test]
 fn a_full_ring_refuses_the_newest_and_counts_it() {
-    let (mut writer, mut reader) = channel(2);
-    writer.try_send(warning(1)).unwrap();
-    writer.try_send(warning(2)).unwrap();
+    let (mut sender, mut receiver) = channel(2);
+    sender.try_send(warning(1)).unwrap();
+    sender.try_send(warning(2)).unwrap();
     assert_eq!(
-        writer.try_send(warning(3)),
+        sender.try_send(warning(3)),
         Err(TrySendError::Full(warning(3)))
     );
     let batch = open_batch();
     batch.push(warning(4));
     batch.push(warning(5));
-    writer.send_batch(&batch, 0, 0);
+    sender.send_batch(&batch, 0, 0);
     assert_eq!(
-        reader.lost(),
+        receiver.lost(),
         Lost {
             batch_full: 0,
             ring_full: 3
         }
     );
-    let kept: Vec<_> = reader.try_iter().map(|r| r.fields()[0].1).collect();
+    let kept: Vec<_> = receiver.try_iter().map(|r| r.fields()[0].1).collect();
     assert_eq!(
         kept,
         [Value::from(1u32), Value::from(2u32)],
@@ -244,65 +247,65 @@ fn a_full_ring_refuses_the_newest_and_counts_it() {
 
 #[test]
 fn a_batch_loss_is_counted_when_the_batch_is_sent() {
-    let (mut writer, reader) = channel(8);
+    let (mut sender, receiver) = channel(8);
     let batch = open_batch();
     for channel in 0..BATCH_CAPACITY as u32 + 2 {
         batch.push(warning(channel));
     }
-    assert_eq!(reader.lost(), Lost::default());
-    writer.send_batch(&batch, 0, 0);
+    assert_eq!(receiver.lost(), Lost::default());
+    sender.send_batch(&batch, 0, 0);
     assert_eq!(
-        reader.lost(),
+        receiver.lost(),
         Lost {
             batch_full: 2,
             ring_full: 0
         }
     );
     // Reading does not reset it.
-    assert_eq!(reader.lost().batch_full, 2);
+    assert_eq!(receiver.lost().batch_full, 2);
 }
 
 #[test]
-fn the_reader_sees_the_writer_go_only_after_its_last_record() {
-    let (mut writer, mut reader) = channel(4);
-    assert_eq!(reader.try_recv(), Err(TryRecvError::Empty));
-    writer.try_send(warning(1)).unwrap();
-    drop(writer);
-    assert!(reader.try_recv().is_ok());
-    assert_eq!(reader.try_recv(), Err(TryRecvError::Disconnected));
+fn the_receiver_sees_the_sender_go_only_after_its_last_record() {
+    let (mut sender, mut receiver) = channel(4);
+    assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
+    sender.try_send(warning(1)).unwrap();
+    drop(sender);
+    assert!(receiver.try_recv().is_ok());
+    assert_eq!(receiver.try_recv(), Err(TryRecvError::Disconnected));
 }
 
 #[test]
-fn the_writer_gives_a_record_back_once_the_reader_is_gone() {
-    let (mut writer, reader) = channel(4);
-    drop(reader);
-    assert!(writer.is_disconnected());
+fn the_sender_gives_a_record_back_once_the_receiver_is_gone() {
+    let (mut sender, receiver) = channel(4);
+    drop(receiver);
+    assert!(sender.is_disconnected());
     assert_eq!(
-        writer.try_send(warning(1)),
+        sender.try_send(warning(1)),
         Err(TrySendError::Disconnected(warning(1)))
     );
 }
 
 #[test]
 fn records_cross_to_another_thread_in_order() {
-    let (mut writer, mut reader) = channel(1024);
+    let (mut sender, mut receiver) = channel(1024);
     std::thread::spawn(move || {
-        for stamp in 0..1000 {
-            writer.try_send(warning(0).with_stamp(stamp)).unwrap();
+        for time in 0..1000 {
+            sender.try_send(warning(0).with_time(time)).unwrap();
         }
     })
     .join()
     .unwrap();
-    let stamps: Vec<_> = reader.try_iter().map(|r| r.stamp()).collect();
-    assert_eq!(stamps, (0..1000).collect::<Vec<_>>());
+    let times: Vec<_> = receiver.try_iter().map(|r| r.time()).collect();
+    assert_eq!(times, (0..1000).collect::<Vec<_>>());
 }
 
-// Property 6: the gate.
+// Property 6: the shared maximum level.
 
 #[test]
-fn a_gate_holds_each_level_and_a_clone_shares_it() {
-    let gate = Gate::new(LevelFilter::OFF);
-    let shared = gate.clone();
+fn a_max_level_holds_each_level_and_a_clone_shares_it() {
+    let max_level = MaxLevel::new(LevelFilter::OFF);
+    let shared = max_level.clone();
     for level in [
         LevelFilter::OFF,
         LevelFilter::ERROR,
@@ -311,29 +314,29 @@ fn a_gate_holds_each_level_and_a_clone_shares_it() {
         LevelFilter::DEBUG,
         LevelFilter::TRACE,
     ] {
-        gate.set(level);
+        max_level.set(level);
         assert_eq!(shared.get(), level);
     }
 }
 
-/// A writer that sends its last record and goes while the reader is polling: the reader gets the
-/// record before it is told the writer is gone, however the two threads meet.
+/// A sender that sends its last record and goes while the receiver is polling: the receiver gets the
+/// record before it is told the sender is gone, however the two threads meet.
 #[test]
-fn a_last_record_sent_while_the_reader_polls_is_never_lost() {
+fn a_last_record_sent_while_the_receiver_polls_is_never_lost() {
     for _ in 0..2000 {
-        let (mut writer, mut reader) = channel(1);
-        let sender = std::thread::spawn(move || {
-            writer.try_send(warning(1)).unwrap();
+        let (mut sender, mut receiver) = channel(1);
+        let sending = std::thread::spawn(move || {
+            sender.try_send(warning(1)).unwrap();
         });
         let mut got = 0;
         loop {
-            match reader.try_recv() {
+            match receiver.try_recv() {
                 Ok(_) => got += 1,
                 Err(TryRecvError::Empty) => std::hint::spin_loop(),
                 Err(TryRecvError::Disconnected) => break,
             }
         }
-        sender.join().unwrap();
+        sending.join().unwrap();
         assert_eq!(got, 1, "the last record was lost");
     }
 }
@@ -362,53 +365,53 @@ fn a_single_precision_float_displays_as_written_and_sizes_convert() {
 }
 
 #[test]
-fn a_batch_sent_after_the_reader_is_gone_is_emptied() {
-    let (mut writer, reader) = channel(1);
-    drop(reader);
+fn a_batch_sent_after_the_receiver_is_gone_is_emptied() {
+    let (mut sender, receiver) = channel(1);
+    drop(receiver);
     let batch = open_batch();
     batch.push(warning(1));
     batch.push(warning(2));
-    writer.send_batch(&batch, 0, 0);
+    sender.send_batch(&batch, 0, 0);
     assert!(batch.is_empty());
-    // A later batch is not stamped with what the dead one held.
+    // A later batch is not given the time of what the dead one held.
     assert_eq!(
-        writer.try_send(warning(3)),
+        sender.try_send(warning(3)),
         Err(TrySendError::Disconnected(warning(3)))
     );
 }
 
 #[test]
 fn a_refused_record_counts_once_whatever_its_repeats() {
-    let (mut writer, mut reader) = channel(1);
-    writer.try_send(warning(0)).unwrap();
+    let (mut sender, mut receiver) = channel(1);
+    sender.try_send(warning(0)).unwrap();
     let batch = open_batch();
     for _ in 0..5 {
         batch.push(warning(1));
     }
-    writer.send_batch(&batch, 0, 0);
+    sender.send_batch(&batch, 0, 0);
     assert_eq!(
-        reader.lost(),
+        receiver.lost(),
         Lost {
             batch_full: 0,
             ring_full: 1
         }
     );
     assert_eq!(
-        reader.lost().to_string(),
+        receiver.lost().to_string(),
         "0 lost to a full batch, 1 to a full ring"
     );
-    assert_eq!(reader.try_iter().count(), 1);
+    assert_eq!(receiver.try_iter().count(), 1);
 }
 
 #[test]
-fn the_ends_and_the_gate_cross_threads_and_a_batch_is_not_shared() {
+fn the_ends_and_the_max_level_cross_threads_and_a_batch_is_not_shared() {
     fn send<T: Send>() {}
     fn sync<T: Sync>() {}
-    send::<tutti_rt_log::Writer>();
-    send::<tutti_rt_log::Reader>();
+    send::<tutti_rt_log::Sender>();
+    send::<tutti_rt_log::Receiver>();
     send::<Batch>();
-    send::<Gate>();
-    sync::<Gate>();
+    send::<MaxLevel>();
+    sync::<MaxLevel>();
     send::<Record>();
     sync::<Record>();
 }

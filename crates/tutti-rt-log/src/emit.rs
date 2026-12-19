@@ -14,7 +14,7 @@ macro_rules! event_at {
             $level,
             target = $record.target(),
             source = $record.source(),
-            stamp = $record.stamp(),
+            time = $record.time(),
             location = %$record.location(),
             "{}",
             $record,
@@ -23,7 +23,7 @@ macro_rules! event_at {
 }
 
 /// Sends `record` as one `tracing` event, on the control side: at the record's level, on the
-/// target [`EMIT_TARGET`], with the record's own target, source, stamp and location as fields and
+/// target [`EMIT_TARGET`], with the record's own target, source, time and location as fields and
 /// the record's [`Display`](core::fmt::Display) as the message.
 ///
 /// A `tracing` event's target and field names are fixed where the event is written, so the
