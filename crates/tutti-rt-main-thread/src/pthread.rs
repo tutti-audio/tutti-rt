@@ -17,6 +17,7 @@ pub(super) fn current_thread() -> RawThread {
 }
 
 pub(super) fn same_thread(a: RawThread, b: RawThread) -> bool {
-    // SAFETY: `pthread_equal` only compares the two values it is given.
-    unsafe { libc::pthread_equal(a, b) != 0 }
+    // `pthread_t` is an integer on Linux and Android and a pointer on Apple platforms and the BSDs, and their
+    // `pthread_equal` is this comparison.
+    a == b
 }
