@@ -53,6 +53,46 @@
 //! nothing, and a body that panics never frees on the calling thread through
 //! the guard.
 //!
+//! # The panic hook
+//!
+//! The panic runtime runs the panic hook before a guard sees the panic, and the
+//! default hook writes to standard error and may capture a backtrace. A library
+//! never sets the hook; the app opts in once with [`install_hook`]. It takes the
+//! previous hook and sets one that, on a thread inside a guard, copies the
+//! panic's location and the start of its message into a [`PanicSite`] in a
+//! thread-local cell and returns: no I/O, no backtrace, no formatting. The guard
+//! that catches the panic takes the record, and [`Payload::site`] returns it.
+//! Outside a guard the hook calls the previous hook unchanged. Without the hook
+//! installed every [`Payload::site`] is `None`; the panic is still caught and
+//! counted.
+//!
+//! A guard marks its thread through a thread-local depth that it raises while
+//! the body runs and lowers on every exit, unwinding included, so nested guards
+//! keep the thread marked until the outermost one ends. The depth and the cell
+//! are `const`-initialized and of a type with no destructor, so reading them
+//! allocates nothing and registers nothing, and the hook cannot panic.
+//!
+//! ## Limits
+//!
+//! The hook removes the I/O, the backtrace and the formatting of a panic. It
+//! cannot remove these:
+//!
+//! - A panic is never free. std boxes the payload and the unwinder allocates its
+//!   exception object: two allocations even for a literal message, and the
+//!   exception object is freed when the guard catches. The payload's box is the
+//!   one allocation left, and only dropping the [`Payload`] frees it.
+//! - A formatted message (`panic!("{x}")`) is built into a `String` by std before
+//!   the hook runs; a literal message costs nothing extra.
+//! - The unwinder's table lookup may take a lock. With glibc 2.35 or later and
+//!   libgcc 12 or later it uses `_dl_find_object`, which takes none; older
+//!   systems go through `dl_iterate_phdr`, which does. Other systems are not
+//!   measured.
+//! - A later `std::panic::set_hook` by anyone replaces this hook, and the guards
+//!   then return `None` sites. Call [`install_hook`] last, or wrap it.
+//! - With `panic = "abort"` a panic aborts the process and no guard catches it.
+//! - A panic in a `Drop` while unwinding aborts the process, as in all Rust.
+//! - A message is cut to [`PanicSite::MESSAGE_CAPACITY`] bytes.
+//!
 //! # Examples
 //!
 //! ```
@@ -81,13 +121,171 @@
 
 #![forbid(unsafe_code)]
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
+use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, PanicHookInfo, catch_unwind};
+use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tutti_rt_metrics::Count;
 use tutti_rt_metrics::SharedCounter;
 use tutti_rt_scope::ControlDrop;
+
+thread_local! {
+    // How many guards are running a body on this thread. `const`-initialized with
+    // a `Copy` type, so the first access allocates nothing and registers no
+    // destructor.
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+    // The site the hook recorded for the panic a guard is about to catch. Same
+    // rules as `DEPTH`: `PanicSite` is `Copy`.
+    static SITE: Cell<Option<PanicSite>> = const { Cell::new(None) };
+}
+
+/// Raises the thread's guard depth for as long as it lives; its drop lowers it,
+/// on a return and on an unwind alike.
+struct DepthMark;
+
+impl DepthMark {
+    fn enter() -> Self {
+        DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
+        Self
+    }
+}
+
+impl Drop for DepthMark {
+    fn drop(&mut self) {
+        DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+/// Where a caught panic was raised and the start of its message: a `Copy`
+/// record the hook installed by [`install_hook`] fills in without allocating.
+///
+/// The message is cut to [`MESSAGE_CAPACITY`](Self::MESSAGE_CAPACITY) bytes at a
+/// `char` boundary. A payload that is neither a `&str` nor a `String` (a
+/// `panic_any` of another type) has an empty message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanicSite {
+    file: &'static str,
+    line: u32,
+    column: u32,
+    len: u8,
+    message: [u8; Self::MESSAGE_CAPACITY],
+}
+
+impl PanicSite {
+    /// The most bytes of a panic's message a site keeps: 96, the text capacity of the
+    /// graph's real-time log record, which a site's message is copied into whole.
+    pub const MESSAGE_CAPACITY: usize = 96;
+
+    fn new(file: &'static str, line: u32, column: u32, text: &str) -> Self {
+        let mut end = text.len().min(Self::MESSAGE_CAPACITY);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut message = [0; Self::MESSAGE_CAPACITY];
+        let mut len = 0;
+        if let (Some(head), Some(room)) = (text.get(..end), message.get_mut(..end)) {
+            room.copy_from_slice(head.as_bytes());
+            len = end;
+        }
+        Self {
+            file,
+            line,
+            column,
+            // `len` is at most `MESSAGE_CAPACITY`, which fits a `u8`.
+            len: u8::try_from(len).unwrap_or(0),
+            message,
+        }
+    }
+
+    /// The source file of the panic, as `file!()` names it.
+    #[must_use]
+    pub fn file(&self) -> &'static str {
+        self.file
+    }
+
+    /// The line of the panic, counted from 1.
+    #[must_use]
+    pub fn line(&self) -> u32 {
+        self.line
+    }
+
+    /// The column of the panic, counted from 1.
+    #[must_use]
+    pub fn column(&self) -> u32 {
+        self.column
+    }
+
+    /// The start of the panic's message, at most
+    /// [`MESSAGE_CAPACITY`](Self::MESSAGE_CAPACITY) bytes.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        self.message
+            .get(..usize::from(self.len))
+            .and_then(|bytes| core::str::from_utf8(bytes).ok())
+            .unwrap_or("")
+    }
+}
+
+/// The hook's body inside a guard: records the site and returns. It never
+/// panics, allocates or does I/O.
+fn record(info: &PanicHookInfo<'_>) {
+    let Some(location) = info.location() else {
+        return;
+    };
+    let site = PanicSite::new(
+        location.file(),
+        location.line(),
+        location.column(),
+        info.payload_as_str().unwrap_or(""),
+    );
+    // `try_with`: a thread that is tearing down has no cell, and the hook must
+    // not panic. The cell has no destructor, so it never is.
+    let _ = SITE.try_with(|cell| cell.set(Some(site)));
+}
+
+/// Takes the site the hook recorded for the panic a guard just caught.
+fn take_site() -> Option<PanicSite> {
+    SITE.try_with(Cell::take).ok().flatten()
+}
+
+/// Installs the panic hook that fills in [`PanicSite`]s, once per process.
+///
+/// Call it from the app, after any other `std::panic::set_hook` of its own: a
+/// later `set_hook` replaces this hook. It takes the previous hook with
+/// `std::panic::take_hook` and sets one that, on a thread inside a guard,
+/// records the panic's [`PanicSite`] and returns, and otherwise calls the
+/// previous hook unchanged. The library never installs it on its own.
+///
+/// A second call does nothing: the first call's previous hook stays the one
+/// outside a guard, and no hook wraps another copy of itself.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_rt_metrics::SharedCounter;
+/// use tutti_rt_panic::{PanicCounter, install_hook};
+///
+/// install_hook();
+/// let guard = PanicCounter::new(SharedCounter::<u64>::new());
+/// let payload = guard.run(|| -> () { panic!("lost the device") }).unwrap_err();
+/// let site = payload.site().unwrap();
+/// assert_eq!(site.file(), file!());
+/// assert_eq!(site.message(), "lost the device");
+/// ```
+pub fn install_hook() {
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if DEPTH.try_with(|depth| depth.get() > 0).unwrap_or(false) {
+                record(info);
+            } else {
+                previous(info);
+            }
+        }));
+    });
+}
 
 /// Runs a callback body that may be called again after a panic: a panic returns
 /// the fallback and adds one to a count. A callback whose owner stops after one
@@ -146,10 +344,15 @@ impl<C: Count<Words = [u64; 1]>> PanicCounter<C> {
     /// assert_eq!(payload.message(), "callback failed");
     /// assert_eq!(panics.get(), 1);
     /// ```
+    #[expect(
+        clippy::result_large_err,
+        reason = "the Err is a caught panic, a cold path; boxing the payload would allocate"
+    )]
     pub fn run<R>(&self, body: impl FnOnce() -> R) -> Result<R, Payload> {
+        let _mark = DepthMark::enter();
         catch_unwind(AssertUnwindSafe(body)).map_err(|payload| {
             self.panics.add(C::from_words([1]));
-            Payload::new(payload)
+            Payload::new(payload, take_site())
         })
     }
 }
@@ -211,10 +414,11 @@ impl Fuse {
         if self.blown.load(Ordering::Relaxed) {
             return Fused::Skipped;
         }
+        let _mark = DepthMark::enter();
         match catch_unwind(AssertUnwindSafe(body)) {
             Ok(value) => Fused::Ran(value),
             Err(payload) => {
-                let payload = Payload::new(payload);
+                let payload = Payload::new(payload, take_site());
                 // One `Panicked` per fuse: of two bodies that panicked side by
                 // side, the one whose swap finds the fuse whole answers it.
                 if self.blown.swap(true, Ordering::Relaxed) {
@@ -260,15 +464,26 @@ impl Fuse {
 pub struct Payload {
     // Taken by `Drop`, which frees it before `_control` checks the thread.
     payload: Option<Box<dyn core::any::Any + Send>>,
+    // Where the panic was raised, when the hook is installed. It is a fact of the
+    // caught panic, so it lives here once and `Fused` and `Result` carry it.
+    site: Option<PanicSite>,
     _control: ControlDrop<Payload>,
 }
 
 impl Payload {
-    fn new(payload: Box<dyn core::any::Any + Send>) -> Self {
+    fn new(payload: Box<dyn core::any::Any + Send>, site: Option<PanicSite>) -> Self {
         Self {
             payload: Some(payload),
+            site,
             _control: ControlDrop::new(),
         }
+    }
+
+    /// Where the panic was raised and the start of its message, or `None` when
+    /// [`install_hook`] was not called (or a later `set_hook` replaced it).
+    #[must_use]
+    pub fn site(&self) -> Option<PanicSite> {
+        self.site
     }
 
     /// The panic's message: the payload's text when it is a `&str` or a
