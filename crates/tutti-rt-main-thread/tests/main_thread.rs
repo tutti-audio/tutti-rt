@@ -29,8 +29,24 @@ fn the_answer_does_not_depend_on_who_asked_first() {
     assert!(MainThreadMarker::new().is_some());
 }
 
+/// **The main thread's id is current on the main thread only.**
+fn the_main_threads_id_is_current_there_only() {
+    let id = MainThreadMarker::new()
+        .expect("on the main thread")
+        .thread();
+    assert!(id.is_current());
+    let elsewhere = std::thread::spawn(move || id.is_current())
+        .join()
+        .expect("the probe thread runs");
+    assert!(!elsewhere);
+}
+
 fn main() {
     let cases: &[(&str, fn())] = &[
+        (
+            "the_main_threads_id_is_current_there_only",
+            the_main_threads_id_is_current_there_only,
+        ),
         (
             "the_main_thread_holds_a_token",
             the_main_thread_holds_a_token,

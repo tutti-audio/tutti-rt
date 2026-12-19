@@ -34,3 +34,15 @@ pub(super) fn is_main_thread() -> bool {
     // SAFETY: as above.
     primary != 0 && primary == unsafe { GetCurrentThreadId() }
 }
+
+/// A thread's identity: its id, which no other running thread shares.
+pub(super) type RawThread = u32;
+
+pub(super) fn current_thread() -> RawThread {
+    // SAFETY: `GetCurrentThreadId` takes no arguments and cannot fail.
+    unsafe { GetCurrentThreadId() }
+}
+
+pub(super) fn same_thread(a: RawThread, b: RawThread) -> bool {
+    a == b
+}

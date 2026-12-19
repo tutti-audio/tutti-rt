@@ -174,6 +174,76 @@ impl MainThreadMarker {
     }
 }
 
+impl MainThreadMarker {
+    /// The identity of the thread this marker is on, which can cross threads: a
+    /// callback that runs on whatever thread a C library picks asks
+    /// [`MainThreadId::is_current`] whether it is on that thread.
+    ///
+    /// For a marker made with [`new_unchecked`](Self::new_unchecked), this is the
+    /// thread the embedder named as its main thread, not the OS's.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_main_thread::MainThreadMarker;
+    ///
+    /// let main = MainThreadMarker::new().expect("on the main thread");
+    /// let id = main.thread();
+    /// assert!(id.is_current());
+    /// assert!(!std::thread::spawn(move || id.is_current()).join().unwrap());
+    /// ```
+    #[must_use]
+    pub fn thread(self) -> MainThreadId {
+        MainThreadId {
+            raw: os::current_thread(),
+        }
+    }
+}
+
+/// The identity of the thread a [`MainThreadMarker`] was on, made by
+/// [`MainThreadMarker::thread`].
+///
+/// Unlike the marker it is `Send` and `Sync`: it proves nothing by being held,
+/// it only answers [`is_current`](Self::is_current). It names that thread while
+/// the thread runs; the OS may give its identity to a thread started after it
+/// ends.
+#[derive(Debug, Clone, Copy)]
+pub struct MainThreadId {
+    raw: os::RawThread,
+}
+
+// SAFETY: the raw identity is a value the OS hands out (a `pthread_t`, a thread
+// id) that this type only compares; it is never dereferenced, so any thread may
+// hold or share it.
+unsafe impl Send for MainThreadId {}
+// SAFETY: as above; `is_current` only reads the value.
+unsafe impl Sync for MainThreadId {}
+
+impl MainThreadId {
+    /// Whether the calling thread is the one this id names.
+    ///
+    /// It allocates nothing, takes no lock and makes no system call, so an audio
+    /// thread may ask it.
+    ///
+    /// On a target with no thread query wired, it is `true` on a web target
+    /// without the `atomics` feature (which has one thread) and `false` elsewhere.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_main_thread::MainThreadMarker;
+    ///
+    /// let id = MainThreadMarker::new().expect("on the main thread").thread();
+    /// // A C library calls back on a thread of its own.
+    /// let on_main = std::thread::spawn(move || id.is_current()).join().unwrap();
+    /// assert!(!on_main);
+    /// ```
+    #[must_use]
+    pub fn is_current(self) -> bool {
+        os::same_thread(self.raw, os::current_thread())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,4 +259,36 @@ mod tests {
                 .unwrap()
         );
     }
+
+    /// **An id names the marker's thread**, also for a marker an embedder made
+    /// with `new_unchecked` on a thread that is not the OS's main thread, and no
+    /// other thread.
+    #[test]
+    fn an_id_is_current_on_its_thread_only() {
+        // SAFETY: this test thread is the only one that uses main-thread-only code.
+        let id = unsafe { MainThreadMarker::new_unchecked() }.thread();
+        assert!(id.is_current());
+        assert!(!std::thread::spawn(move || id.is_current()).join().unwrap());
+        assert!(id.is_current());
+    }
+
+    /// **An id made on another thread is not this one's.**
+    #[test]
+    fn an_id_from_another_thread_is_not_current_here() {
+        let id = std::thread::spawn(|| {
+            // SAFETY: this thread is the only one that uses main-thread-only code.
+            let id = unsafe { MainThreadMarker::new_unchecked() }.thread();
+            assert!(id.is_current());
+            id
+        })
+        .join()
+        .unwrap();
+        assert!(!id.is_current());
+    }
+
+    /// The id crosses threads.
+    const _: () = {
+        const fn send_sync<T: Send + Sync>() {}
+        send_sync::<MainThreadId>();
+    };
 }

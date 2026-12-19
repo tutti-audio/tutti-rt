@@ -9,6 +9,7 @@
 - The marker is `Copy`, zero-sized, `!Send` and `!Sync`, so a value exists only on the thread that made it.
 - `MainThreadMarker::new` asks the OS (`pthread_main_np`, the thread group leader on Linux and Android, the primary thread's id on Windows) and is `None` on any other thread and on a target with no such query, the web included.
 - `unsafe fn new_unchecked` is for a test harness or an embedder whose UI thread is not the OS's main thread.
+- `marker.thread()` gives a `MainThreadId`, which is `Send` and `Sync`: a callback a C library runs on a thread of its own asks `id.is_current()` whether it is on the marker's thread, with no allocation, lock or system call.
 
 ## Example
 
