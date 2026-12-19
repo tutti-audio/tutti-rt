@@ -51,13 +51,20 @@ impl Visit for Seen {
     }
 }
 
-/// Records every event whose target is not `refused`.
+/// Records every event whose target is not `refused`, up to the level `max`, if one is set.
 #[derive(Clone, Default)]
-struct Recorder(Arc<Mutex<Vec<Seen>>>);
+struct Recorder(
+    Arc<Mutex<Vec<Seen>>>,
+    Option<tracing::level_filters::LevelFilter>,
+);
 
 impl<S: Subscriber> Layer<S> for Recorder {
     fn enabled(&self, metadata: &Metadata<'_>, _: Context<'_, S>) -> bool {
         metadata.target() != "refused"
+    }
+
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        self.1
     }
 
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
@@ -77,7 +84,11 @@ impl<S: Subscriber> Layer<S> for Recorder {
 
 /// The events `records` make, emitted under a [`Recorder`].
 fn emitted(records: &[Record]) -> Vec<Seen> {
-    let recorder = Recorder::default();
+    emitted_under(Recorder::default(), records)
+}
+
+/// The events `records` make, emitted under `recorder`.
+fn emitted_under(recorder: Recorder, records: &[Record]) -> Vec<Seen> {
     let subscriber = tracing_subscriber::registry().with(recorder.clone());
     tracing::subscriber::with_default(subscriber, || records.iter().for_each(emit));
     std::mem::take(&mut *recorder.0.lock().unwrap())
@@ -170,4 +181,96 @@ fn a_record_logged_again_carries_its_repeats_and_its_floats_as_fields() {
     assert_eq!(field(&seen[0], "repeats"), Some("2"));
     assert_eq!(field(&seen[0], "gain"), Some("0.5"));
     assert_eq!(seen[0].target, module_path!());
+}
+
+/// A record made here, at one location for every target, level and value.
+fn at_one_place(level: Level, target: &'static str, name: &'static str) -> Record {
+    Record::new(level, target, "a block").with_fields([(name, Value::from(1u8))])
+}
+
+#[test]
+fn records_of_one_place_with_another_target_level_or_value_name_have_their_own_metadata() {
+    let records = [
+        at_one_place(Level::INFO, "first", "a"),
+        at_one_place(Level::INFO, "second", "a"),
+        at_one_place(Level::WARN, "first", "a"),
+        at_one_place(Level::INFO, "first", "b"),
+    ];
+    let seen = emitted(&records);
+    let targets: Vec<&str> = seen.iter().map(|event| event.target.as_str()).collect();
+    assert_eq!(targets, ["first", "second", "first", "first"]);
+    assert_eq!(seen[2].level, Some(Level::WARN));
+    assert_eq!(field(&seen[3], "b"), Some("1"));
+    assert_eq!(field(&seen[3], "a"), None);
+    for (i, event) in seen.iter().enumerate() {
+        assert!(
+            seen[..i]
+                .iter()
+                .all(|other| other.metadata != event.metadata)
+        );
+    }
+}
+
+#[test]
+fn a_value_whose_name_is_taken_is_not_sent_and_each_name_comes_once() {
+    let record = Record::new(Level::WARN, "my_synth", "a warning")
+        .with_fields([
+            ("source", Value::from(99u8)),
+            ("gain", Value::from(1u8)),
+            ("gain", Value::from(2u8)),
+        ])
+        .with_source(7);
+    let seen = emitted(&[record]);
+    let names: Vec<&str> = seen[0]
+        .fields
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(names, ["message", "source", "time", "gain"]);
+    assert_eq!(field(&seen[0], "source"), Some("7"));
+    assert_eq!(field(&seen[0], "gain"), Some("1"));
+}
+
+#[test]
+fn an_f32_is_sent_as_it_displays() {
+    let record = Record::new(Level::WARN, "my_synth", "a warning")
+        .with_fields([("gain", Value::from(0.1f32))]);
+    let seen = emitted(&[record]);
+    assert_eq!(field(&seen[0], "gain"), Some("0.1"));
+}
+
+#[test]
+fn a_subscriber_installed_after_a_place_is_registered_filters_it_by_its_own_rule() {
+    let record = Record::new(Level::WARN, "refused", "a warning");
+    let first = Recorder::default();
+    let subscriber = tracing_subscriber::registry().with(first.clone());
+    tracing::subscriber::with_default(subscriber, || emit(&record));
+    assert!(first.0.lock().unwrap().is_empty());
+    // The same place, under a subscriber that keeps every target.
+    #[derive(Clone, Default)]
+    struct All(Arc<Mutex<usize>>);
+    impl<S: Subscriber> Layer<S> for All {
+        fn on_event(&self, _: &Event<'_>, _: Context<'_, S>) {
+            *self.0.lock().unwrap() += 1;
+        }
+    }
+    let all = All::default();
+    let subscriber = tracing_subscriber::registry().with(all.clone());
+    tracing::subscriber::with_default(subscriber, || emit(&record));
+    assert_eq!(*all.0.lock().unwrap(), 1);
+}
+
+#[test]
+fn a_record_no_subscriber_wants_is_not_sent() {
+    let recorder = Recorder(
+        Arc::default(),
+        Some(tracing::level_filters::LevelFilter::WARN),
+    );
+    let records = [
+        Record::new(Level::DEBUG, "my_synth", "a debug line"),
+        Record::new(Level::WARN, "my_synth", "a warning"),
+    ];
+    let seen = emitted_under(recorder, &records);
+    let levels: Vec<_> = seen.iter().map(|event| event.level).collect();
+    assert_eq!(levels, [Some(Level::WARN)]);
 }

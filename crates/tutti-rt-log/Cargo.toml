@@ -23,7 +23,7 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tutti-rt-metrics = { version = "0.1.0", path = "../tutti-rt-metrics" }
 # `PanicSite`, which `Record::from_panic` turns into a record.
 tutti-rt-panic = { version = "0.1.0", path = "../tutti-rt-panic" }
-# The lock around the call sites `emit` made.
+# The lock of the cache of the call sites `emit` makes.
 tutti-rt-lock = { version = "0.1.0", path = "../tutti-rt-lock" }
 # `ControlDrop`, which makes a `Sender` or a `MaxLevel` dropped inside an audio block a debug-build panic.
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
