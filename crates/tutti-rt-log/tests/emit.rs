@@ -87,8 +87,20 @@ fn emitted(records: &[Record]) -> Vec<Seen> {
     emitted_under(Recorder::default(), records)
 }
 
+/// Taken by every test that installs a subscriber, so that one at a time does. The most verbose
+/// level any subscriber wants, which `emit` reads, is one value for the whole process, and the
+/// tests of this binary run on threads side by side.
+static ONE_SUBSCRIBER: Mutex<()> = Mutex::new(());
+
+fn one_subscriber() -> std::sync::MutexGuard<'static, ()> {
+    ONE_SUBSCRIBER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The events `records` make, emitted under `recorder`.
 fn emitted_under(recorder: Recorder, records: &[Record]) -> Vec<Seen> {
+    let _one = one_subscriber();
     let subscriber = tracing_subscriber::registry().with(recorder.clone());
     tracing::subscriber::with_default(subscriber, || records.iter().for_each(emit));
     std::mem::take(&mut *recorder.0.lock().unwrap())
@@ -241,6 +253,7 @@ fn an_f32_is_sent_as_it_displays() {
 
 #[test]
 fn a_subscriber_installed_after_a_place_is_registered_filters_it_by_its_own_rule() {
+    let _one = one_subscriber();
     let record = Record::new(Level::WARN, "refused", "a warning");
     let first = Recorder::default();
     let subscriber = tracing_subscriber::registry().with(first.clone());
