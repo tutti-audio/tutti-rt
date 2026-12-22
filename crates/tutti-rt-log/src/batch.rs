@@ -29,7 +29,7 @@ impl Batch {
     }
 
     fn push(&self, record: Record) {
-        if record.level() > self.max_level.get() {
+        if record.severity() > self.max_level.get() {
             return;
         }
         for slot in &self.records {

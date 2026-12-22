@@ -7,7 +7,8 @@ use tutti_rt_panic::PanicSite;
 /// The most named values a record holds.
 pub const MAX_FIELDS: usize = 3;
 
-/// The most bytes of text a record holds: as many as a [`PanicSite`] keeps of a message.
+/// The most bytes of text a record holds unless its type says otherwise: as many as a
+/// [`PanicSite`] keeps of a message.
 pub const TEXT_CAPACITY: usize = PanicSite::MESSAGE_CAPACITY;
 
 /// A value a record carries under a name.
@@ -141,11 +142,15 @@ impl fmt::Display for Location {
 
 /// One line of the log: fixed-size and `Copy`, so making, moving and reading one never allocates.
 ///
-/// A record holds a [`Level`], a target and a message (`&'static str`s, written where the record is
+/// A record holds a severity, a target and a message (`&'static str`s, written where the record is
 /// made, never formatted), the [`Location`] it was made at, up to [`MAX_FIELDS`] named [`Value`]s,
-/// up to [`TEXT_CAPACITY`] bytes of copied text, a source and a time (two numbers the sender
+/// up to `TEXT` bytes of copied text ([`TEXT_CAPACITY`] unless the type says otherwise), a source and a time (two numbers the sender
 /// chooses, such as who logged it and when on its clock) and how many more times it was logged in
-/// the same thread between two flushes. It holds no pointer but its `&'static str`s.
+/// the same thread between two flushes. It holds no pointer but its `&'static str`s and `S`'s.
+///
+/// The severity `S` is the producer's own type. The macros make a [`Level`]; a source whose
+/// severities say something else, such as a plug-in format with a "fatal" or a "host is
+/// misbehaving", carries its own enum, so nothing is folded into `Level`.
 ///
 /// ```
 /// use tutti_rt_log::{Level, Record, Value};
@@ -157,53 +162,58 @@ impl fmt::Display for Location {
 /// assert_eq!(record.location().file(), file!());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Record {
-    level: Level,
+pub struct Record<S = Level, const TEXT: usize = TEXT_CAPACITY> {
+    severity: S,
     target: &'static str,
     message: &'static str,
     location: Location,
     fields: [(&'static str, Value); MAX_FIELDS],
     fields_len: u8,
-    text: [u8; TEXT_CAPACITY],
+    text: [u8; TEXT],
     /// The bytes of `text` in use, or `None` for a record with no text.
-    text_len: Option<u8>,
+    text_len: Option<u16>,
     source: u64,
     time: u64,
     repeats: u32,
 }
 
-impl Record {
-    /// A record of `level` for `target` with `message`, made at the caller's location, with no
-    /// fields and no text, and a source and time of 0.
+impl<S: Copy> Record<S> {
+    /// A record of `severity` for `target` with `message`, made at the caller's location, with no
+    /// fields and no text, a source and time of 0 and room for [`TEXT_CAPACITY`] bytes of text.
+    /// [`new_sized`](Self::new_sized) makes one with another room.
     #[must_use]
     #[track_caller]
-    pub fn new(level: Level, target: &'static str, message: &'static str) -> Self {
+    pub fn new(severity: S, target: &'static str, message: &'static str) -> Self {
+        Self::new_sized(severity, target, message)
+    }
+}
+
+impl<S: Copy, const TEXT: usize> Record<S, TEXT> {
+    /// [`new`](Record::new) with room for `TEXT` bytes of text, where the type says, such as the
+    /// record type of the [`channel`](crate::channel) it goes into. More than 65535 does not
+    /// build.
+    #[must_use]
+    #[track_caller]
+    pub fn new_sized(severity: S, target: &'static str, message: &'static str) -> Self {
+        const {
+            assert!(
+                TEXT <= u16::MAX as usize,
+                "a record holds at most 65535 bytes of text"
+            )
+        };
         Self {
-            level,
+            severity,
             target,
             message,
             location: Location::caller(),
             fields: [("", Value::Bool(false)); MAX_FIELDS],
             fields_len: 0,
-            text: [0; TEXT_CAPACITY],
+            text: [0; TEXT],
             text_len: None,
             source: 0,
             time: 0,
             repeats: 0,
         }
-    }
-
-    /// An error record of a caught panic for `target`: its message is `"panicked"`, its location
-    /// the panic's, and its text the start of the panic's message.
-    #[must_use]
-    pub fn from_panic(target: &'static str, site: &PanicSite) -> Self {
-        let mut record = Self::new(Level::ERROR, target, "panicked").with_text(site.message());
-        record.location = Location {
-            file: site.file(),
-            line: site.line(),
-            column: site.column(),
-        };
-        record
     }
 
     /// This record with `fields` as its named values, in order, in place of any it had. More than
@@ -229,18 +239,18 @@ impl Record {
     }
 
     /// This record with a copy of `text`, cut at the last `char` boundary within
-    /// [`TEXT_CAPACITY`] bytes. A record with text is never counted as a repeat of another.
+    /// `TEXT` bytes. A record with text is never counted as a repeat of another.
+    /// [`Sender::try_send_text`](crate::Sender::try_send_text) refuses a long text instead.
     #[must_use]
     pub fn with_text(mut self, text: &str) -> Self {
-        let mut end = text.len().min(TEXT_CAPACITY);
+        let mut end = text.len().min(TEXT);
         while !text.is_char_boundary(end) {
             end -= 1;
         }
-        self.text = [0; TEXT_CAPACITY];
+        self.text = [0; TEXT];
         self.text[..end].copy_from_slice(&text.as_bytes()[..end]);
-        const { assert!(TEXT_CAPACITY <= u8::MAX as usize) };
-        // `end` is at most `TEXT_CAPACITY`, which fits a `u8`.
-        self.text_len = Some(end as u8);
+        // `end` is at most `TEXT`, which `new` asserts fits a `u16`.
+        self.text_len = Some(end as u16);
         self
     }
 
@@ -258,10 +268,10 @@ impl Record {
         self
     }
 
-    /// How loud it is.
+    /// How severe its producer says it is.
     #[must_use]
-    pub const fn level(&self) -> Level {
-        self.level
+    pub const fn severity(&self) -> S {
+        self.severity
     }
 
     /// What it is about: a module path by default, as a `tracing` target is.
@@ -315,12 +325,15 @@ impl Record {
         self.repeats
     }
 
-    /// Whether `other` is the same record logged again: the same level, target, message, location
+    /// Whether `other` is the same record logged again: the same severity, target, message, location
     /// and fields, and neither has text.
-    pub(crate) fn repeated_by(&self, other: &Self) -> bool {
+    pub(crate) fn repeated_by(&self, other: &Self) -> bool
+    where
+        S: PartialEq,
+    {
         self.text_len.is_none()
             && other.text_len.is_none()
-            && self.level == other.level
+            && self.severity == other.severity
             && self.target == other.target
             && self.message == other.message
             && self.location == other.location
@@ -333,8 +346,23 @@ impl Record {
     }
 }
 
+impl Record {
+    /// An error record of a caught panic for `target`: its message is `"panicked"`, its location
+    /// the panic's, and its text the start of the panic's message.
+    #[must_use]
+    pub fn from_panic(target: &'static str, site: &PanicSite) -> Self {
+        let mut record = Self::new(Level::ERROR, target, "panicked").with_text(site.message());
+        record.location = Location {
+            file: site.file(),
+            line: site.line(),
+            column: site.column(),
+        };
+        record
+    }
+}
+
 /// The message, then the text, then `name=value` for each field, then the number of repeats.
-impl fmt::Display for Record {
+impl<S: Copy, const TEXT: usize> fmt::Display for Record<S, TEXT> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.message)?;
         if let Some(text) = self.text() {

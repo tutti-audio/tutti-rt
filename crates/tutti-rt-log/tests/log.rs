@@ -7,6 +7,7 @@ use tutti_rt_log::{
     BATCH_CAPACITY, Level, LevelFilter, Lost, MaxLevel, Record, TEXT_CAPACITY, Value, channel,
     enabled, log, max_level, set_max_level,
 };
+use tutti_rt_log::{Sender, TrySendTextError};
 
 const TARGET: &str = "tests::log";
 static NOT_FINITE: &str = "a sample was not finite";
@@ -27,7 +28,7 @@ fn open() {
 
 /// What this thread holds, flushed into a ring of its own, and how many records it lost.
 fn drained() -> (Vec<Record>, u64) {
-    let (mut sender, mut receiver) = channel(BATCH_CAPACITY);
+    let (sender, receiver) = channel(BATCH_CAPACITY);
     sender.flush(0, 0);
     let lost = receiver.lost();
     assert_eq!(lost.ring_full, 0);
@@ -46,7 +47,7 @@ fn a_record_keeps_what_it_was_made_with_and_where() {
         ])
         .with_source(3)
         .with_time(99);
-    assert_eq!(record.level(), Level::INFO);
+    assert_eq!(record.severity(), Level::INFO);
     assert_eq!((record.target(), record.message()), (TARGET, "started"));
     assert_eq!(
         (record.location().file(), record.location().line()),
@@ -201,7 +202,7 @@ fn a_record_above_the_threads_level_is_dropped_and_not_counted() {
 
 #[test]
 fn flush_gives_each_record_the_source_and_the_base_time() {
-    let (mut sender, mut receiver) = channel(8);
+    let (sender, receiver) = channel(8);
     open();
     log(warning(1).with_time(5));
     log(warning(2).with_time(9).with_source(77));
@@ -220,7 +221,7 @@ fn flush_gives_each_record_the_source_and_the_base_time() {
 
 #[test]
 fn a_base_time_near_the_end_saturates() {
-    let (mut sender, mut receiver) = channel(1);
+    let (sender, receiver) = channel(1);
     open();
     log(warning(1).with_time(5));
     sender.flush(0, u64::MAX - 1);
@@ -229,7 +230,7 @@ fn a_base_time_near_the_end_saturates() {
 
 #[test]
 fn a_full_ring_refuses_the_newest_and_counts_it() {
-    let (mut sender, mut receiver) = channel(2);
+    let (sender, receiver) = channel(2);
     sender.try_send(warning(1)).unwrap();
     sender.try_send(warning(2)).unwrap();
     assert_eq!(
@@ -243,8 +244,8 @@ fn a_full_ring_refuses_the_newest_and_counts_it() {
     assert_eq!(
         receiver.lost(),
         Lost {
-            batch_full: 0,
-            ring_full: 3
+            ring_full: 3,
+            ..Lost::default()
         }
     );
     let kept: Vec<_> = receiver.try_iter().map(|r| r.fields()[0].1).collect();
@@ -257,7 +258,7 @@ fn a_full_ring_refuses_the_newest_and_counts_it() {
 
 #[test]
 fn a_loss_past_the_capacity_is_counted_at_the_flush() {
-    let (mut sender, receiver) = channel(8);
+    let (sender, receiver) = channel(8);
     open();
     for channel in 0..BATCH_CAPACITY as u32 + 2 {
         log(warning(channel));
@@ -268,7 +269,7 @@ fn a_loss_past_the_capacity_is_counted_at_the_flush() {
         receiver.lost(),
         Lost {
             batch_full: 2,
-            ring_full: 0
+            ..Lost::default()
         }
     );
     // Reading does not reset it.
@@ -277,7 +278,7 @@ fn a_loss_past_the_capacity_is_counted_at_the_flush() {
 
 #[test]
 fn the_receiver_sees_the_sender_go_only_after_its_last_record() {
-    let (mut sender, mut receiver) = channel(4);
+    let (sender, receiver) = channel(4);
     assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
     sender.try_send(warning(1)).unwrap();
     drop(sender);
@@ -287,7 +288,7 @@ fn the_receiver_sees_the_sender_go_only_after_its_last_record() {
 
 #[test]
 fn the_sender_gives_a_record_back_once_the_receiver_is_gone() {
-    let (mut sender, receiver) = channel(4);
+    let (sender, receiver) = channel(4);
     drop(receiver);
     assert!(sender.is_disconnected());
     assert_eq!(
@@ -298,7 +299,7 @@ fn the_sender_gives_a_record_back_once_the_receiver_is_gone() {
 
 #[test]
 fn records_cross_to_another_thread_in_order() {
-    let (mut sender, mut receiver) = channel(1024);
+    let (sender, receiver) = channel(1024);
     std::thread::spawn(move || {
         for time in 0..1000 {
             sender.try_send(warning(0).with_time(time)).unwrap();
@@ -334,7 +335,7 @@ fn a_max_level_holds_each_level_and_a_clone_shares_it() {
 #[test]
 fn a_last_record_sent_while_the_receiver_polls_is_never_lost() {
     for _ in 0..2000 {
-        let (mut sender, mut receiver) = channel(1);
+        let (sender, receiver) = channel(1);
         let sending = std::thread::spawn(move || {
             sender.try_send(warning(1)).unwrap();
         });
@@ -376,7 +377,7 @@ fn a_single_precision_float_displays_as_written_and_sizes_convert() {
 
 #[test]
 fn a_flush_after_the_receiver_is_gone_takes_the_threads_records() {
-    let (mut sender, receiver) = channel(1);
+    let (sender, receiver) = channel(1);
     drop(receiver);
     open();
     log(warning(1));
@@ -392,7 +393,7 @@ fn a_flush_after_the_receiver_is_gone_takes_the_threads_records() {
 
 #[test]
 fn a_refused_record_counts_once_whatever_its_repeats() {
-    let (mut sender, mut receiver) = channel(1);
+    let (sender, receiver) = channel(1);
     sender.try_send(warning(0)).unwrap();
     open();
     for _ in 0..5 {
@@ -402,13 +403,13 @@ fn a_refused_record_counts_once_whatever_its_repeats() {
     assert_eq!(
         receiver.lost(),
         Lost {
-            batch_full: 0,
-            ring_full: 1
+            ring_full: 1,
+            ..Lost::default()
         }
     );
     assert_eq!(
         receiver.lost().to_string(),
-        "0 lost to a full batch, 1 to a full ring"
+        "0 lost to a full batch, 1 to a full ring, 0 as too long"
     );
     assert_eq!(receiver.try_iter().count(), 1);
 }
@@ -418,6 +419,7 @@ fn the_ends_and_the_max_level_cross_threads() {
     fn send<T: Send>() {}
     fn sync<T: Sync>() {}
     send::<tutti_rt_log::Sender>();
+    sync::<tutti_rt_log::Sender>();
     send::<tutti_rt_log::Receiver>();
     send::<MaxLevel>();
     sync::<MaxLevel>();
@@ -436,7 +438,7 @@ fn a_macro_logs_at_its_level_with_the_modules_target_and_its_call_site() {
     let [record] = records.as_slice() else {
         panic!("one record, got {records:?}");
     };
-    assert_eq!(record.level(), Level::WARN);
+    assert_eq!(record.severity(), Level::WARN);
     assert_eq!(record.target(), module_path!());
     assert_eq!(record.message(), "a sample was not finite");
     assert_eq!(
@@ -461,7 +463,7 @@ fn each_level_macro_logs_at_its_level_and_a_target_overrides_the_module() {
     assert_eq!(lost, 1, "five distinct records, one past the capacity");
     let seen: Vec<_> = records
         .iter()
-        .map(|r| (r.level(), r.target(), r.message()))
+        .map(|r| (r.severity(), r.target(), r.message()))
         .collect();
     assert_eq!(
         seen,
@@ -571,4 +573,175 @@ fn a_repeat_is_found_by_content() {
         "equal text at another address is a repeat"
     );
     assert_eq!(records[0].repeats(), 1);
+}
+
+// Property 2 and 5: a source's own severities and text, sent from any thread.
+
+/// The severities of a plug-in format, which say more than a `Level` can.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Severity {
+    Debug,
+    Info,
+    Warning,
+    Error,
+    Fatal,
+    HostMisbehaving,
+    PluginMisbehaving,
+    Other(i32),
+}
+
+fn foreign<const TEXT: usize>(severity: Severity) -> Record<Severity, TEXT> {
+    Record::new_sized(severity, TARGET, "plugin log")
+}
+
+#[test]
+fn a_producers_own_severity_arrives_as_it_was_sent() {
+    let all = [
+        Severity::Debug,
+        Severity::Info,
+        Severity::Warning,
+        Severity::Error,
+        Severity::Fatal,
+        Severity::HostMisbehaving,
+        Severity::PluginMisbehaving,
+        Severity::Other(-4),
+    ];
+    let (sender, receiver) = channel::<Severity, 8>(all.len());
+    for severity in all {
+        sender.try_send(foreign(severity)).unwrap();
+    }
+    let got: Vec<_> = receiver
+        .try_iter()
+        .map(|record| record.severity())
+        .collect();
+    assert_eq!(got, all);
+}
+
+#[test]
+fn a_text_that_fits_arrives_whole_and_a_longer_one_is_refused_and_counted() {
+    let (sender, receiver) = channel::<Severity, 1024>(2);
+    let longest = format!("{}é", "a".repeat(1022));
+    assert_eq!(longest.len(), 1024);
+    let record = foreign(Severity::Fatal);
+    sender.try_send_text(record, &longest).unwrap();
+    let longer = "b".repeat(1025);
+    assert_eq!(
+        sender.try_send_text(record, &longer),
+        Err(TrySendTextError::TooLong(record)),
+        "nothing is cut"
+    );
+    let got = receiver.try_recv().unwrap();
+    assert_eq!(got.text(), Some(longest.as_str()));
+    assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(
+        receiver.lost(),
+        Lost {
+            too_long: 1,
+            ..Lost::default()
+        }
+    );
+}
+
+#[test]
+fn a_text_the_caller_measured_as_too_long_counts_with_the_refused_ones() {
+    let (sender, receiver) = channel::<Severity, 16>(1);
+    sender.count_too_long();
+    sender.clone().count_too_long();
+    assert_eq!(
+        receiver.lost(),
+        Lost {
+            too_long: 2,
+            ..Lost::default()
+        }
+    );
+    assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
+}
+
+#[test]
+fn a_full_ring_gives_a_sent_text_back_in_its_record_and_counts_it() {
+    let (sender, receiver) = channel::<Severity, 16>(1);
+    sender
+        .try_send_text(foreign(Severity::Info), "kept")
+        .unwrap();
+    let record = foreign(Severity::Error);
+    assert_eq!(
+        sender.try_send_text(record, "refused"),
+        Err(TrySendTextError::Send(TrySendError::Full(
+            record.with_text("refused")
+        )))
+    );
+    assert_eq!(receiver.lost().ring_full, 1);
+    assert_eq!(receiver.try_recv().unwrap().text(), Some("kept"));
+    sender.try_send_text(record, "room again").unwrap();
+}
+
+#[test]
+fn a_ring_of_no_records_refuses_each_and_counts_it() {
+    let (sender, receiver) = channel(0);
+    assert_eq!(
+        sender.try_send(warning(1)),
+        Err(TrySendError::Full(warning(1)))
+    );
+    open();
+    log(warning(2));
+    sender.flush(0, 0);
+    assert_eq!(receiver.lost().ring_full, 2);
+    assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
+    drop(sender);
+    assert_eq!(receiver.try_recv(), Err(TryRecvError::Disconnected));
+}
+
+#[test]
+fn every_record_of_many_threads_is_received_in_its_threads_order_or_counted() {
+    const THREADS: u64 = 4;
+    const EACH: u64 = 2000;
+    let (sender, receiver) = channel(16);
+    let mut refused = 0;
+    let mut next = [0; THREADS as usize];
+    let mut received = 0;
+    let mut take = |record: Record| {
+        let (source, time) = (record.source() as usize, record.time());
+        assert!(time >= next[source], "one thread's records keep its order");
+        next[source] = time + 1;
+        received += 1;
+    };
+    std::thread::scope(|scope| {
+        // Half share the sender by reference, half send through clones of their own.
+        let threads: Vec<_> = (0..THREADS)
+            .map(|source| {
+                let clone = (source % 2 == 0).then(|| sender.clone());
+                let shared: &Sender = &sender;
+                scope.spawn(move || {
+                    let sender = clone.as_ref().unwrap_or(shared);
+                    (0..EACH)
+                        .filter(|&time| {
+                            let record = warning(0).with_source(source).with_time(time);
+                            sender.try_send(record).is_err()
+                        })
+                        .count() as u64
+                })
+            })
+            .collect();
+        while !threads.iter().all(|thread| thread.is_finished()) {
+            receiver.try_iter().for_each(&mut take);
+        }
+        for thread in threads {
+            refused += thread.join().unwrap();
+        }
+    });
+    receiver.try_iter().for_each(&mut take);
+    assert_eq!(received + refused, THREADS * EACH);
+    assert_eq!(receiver.lost().ring_full, refused);
+}
+
+#[test]
+fn the_receiver_is_disconnected_only_once_every_clone_is_gone() {
+    let (sender, receiver) = channel(4);
+    let clone = sender.clone();
+    drop(sender);
+    assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
+    clone.try_send(warning(1)).unwrap();
+    drop(clone);
+    assert!(receiver.try_recv().is_ok());
+    assert_eq!(receiver.try_recv(), Err(TryRecvError::Disconnected));
 }

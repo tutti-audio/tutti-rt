@@ -40,7 +40,7 @@ macro_rules! event {
         let level: $crate::Level = $level;
         if $crate::enabled(level) {
             $crate::log(
-                $crate::Record::new(level, $target, $message).with_fields([$((
+                <$crate::Record>::new(level, $target, $message).with_fields([$((
                     ::core::stringify!($name),
                     <$crate::Value as ::core::convert::From<_>>::from($value),
                 )),*]),

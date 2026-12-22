@@ -14,7 +14,7 @@ fn a_caught_panic_becomes_an_error_record_at_its_location_with_its_message() {
     let payload = guard.run(|| -> () { panic!("a node failed") }).unwrap_err();
     let site = payload.site().expect("the hook is installed");
     let record = Record::from_panic("tests::panic", &site);
-    assert_eq!(record.level(), Level::ERROR);
+    assert_eq!(record.severity(), Level::ERROR);
     assert_eq!(
         (record.target(), record.message()),
         ("tests::panic", "panicked")

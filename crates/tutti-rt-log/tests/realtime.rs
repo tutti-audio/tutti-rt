@@ -7,7 +7,12 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use tutti_rt_log::{BATCH_CAPACITY, Level, LevelFilter, MaxLevel, Record, channel};
+use std::sync::mpsc::TrySendError;
+use tutti_rt_log::{
+    BATCH_CAPACITY, Level, LevelFilter, Lost, MaxLevel, Record, TEXT_CAPACITY, TrySendTextError,
+    channel,
+};
+use tutti_rt_scope::RealtimeScope;
 
 thread_local! {
     /// Whether this thread's window is open. Const-initialised: reading it allocates nothing.
@@ -70,7 +75,7 @@ fn counted(work: impl FnOnce()) -> usize {
 #[test]
 fn the_audio_side_allocates_and_frees_nothing() {
     let max_level = MaxLevel::new(LevelFilter::TRACE);
-    let (mut sender, receiver) = channel(2);
+    let (sender, receiver) = channel(2);
     let made = std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -101,6 +106,54 @@ fn the_audio_side_allocates_and_frees_nothing() {
     assert_eq!(receiver.lost().batch_full, 3);
 }
 
+/// A foreign callback's sends, from a thread that never used the crate: a text that fits, one the
+/// full ring refuses, one too long and one after the receiver is gone, in a realtime scope.
+#[test]
+fn sending_text_allocates_and_frees_nothing() {
+    let (sender, receiver) = channel::<u8, 1024>(1);
+    let longest = "x".repeat(1024);
+    let too_long = "x".repeat(1025);
+    let record = Record::<u8, 1024>::new_sized(3, "tests::realtime", "foreign");
+    #[expect(
+        clippy::result_large_err,
+        reason = "the closure returns the send's own error"
+    )]
+    let send = |text: &str| {
+        let _scope = RealtimeScope::enter();
+        sender.try_send_text(record, text)
+    };
+    let made = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                counted(|| {
+                    assert!(send(&longest).is_ok());
+                    assert!(matches!(
+                        send("full"),
+                        Err(TrySendTextError::Send(TrySendError::Full(_)))
+                    ));
+                    assert!(matches!(send(&too_long), Err(TrySendTextError::TooLong(_))));
+                })
+            })
+            .join()
+            .unwrap()
+    });
+    assert_eq!(made, 0, "a send allocated or freed");
+    assert_eq!(
+        receiver.lost(),
+        Lost {
+            ring_full: 1,
+            too_long: 1,
+            ..Lost::default()
+        }
+    );
+    drop(receiver);
+    assert_eq!(
+        counted(|| assert!(send("gone").is_err())),
+        0,
+        "a send to no receiver allocated or freed"
+    );
+}
+
 /// The counter sees an allocation made in the window: a passing test above is not a blind one.
 #[test]
 fn the_window_counts_an_allocation() {
@@ -113,7 +166,6 @@ fn the_window_counts_an_allocation() {
 #[test]
 fn dropping_a_sender_or_a_max_level_inside_a_realtime_scope_panics() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    use tutti_rt_scope::RealtimeScope;
 
     fn dropped_inside_a_scope_panics<T>(value: T) -> bool {
         catch_unwind(AssertUnwindSafe(|| {
@@ -123,8 +175,9 @@ fn dropping_a_sender_or_a_max_level_inside_a_realtime_scope_panics() {
         .is_err()
     }
 
-    let (sender, _receiver) = channel(1);
-    assert!(dropped_inside_a_scope_panics(sender));
+    let (sender, _receiver) = channel::<Level, TEXT_CAPACITY>(1);
+    // `sender` stays, so the dropped clone frees nothing and only the check runs.
+    assert!(dropped_inside_a_scope_panics(sender.clone()));
     let max_level = MaxLevel::new(LevelFilter::OFF);
     assert!(dropped_inside_a_scope_panics(max_level.clone()));
 }

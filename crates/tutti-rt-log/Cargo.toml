@@ -3,11 +3,11 @@ name = "tutti-rt-log"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Logging from an audio thread: fixed-size records collected per call, a ring per thread that drops and counts when full, and a control-side receiver that hands them over as values"
+description = "Logging from an audio thread: fixed-size records, a multi-producer ring that counts what it drops, and a control-side receiver that hands them over as values"
 license.workspace = true
 repository.workspace = true
 exclude.workspace = true
-keywords = ["audio", "real-time", "logging"]
+keywords = ["audio", "real-time", "logging", "lock-free"]
 readme = "README.md"
 categories = ["multimedia::audio", "development-tools::debugging"]
 
@@ -15,12 +15,13 @@ categories = ["multimedia::audio", "development-tools::debugging"]
 workspace = true
 
 [dependencies]
-# The single-producer single-consumer ring each writing thread owns.
-rtrb = "0.3.6"
+# `ArrayQueue`, the bounded multi-producer ring of a channel.
+crossbeam-queue = "0.3.12"
 # `Level` and `LevelFilter`, which a record and `MaxLevel` use: the values alone, with no
 # dispatcher and no `std`.
 tracing-core = { version = "0.1.33", default-features = false }
-# `Count` and the counter of the records the log could not carry.
+# The counter of the records the log could not carry, and the gauges whose closing says an end
+# of a channel is gone.
 tutti-rt-metrics = { version = "0.1.0", path = "../tutti-rt-metrics" }
 # `PanicSite`, which `Record::from_panic` turns into a record.
 tutti-rt-panic = { version = "0.1.0", path = "../tutti-rt-panic" }
