@@ -50,8 +50,7 @@ impl Count for Lost {
 /// thread that reads. Allocates the ring; the two ends then never allocate, lock or wait.
 ///
 /// ```
-/// use tracing::Level;
-/// use tutti_rt_log::{Record, channel};
+/// use tutti_rt_log::{Level, Record, channel};
 ///
 /// let (mut sender, mut receiver) = tutti_rt_log::channel(64);
 /// sender.try_send(Record::new(Level::INFO, "app", "started")).unwrap();

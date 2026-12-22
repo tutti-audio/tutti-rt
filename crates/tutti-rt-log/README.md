@@ -3,7 +3,8 @@
 Logging from an audio thread, with the macros of `log` and `tracing`. The audio thread never calls
 a logger, since a subscriber may allocate, lock or write a file. Its macros make a fixed-size
 `Record` and hold it on the thread; after a call, the thread moves what it holds into a ring, and a
-control thread reads the ring and emits each record through `tracing`.
+control thread reads the records back as values. The crate logs nothing itself: what becomes of a
+record is the app's choice.
 
 ```rust
 use tutti_rt_log::{LevelFilter, MaxLevel};
@@ -24,11 +25,11 @@ tutti_rt_log::debug!("below the level, so never made");
 // After a call: move the thread's records into the ring, naming who logged them and when.
 sender.flush(7, 1024);
 
-// On the control side: read the records and emit them.
+// On the control side: read the records.
 let record = receiver.try_recv().unwrap();
 assert_eq!((record.source(), record.time(), record.repeats()), (7, 1024, 2));
 assert_eq!(record.target(), module_path!());
-tutti_rt_log::emit(&record);
+assert_eq!(record.to_string(), "a sample was not finite channel=1 (repeated 2 more times)");
 assert!(receiver.try_recv().is_err());
 ```
 
@@ -60,26 +61,51 @@ assert!(receiver.try_recv().is_err());
    the sender never waits for room.
 6. **The audio side never allocates, frees, locks or waits.** The macros, `log`, `set_max_level`,
    `Sender::flush`, `Sender::try_send` and `MaxLevel::get` take a bounded number of steps and
-   allocate nothing; only `channel`, `MaxLevel::new` and `emit` allocate. A `Sender` and every
+   allocate nothing; only `channel` and `MaxLevel::new` allocate. A `Sender` and every
    `MaxLevel` are dropped on the control side, since a drop may free: in a debug build, dropping
    one inside a `RealtimeScope` panics.
 7. **Every loss is counted.** `Receiver::lost` reads `Lost`: the records a thread logged past its
    capacity and the records a full ring refused, each once whatever its repeat count, cumulative,
    never reset by reading.
-8. **The control side reads and emits.** `Receiver::try_recv` and `Receiver::try_iter` take records
-   oldest first, as `std::sync::mpsc` does. `emit` sends a record as the `tracing` event its level's
-   macro would have sent where the record was made: the record's own target, file and line, its
-   message, its named values as fields, and `source`, `time`, `text` and `repeats` beside them. A
-   subscriber filters it by its target and shows where it was made. The first record of each
-   place in the code makes that place's `tracing` metadata, kept for the life of the process as a
-   macro's is. The crate installs no subscriber: the app picks one.
+8. **The control side reads values.** `Receiver::try_recv` and `Receiver::try_iter` take records
+   oldest first, as `std::sync::mpsc` does. The crate never calls a logger and installs no
+   subscriber. An app that wants `tracing` events writes the loop at its own edge (below).
 9. **A caught panic is a record.** `Record::from_panic` turns the `PanicSite` that
    `tutti-rt-panic`'s hook records into an error record with the panic's location and message.
 
+## Records as `tracing` events
+
+`tracing`'s macros take a constant level and target, so the app's loop picks the level with a
+`match` and sends the record's target as a field:
+
+```rust,ignore
+for record in receiver.try_iter() {
+    macro_rules! send {
+        ($level:ident) => {
+            tracing::event!(
+                tracing::Level::$level,
+                from = record.target(),
+                source = record.source(),
+                time = record.time(),
+                "{record}"
+            )
+        };
+    }
+    match record.level() {
+        tracing::Level::ERROR => send!(ERROR),
+        tracing::Level::WARN => send!(WARN),
+        tracing::Level::INFO => send!(INFO),
+        tracing::Level::DEBUG => send!(DEBUG),
+        tracing::Level::TRACE => send!(TRACE),
+    }
+}
+```
+
 ## Dependencies
 
-[`rtrb`](https://docs.rs/rtrb) for the ring, [`tracing`](https://docs.rs/tracing) for the levels
-and the events, `tutti-rt-metrics` for the count of losses, `tutti-rt-panic` for `PanicSite` and
+[`rtrb`](https://docs.rs/rtrb) for the ring, [`tracing-core`](https://docs.rs/tracing-core) for
+`Level` and `LevelFilter` (the types `tracing` re-exports), `tutti-rt-metrics` for the count of
+losses, `tutti-rt-panic` for `PanicSite` and
 `tutti-rt-scope` for `ControlDrop`.
 
 Part of [tutti-rt](https://github.com/tutti-audio/tutti-rt): small crates for code that runs

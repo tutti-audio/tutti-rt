@@ -3,11 +3,11 @@ name = "tutti-rt-log"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Logging from an audio thread: fixed-size records collected per call, a ring per thread that drops and counts when full, and a control-side receiver that emits through tracing"
+description = "Logging from an audio thread: fixed-size records collected per call, a ring per thread that drops and counts when full, and a control-side receiver that hands them over as values"
 license.workspace = true
 repository.workspace = true
 exclude.workspace = true
-keywords = ["audio", "real-time", "logging", "tracing"]
+keywords = ["audio", "real-time", "logging"]
 readme = "README.md"
 categories = ["multimedia::audio", "development-tools::debugging"]
 
@@ -17,19 +17,16 @@ workspace = true
 [dependencies]
 # The single-producer single-consumer ring each writing thread owns.
 rtrb = "0.3.6"
-# `Level` and `LevelFilter`, which a record and `MaxLevel` use, and the events `emit` sends.
-tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+# `Level` and `LevelFilter`, which a record and `MaxLevel` use: the values alone, with no
+# dispatcher and no `std`.
+tracing-core = { version = "0.1.33", default-features = false }
 # `Count` and the counter of the records the log could not carry.
 tutti-rt-metrics = { version = "0.1.0", path = "../tutti-rt-metrics" }
 # `PanicSite`, which `Record::from_panic` turns into a record.
 tutti-rt-panic = { version = "0.1.0", path = "../tutti-rt-panic" }
-# The lock of the cache of the call sites `emit` makes.
-tutti-rt-lock = { version = "0.1.0", path = "../tutti-rt-lock" }
 # `ControlDrop`, which makes a `Sender` or a `MaxLevel` dropped inside an audio block a debug-build panic.
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
 
 [dev-dependencies]
 # `RealtimeScope`, inside which a dropped sender or `MaxLevel` panics in a debug build.
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
-# The subscriber the emit tests record events with.
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "registry"] }

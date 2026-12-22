@@ -1,7 +1,7 @@
 //! [`Record`], one line of the log, and what it carries.
 
 use core::fmt;
-use tracing::Level;
+use tracing_core::Level;
 use tutti_rt_panic::PanicSite;
 
 /// The most named values a record holds.
@@ -148,8 +148,7 @@ impl fmt::Display for Location {
 /// the same thread between two flushes. It holds no pointer but its `&'static str`s.
 ///
 /// ```
-/// use tracing::Level;
-/// use tutti_rt_log::{Record, Value};
+/// use tutti_rt_log::{Level, Record, Value};
 ///
 /// let record = Record::new(Level::WARN, "my_app::filter", "a sample was not finite")
 ///     .with_fields([("channel", Value::from(1u32)), ("gain", Value::from(0.5f32))])
@@ -211,8 +210,7 @@ impl Record {
     /// [`MAX_FIELDS`] does not build (the check runs when the code is built, not in `cargo check`).
     ///
     /// ```compile_fail,E0080
-    /// # use tracing::Level;
-    /// # use tutti_rt_log::{Record, Value};
+    /// # use tutti_rt_log::{Level, Record, Value};
     /// let one = Value::from(1u8);
     /// let _ = Record::new(Level::INFO, "app", "four")
     ///     .with_fields([("a", one), ("b", one), ("c", one), ("d", one)]);
@@ -266,7 +264,7 @@ impl Record {
         self.level
     }
 
-    /// What it is about, as a `tracing` target names it.
+    /// What it is about: a module path by default, as a `tracing` target is.
     #[must_use]
     pub const fn target(&self) -> &'static str {
         self.target

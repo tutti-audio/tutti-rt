@@ -3,11 +3,9 @@
 #![cfg(not(loom))]
 
 use std::sync::mpsc::{TryRecvError, TrySendError};
-use tracing::Level;
-use tracing::level_filters::LevelFilter;
 use tutti_rt_log::{
-    BATCH_CAPACITY, Lost, MaxLevel, Record, TEXT_CAPACITY, Value, channel, enabled, log, max_level,
-    set_max_level,
+    BATCH_CAPACITY, Level, LevelFilter, Lost, MaxLevel, Record, TEXT_CAPACITY, Value, channel,
+    enabled, log, max_level, set_max_level,
 };
 
 const TARGET: &str = "tests::log";

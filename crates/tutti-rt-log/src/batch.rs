@@ -2,8 +2,7 @@
 
 use crate::record::Record;
 use core::cell::Cell;
-use tracing::Level;
-use tracing::level_filters::LevelFilter;
+use tracing_core::{Level, LevelFilter};
 
 /// The most distinct records a thread holds between two flushes.
 pub const BATCH_CAPACITY: usize = 4;

@@ -2,8 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use tracing::Level;
-use tracing::level_filters::LevelFilter;
+use tracing_core::{Level, LevelFilter};
 use tutti_rt_scope::ControlDrop;
 
 /// The most verbose level a log takes, as one atomic byte: the control side

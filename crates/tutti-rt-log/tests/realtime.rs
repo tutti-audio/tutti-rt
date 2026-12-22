@@ -7,9 +7,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use tracing::Level;
-use tracing::level_filters::LevelFilter;
-use tutti_rt_log::{BATCH_CAPACITY, MaxLevel, Record, channel};
+use tutti_rt_log::{BATCH_CAPACITY, Level, LevelFilter, MaxLevel, Record, channel};
 
 thread_local! {
     /// Whether this thread's window is open. Const-initialised: reading it allocates nothing.

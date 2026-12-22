@@ -410,9 +410,7 @@ name = "tutti-rt-log"
 version = "0.1.0"
 dependencies = [
  "rtrb",
- "tracing",
- "tracing-subscriber",
- "tutti-rt-lock",
+ "tracing-core",
  "tutti-rt-metrics",
  "tutti-rt-panic",
  "tutti-rt-scope",

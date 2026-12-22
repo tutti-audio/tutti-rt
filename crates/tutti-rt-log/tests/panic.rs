@@ -2,8 +2,7 @@
 
 #![cfg(not(loom))]
 
-use tracing::Level;
-use tutti_rt_log::Record;
+use tutti_rt_log::{Level, Record};
 use tutti_rt_metrics::SharedCounter;
 use tutti_rt_panic::{PanicCounter, install_hook};
 

@@ -3,16 +3,14 @@
 
 mod batch;
 mod channel;
-mod emit;
 mod macros;
 mod max_level;
 mod record;
 
 pub use batch::{BATCH_CAPACITY, enabled, log, max_level, set_max_level};
 pub use channel::{Lost, Receiver, Sender, TryIter, channel};
-pub use emit::emit;
 pub use max_level::MaxLevel;
 pub use record::{Location, MAX_FIELDS, Record, TEXT_CAPACITY, Value};
-// A record's level and a thread's maximum are `tracing`'s types, which the macros name.
-pub use tracing::Level;
-pub use tracing::level_filters::LevelFilter;
+// A record's level and a thread's maximum are `tracing-core`'s types, which the macros name. They
+// are the ones `tracing` re-exports.
+pub use tracing_core::{Level, LevelFilter};
