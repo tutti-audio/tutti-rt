@@ -4,11 +4,11 @@
 [![docs.rs](https://docs.rs/tutti-rt-panic/badge.svg)](https://docs.rs/tutti-rt-panic)
 [![license](https://img.shields.io/crates/l/tutti-rt-panic.svg)](#license)
 
-Guards for the body of a callback that C, the OS or a plugin calls, so a panic in it never unwinds into the caller (which aborts the process). `PanicCounter` counts the panic and returns its `Payload`; `Fuse` stops running the body after the first one and returns the `Payload` of that panic. A guard never frees the payload: the caller drops it on a thread where freeing is allowed, and the audio thread moves it to the control side instead.
+Guards for the body of a callback that C, the OS or a plugin calls, so a panic in it never unwinds into the caller (which aborts the process). `PanicCounter` counts the panic and returns its `Payload`; `Fuse` stops running the body after the first one and returns the `Payload` of that panic; `catch` contains the panic of one call and keeps nothing. A guard never frees the payload: the caller drops it on a thread where freeing is allowed, and the audio thread moves it to the control side instead.
 
-Use `PanicCounter` when the callback may be called again and each call stands alone, and `Fuse` when whatever the body was writing may be half-written, so its owner must stop:
+Use `PanicCounter` when the callback may be called again and each call stands alone, and `Fuse` when whatever the body was writing may be half-written, so its owner must stop. Use `catch` for a body that runs once, such as a thread's:
 
-- Both take `&self` and never unwind, even if a panic payload's own drop panics (`Payload`'s drop catches it).
+- None of them unwinds, even if a panic payload's own drop panics (`Payload`'s drop catches it).
 - On a body that returns, they add no waiting, allocating or freeing; on a body that panics they free nothing. The panic runtime still allocates the payload's box and runs the panic hook, which the guards cannot avoid.
 - A `Payload` dropped inside a `RealtimeScope` panics in a debug build.
 - Exactly one call per `Fuse` answers `Panicked`, so its owner records the panic once; a body that panics after it answers `AlsoPanicked`, with its payload.

@@ -13,8 +13,11 @@
 //!   blew it returns [`Fused::Panicked`], and the caller should record the panic
 //!   (for example, store an error cause) before it raises any flag that other
 //!   threads act on.
+//! - [`catch`] catches the panic of one call and keeps nothing. Use it for a body
+//!   that runs once, such as a thread's, or where nothing is remembered between
+//!   calls.
 //!
-//! Both take `&self` and never unwind. They add no allocation, lock or wait to a
+//! None of them unwinds. They add no allocation, lock or wait to a
 //! body that returns normally, so they are safe on the audio thread (the thread
 //! a sound driver calls to fill each buffer, which must not allocate, lock or
 //! wait).
@@ -287,6 +290,33 @@ pub fn install_hook() {
     });
 }
 
+/// Runs `body` and returns its value, or the payload of its panic; the caller
+/// frees it. Nothing is counted or remembered: a panic to count goes through a
+/// [`PanicCounter`], and a body that must not run again after one through a
+/// [`Fuse`].
+///
+/// # Errors
+///
+/// The [`Payload`] of the panic.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_rt_panic::catch;
+///
+/// assert_eq!(catch(|| 5).ok(), Some(5));
+/// let payload = catch(|| -> i32 { panic!("the thread's body failed") }).unwrap_err();
+/// assert_eq!(payload.message(), "the thread's body failed");
+/// ```
+#[expect(
+    clippy::result_large_err,
+    reason = "the Err is a caught panic, a cold path; boxing the payload would allocate"
+)]
+pub fn catch<R>(body: impl FnOnce() -> R) -> Result<R, Payload> {
+    let _mark = DepthMark::enter();
+    catch_unwind(AssertUnwindSafe(body)).map_err(|payload| Payload::new(payload, take_site()))
+}
+
 /// Runs a callback body that may be called again after a panic: a panic returns
 /// the fallback and adds one to a count. A callback whose owner stops after one
 /// panic runs in a [`Fuse`] instead.
@@ -349,11 +379,7 @@ impl<C: Count<Words = [u64; 1]>> PanicCounter<C> {
         reason = "the Err is a caught panic, a cold path; boxing the payload would allocate"
     )]
     pub fn run<R>(&self, body: impl FnOnce() -> R) -> Result<R, Payload> {
-        let _mark = DepthMark::enter();
-        catch_unwind(AssertUnwindSafe(body)).map_err(|payload| {
-            self.panics.add(C::from_words([1]));
-            Payload::new(payload, take_site())
-        })
+        catch(body).inspect_err(|_| self.panics.add(C::from_words([1])))
     }
 }
 
@@ -386,6 +412,31 @@ pub enum Fused<R> {
     Skipped,
 }
 
+impl<R> Fused<R> {
+    /// Returns `true` if the body ran to its end: [`Ran`](Self::Ran). It did not
+    /// if it panicked, or if the fuse was already blown.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_panic::Fuse;
+    ///
+    /// let fuse = Fuse::new();
+    /// let mut undelivered = 0;
+    /// for event in [1, 2, 3] {
+    ///     if !fuse.run(|| assert_ne!(event, 2)).is_ran() {
+    ///         undelivered += 1;
+    ///     }
+    /// }
+    /// // The event whose body panicked, and the one the blown fuse skipped.
+    /// assert_eq!(undelivered, 2);
+    /// ```
+    #[must_use]
+    pub const fn is_ran(&self) -> bool {
+        matches!(self, Self::Ran(_))
+    }
+}
+
 impl Fuse {
     /// Creates a fuse that has not blown.
     #[must_use]
@@ -414,11 +465,9 @@ impl Fuse {
         if self.blown.load(Ordering::Relaxed) {
             return Fused::Skipped;
         }
-        let _mark = DepthMark::enter();
-        match catch_unwind(AssertUnwindSafe(body)) {
+        match catch(body) {
             Ok(value) => Fused::Ran(value),
             Err(payload) => {
-                let payload = Payload::new(payload, take_site());
                 // One `Panicked` per fuse: of two bodies that panicked side by
                 // side, the one whose swap finds the fuse whole answers it.
                 if self.blown.swap(true, Ordering::Relaxed) {

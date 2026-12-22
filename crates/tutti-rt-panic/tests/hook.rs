@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::sync::Once;
 
 use tutti_rt_metrics::SharedCounter;
-use tutti_rt_panic::{Fuse, Fused, PanicCounter, PanicSite, install_hook};
+use tutti_rt_panic::{Fuse, Fused, PanicCounter, PanicSite, catch, install_hook};
 
 thread_local! {
     static PREVIOUS_CALLS: Cell<u32> = const { Cell::new(0) };
@@ -54,7 +54,7 @@ fn a_guarded_panic_skips_the_previous_hook_and_an_unguarded_one_calls_it_once() 
     assert_eq!(previous_calls(), 2);
 }
 
-/// The site names the panic's file and line and holds the literal message, from either guard.
+/// The site names the panic's file and line and holds the literal message, from every guard.
 #[test]
 fn the_site_names_the_file_line_and_literal_message() {
     setup();
@@ -75,6 +75,12 @@ fn the_site_names_the_file_line_and_literal_message() {
     let site = payload.site().expect("the hook is installed");
     assert_eq!((site.file(), site.line()), (file!(), line));
     assert_eq!(site.message(), "a fused literal");
+
+    let line = line!() + 1;
+    let payload = catch(|| -> () { panic!("a caught literal") }).unwrap_err();
+    let site = payload.site().expect("the hook is installed");
+    assert_eq!((site.file(), site.line()), (file!(), line));
+    assert_eq!(site.message(), "a caught literal");
 }
 
 /// A site is `Copy` and outlives the payload that carried it.

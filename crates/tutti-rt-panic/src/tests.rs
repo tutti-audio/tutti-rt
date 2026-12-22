@@ -23,6 +23,26 @@ impl Count for Calls {
     }
 }
 
+/// **`catch` contains the panic of one call and keeps nothing**: the next call runs.
+#[test]
+fn catch_returns_the_value_or_the_payload_and_runs_again() {
+    assert_eq!(catch(|| 7).ok(), Some(7));
+    let payload = catch(|| -> i32 { panic!("a thread's body") }).unwrap_err();
+    assert_eq!(payload.message(), "a thread's body");
+    assert_eq!(catch(|| 8).ok(), Some(8));
+}
+
+/// **Only a body that ran to its end is ran**: not one that panicked, first or beside
+/// another, nor one that was skipped.
+#[test]
+fn only_a_body_that_returned_is_ran() {
+    let payload = || catch(|| panic!("a body")).unwrap_err();
+    assert!(Fused::Ran(()).is_ran());
+    assert!(!Fused::<()>::Panicked(payload()).is_ran());
+    assert!(!Fused::<()>::AlsoPanicked(payload()).is_ran());
+    assert!(!Fused::<()>::Skipped.is_ran());
+}
+
 /// **A contained panic returns its payload and counts one call**: the panic
 /// does not unwind out of `run`, and the message reads back.
 #[test]
