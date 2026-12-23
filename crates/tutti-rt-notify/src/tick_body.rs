@@ -1,7 +1,7 @@
 //! The tick's body where something parks for it: the thread running a `Tick` on a native target, the
 //! loom model's stepped `Ticker`.
 
-use crate::sync::{current, fence, park};
+use crate::sync::{fence, thread};
 use crate::{Ordering, Shared, State};
 
 impl State {
@@ -25,13 +25,13 @@ impl Shared {
         if self.tick_thread.get().is_none() {
             // The notification's fence pairs with this one: a notification that does not find
             // the thread has its `raised` seen by the check below.
-            let _ = self.tick_thread.set(current());
+            let _ = self.tick_thread.set(thread::current());
             fence(Ordering::SeqCst);
         }
         // `park` returns at once when a wake-up came since the last park, so
         // one that lands between this check and the park is not lost.
         while !(self.shut.load(Ordering::Acquire) || self.pending()) {
-            park();
+            thread::park();
         }
         if self.shut.load(Ordering::Acquire) {
             self.last_pass();

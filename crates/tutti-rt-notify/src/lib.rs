@@ -155,7 +155,7 @@ use std::task::{Context, Poll, Waker};
 
 use tutti_rt_scope::{ControlDrop, permit};
 
-use crate::sync::{Arc, AtomicBool, Mutex, MutexGuard, Ordering, Thread, fence};
+use crate::sync::{Arc, AtomicBool, Mutex, MutexGuard, Ordering, fence, thread::Thread};
 
 mod sync;
 #[cfg_attr(loom, path = "tick_stepped.rs")]

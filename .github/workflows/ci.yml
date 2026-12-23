@@ -84,6 +84,10 @@ jobs:
       - run: rustup show
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo check -p tutti-rt-main-thread --target wasm32-unknown-unknown --locked
+      # Every crate's library; some tests need threads and are not built for the web.
+      - run: cargo check --workspace --target wasm32-unknown-unknown --locked
+        env:
+          RUSTFLAGS: -D warnings
   metrics-no-std:
     runs-on: ubuntu-latest
     steps:
