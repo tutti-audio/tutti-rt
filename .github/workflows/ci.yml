@@ -12,6 +12,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # Without `std` the tests still build, and the job below builds only the library.
+      - run: cargo clippy -p tutti-rt-metrics --no-default-features --all-targets --locked -- -D warnings
       - run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings

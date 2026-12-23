@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use super::{Count, Counter, CounterWriter, Gauge, GaugeWriter, SharedCounter, counter, gauge};
 use crate::NoUninit;
 

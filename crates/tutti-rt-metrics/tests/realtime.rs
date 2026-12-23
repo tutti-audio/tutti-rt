@@ -2,7 +2,8 @@
 //! the scope's `rtsan` feature, RealtimeSanitizer aborts if any of these calls
 //! allocates, frees, locks or waits.
 
-#![cfg(not(loom))]
+// The writers' scope check, and `tutti_rt_scope` with it, comes with `std`.
+#![cfg(all(feature = "std", not(loom)))]
 
 use tutti_rt_metrics::{NoUninit, SharedCounter, counter, gauge};
 use tutti_rt_scope::RealtimeScope;
