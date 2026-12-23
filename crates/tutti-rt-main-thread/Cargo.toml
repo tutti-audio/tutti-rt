@@ -3,7 +3,7 @@ name = "tutti-rt-main-thread"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "MainThreadMarker: a !Send proof that the holder is on the process's main thread, made only where the OS says so, and the MainThreadId a callback on another thread checks against"
+description = "MainThreadMarker: a !Send proof that the holder is on the process's main thread, made only where the OS says so; a cell only that thread can reach; and an allocation-free thread id"
 license.workspace = true
 repository.workspace = true
 exclude.workspace = true
@@ -14,11 +14,11 @@ categories = ["os", "concurrency", "no-std"]
 [lints]
 workspace = true
 
-# `pthread_main_np`, and the thread and process ids.
+# `pthread_main_np`, `pthread_self`, and the thread and process ids.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.100"
 
-# The primary thread's id.
+# The primary thread's and the calling thread's ids.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_System_Threading"] }
 

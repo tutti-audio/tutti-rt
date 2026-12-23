@@ -10,6 +10,8 @@
 - `MainThreadMarker::new` asks the OS (`pthread_main_np`, the thread group leader on Linux and Android, the primary thread's id on Windows) and is `None` on any other thread and on a target with no such query, the web included.
 - `unsafe fn new_unchecked` is for a test harness or an embedder whose UI thread is not the OS's main thread.
 - `marker.thread()` gives a `MainThreadId`, which is `Send` and `Sync`: a callback a C library runs on a thread of its own asks `id.is_current()` whether it is on the marker's thread, with no allocation, lock or system call.
+- `MainThreadCell<T>` is a `Send` and `Sync` slot whose value only that thread can put in or take out: every other thread is refused. It never drops its value, so one still in it when the cell is dropped is leaked.
+- `current_thread_id` (Unix and Windows) is a non-zero number naming the calling thread, with its top bit clear, read without allocating.
 
 ## Example
 
