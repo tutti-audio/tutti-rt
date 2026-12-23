@@ -13,9 +13,10 @@
 //! [takes back](SlotSender::take_back) what comes back. The [`SlotReceiver`]
 //! goes to the audio thread, which calls [`receive`](SlotReceiver::receive) once
 //! per block and uses the value through `&mut`. The value is in exactly one
-//! place at a time, and neither thread waits for the other: until the audio
-//! thread's next `receive`, it renders with what it has, and the control thread
-//! looks again later.
+//! place at a time, and the audio thread never waits for the control thread: until
+//! its next `receive`, it renders with what it has, and the control thread looks
+//! again later. The one wait the control thread has is stated on
+//! [`take_back`](SlotSender::take_back).
 //!
 //! What comes back is a [`Returned`], which says why: a recall, a replacement,
 //! or the receiver being dropped. A recall can carry a reason ([`slot_with_reason`]),
@@ -103,25 +104,37 @@
 //!
 //! ## The protocol
 //!
-//! Two bounded queues from `crossbeam-queue`, and three flags. `to_receiver`
-//! (capacity 1) carries a sent value. `to_sender` (capacity 2) carries a
-//! [`Returned`]. The `pending` flag is raised by a send and lowered once the
-//! value has left `to_receiver` and every return it causes is in `to_sender`; the
-//! `recall` flag is raised by a recall and lowered by the receiver once it has
-//! answered; the `receiver_dropped` flag is raised by the receiver's drop. The
-//! reason of a recall is one `crossbeam_utils::atomic::AtomicCell<Option<W>>`, which
-//! is why `W` is `Copy`; the constructor refuses at compile time a `W` for which
-//! the cell would need a lock.
+//! Two bounded queues from `crossbeam-queue`, one state word and one flag.
+//! `to_receiver` (capacity 1) carries a sent value. `to_sender` (capacity 2)
+//! carries a [`Returned`]. The state word says where a sent value is: there is
+//! none on its way; one is in `to_receiver`, stored after its push; the receiver
+//! is taking it; or the receiver is closed. Only the end that moves the word out
+//! of "in `to_receiver`" pops it, so a pop never meets a push or another pop
+//! that is not finished. The `recall` flag is raised by a recall and lowered by
+//! the receiver once it has answered. The reason of a recall is one
+//! `crossbeam_utils::atomic::AtomicCell<Option<W>>`, which is why `W` is `Copy`;
+//! the constructor refuses at compile time a `W` for which the cell would need a
+//! lock.
 //!
 //! The crate has no `unsafe` code. The receiver's value is a plain field of the
 //! receiver.
 //!
+//! ## What can wait
+//!
+//! `ArrayQueue` makes no system call and takes no lock, but its pop spins while
+//! a push into the same slot is unfinished, and its push spins while a pop is.
+//! The state word keeps `receive`, [`send`], [`recall`](SlotSender::recall) and
+//! the receiver's drop from meeting either case: they never wait for the other
+//! thread, even one that is preempted part way through a call.
+//! [`take_back`](SlotSender::take_back) is the exception, and says when.
+//!
 //! ## Why a push into `to_sender` never fails
 //!
 //! The receiver cannot wait for room, so room must be certain. [`send`] is
-//! refused unless nothing is in flight: `pending` and `recall` are lowered, the
-//! receiver is alive and `to_sender` is empty. The flags are lowered only after
-//! the pushes they cover, with `Release`, and `send` reads them with `Acquire`
+//! refused unless nothing is in flight: no value is on its way, `recall` is
+//! lowered, the receiver is alive and `to_sender` is empty. The state word and
+//! the flag are cleared only after the pushes they cover, with `Release`, and
+//! `send` reads them with `Acquire`
 //! before it looks at `to_sender`, so a send that is admitted finds every earlier
 //! return already in `to_sender`; the sender empties it with `take_back` before it
 //! sends again. From then on the receiver pushes at most two returns before the
@@ -140,30 +153,32 @@
 //!
 //! ## Withdrawing a send
 //!
-//! [`recall`](SlotSender::recall) pops `to_receiver` itself. A pop by any thread
-//! is atomic, so exactly one of the receiver and the sender gets the value: if
-//! the sender does, it lowers `pending` and returns the value at once; if the
-//! receiver does, the recall reaches the receiver's value through the flag. A
-//! recall always raises the flag, because a withdrawn send may have been a
-//! replacement and the receiver may have an older value to give back. A flag the
-//! receiver finds with no value to answer is lowered at that `receive`; no send
-//! is admitted before then.
+//! [`recall`](SlotSender::recall) moves the state word from "in `to_receiver`"
+//! to "none". Exactly one end can move it from there, so exactly one of the
+//! receiver and the sender gets the value: if the sender does, it pops and
+//! returns the value at once; if the receiver does, the recall reaches the
+//! receiver's value through the flag. A recall always raises the flag, because a
+//! withdrawn send may have been a replacement and the receiver may have an older
+//! value to give back. A flag the receiver finds with no value to answer is
+//! lowered at that `receive`; no send is admitted before then.
 //!
-//! ## No loom model
+//! ## What the tests check
 //!
-//! The protocol rests on the guarantees of `ArrayQueue` (an atomic push and
-//! pop, and a push that is visible to the pop that returns it) and on the
-//! `Release`/`Acquire` pairs above. `ArrayQueue` has no loom support, so a model
-//! cannot run the shipped code, and a model of a stand-in queue would check the
-//! stand-in. The tests instead run the shipped code on two threads for many
-//! rounds with random operations, and count every value created against every
-//! value dropped or returned.
+//! `tests/slot_loom.rs` (in the repository) runs the shipped code under loom,
+//! over every interleaving of the state word and the flag for a send, a recall
+//! and a receive against each other and against the receiver's drop.
+//! `ArrayQueue` has no loom support, so a model takes each of its calls as one
+//! step and cannot see inside it; the stress tests run the shipped code on two
+//! threads for many rounds with random operations, and count every value created
+//! against every value dropped or returned.
 //!
 //! ## The receiver going away
 //!
 //! Dropping the [`SlotReceiver`] never destroys the value on the dropping
 //! thread through the slot: the value goes back as [`Returned::Dropped`], and a
-//! send still on its way is withdrawn and goes back the same way. The drop
+//! send still on its way is withdrawn and goes back the same way. A `send` that
+//! overlaps the drop either returns `Ok`, and the value comes back as `Dropped`,
+//! or returns the value in its `Err`. The drop
 //! belongs on a control thread; a debug build panics if it runs inside an
 //! `RealtimeScope`. A receiver that is leaked returns nothing: the sender must not
 //! wait for it.
@@ -172,30 +187,52 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+mod sync;
 
+use std::sync::Arc;
+
+use crate::sync::{AtomicBool, AtomicU8, Ordering};
 use crossbeam_queue::ArrayQueue;
 use crossbeam_utils::atomic::AtomicCell;
 use tutti_rt_scope::ControlDrop;
 
+/// No sent value is on its way, and the receiver is there.
+const EMPTY: u8 = 0;
+/// A sent value is in `to_receiver`, its push finished.
+const SENT: u8 = 1;
+/// The receiver is taking the sent value: it pops it and pushes what it gives back.
+const TAKING: u8 = 2;
+/// The receiver is dropped, and everything it gives back is in `to_sender`.
+const CLOSED: u8 = 3;
+
 /// The state the two ends share.
 struct Shared<T, W> {
-    /// A sent value, capacity 1: the sender pushes it, and either end pops it.
+    /// A sent value, capacity 1: the sender pushes it, and pops it only after
+    /// moving `state` off `SENT`, or before ever storing `SENT`.
     to_receiver: ArrayQueue<T>,
     /// What comes back, capacity 2 (see the crate's notes): the receiver pushes,
     /// the sender pops.
     to_sender: ArrayQueue<Returned<T>>,
-    /// Raised by a send, lowered by whichever end pops the value once the pushes
-    /// that follow are in `to_sender`.
-    pending: AtomicBool,
+    /// `EMPTY`, `SENT`, `TAKING` or `CLOSED`. An end pops `to_receiver` only
+    /// after it moved this off `SENT` itself.
+    state: AtomicU8,
     /// Raised by a recall, lowered by the receiver after it answered or found
     /// nothing to answer.
     recall: AtomicBool,
     /// The reason of the last recall, until the next send.
     reason: AtomicCell<Option<W>>,
-    /// Raised by the receiver's drop, after its pushes.
-    receiver_dropped: AtomicBool,
+}
+
+impl<T, W> Shared<T, W> {
+    /// Takes the sent value for the receiver, if there is one and the sender has
+    /// not withdrawn it. The state is `TAKING` until the caller stores the next.
+    fn claim(&self) -> Option<T> {
+        // `Acquire`: the push that `SENT` follows is visible to the pop.
+        self.state
+            .compare_exchange(SENT, TAKING, Ordering::Acquire, Ordering::Relaxed)
+            .ok()?;
+        self.to_receiver.pop()
+    }
 }
 
 impl<T, W: Copy> Shared<T, W> {
@@ -211,10 +248,9 @@ impl<T, W: Copy> Shared<T, W> {
         Self {
             to_receiver: ArrayQueue::new(1),
             to_sender: ArrayQueue::new(2),
-            pending: AtomicBool::new(false),
+            state: AtomicU8::new(EMPTY),
             recall: AtomicBool::new(false),
             reason: AtomicCell::new(None),
-            receiver_dropped: AtomicBool::new(false),
         }
     }
 
@@ -398,19 +434,20 @@ impl<T, W: Copy> SlotSender<T, W> {
     /// 3. Call `send`.
     ///
     /// The order matters because the receiver's `receive` pushes the old value as
-    /// [`Returned::Replaced`] and only then lowers `pending` (`Release`), and
-    /// `is_pending` loads it with `Acquire`. A sender that sees `pending` low also
-    /// sees that return, so the drain in step 2 takes it. A sender that drains
-    /// first and checks `is_pending` after can lose a race: the receiver receives
-    /// between the two, the return is in the queue while `pending` is already low,
-    /// and `send` is refused because a return is not yet taken back.
+    /// [`Returned::Replaced`] and only then marks the send received (`Release`),
+    /// and `is_pending` loads that with `Acquire`. A sender that sees
+    /// `is_pending` false also sees that return, so the drain in step 2 takes
+    /// it. A sender that drains first and checks `is_pending` after can lose a
+    /// race: the receiver receives between the two, the return is in the queue
+    /// while `is_pending` is already false, and `send` is refused because a
+    /// return is not yet taken back.
     ///
-    /// Once `pending` is seen low and the returns are drained, the receiver pushes
-    /// nothing more until the next send, provided no recall is raised. A recall
-    /// raised after `pending` fell is answered at the receiver's next `receive`,
-    /// which pushes a [`Returned::Recalled`]; until then `send` is refused. Drain
-    /// again and retry after it. A refused `send` returns the value and changes
-    /// nothing.
+    /// Once `is_pending` is seen false and the returns are drained, the receiver
+    /// pushes nothing more until the next send, provided no recall is raised. A
+    /// recall raised after `is_pending` became false is answered at the
+    /// receiver's next `receive`, which pushes a [`Returned::Recalled`]; until
+    /// then `send` is refused. Drain again and retry after it. A refused `send`
+    /// returns the value and changes nothing.
     ///
     /// # Examples
     ///
@@ -460,22 +497,28 @@ impl<T, W: Copy> SlotSender<T, W> {
     /// ```
     pub fn send(&mut self, value: T) -> Result<(), T> {
         let shared = &*self.shared;
-        // The flags first, with `Acquire`, then the queue: a flag is lowered
-        // after the pushes it covers, so a lowered flag shows them.
-        if shared.receiver_dropped.load(Ordering::Acquire)
+        // The state and the flag first, with `Acquire`, then the queue: each is
+        // cleared after the pushes it covers, so a cleared one shows them.
+        if shared.state.load(Ordering::Acquire) != EMPTY
             || shared.recall.load(Ordering::Acquire)
-            || shared.pending.load(Ordering::Acquire)
             || !shared.to_sender.is_empty()
         {
             return Err(value);
         }
-        // Before the push, so the clear that follows the receiver's pop is later.
-        shared.pending.store(true, Ordering::Release);
-        if let Err(value) = shared.to_receiver.push(value) {
-            shared.pending.store(false, Ordering::Release);
-            return Err(value);
+        shared.to_receiver.push(value)?;
+        // After the push (`Release`): whoever finds `SENT` finds the value.
+        if shared
+            .state
+            .compare_exchange(EMPTY, SENT, Ordering::Release, Ordering::Relaxed)
+            .is_err()
+        {
+            // The receiver closed after the check above. It never saw `SENT`, so
+            // the value is still here and no one else pops it.
+            if let Some(value) = shared.to_receiver.pop() {
+                return Err(value);
+            }
         }
-        // After the push: a receiver that reads no reason finds the value.
+        // After `SENT`: a receiver that reads no reason finds the value.
         shared.reason.store(None);
         Ok(())
     }
@@ -508,17 +551,26 @@ impl<T, W: Copy> SlotSender<T, W> {
     pub fn recall(&mut self, why: W) -> Option<T> {
         let shared = &*self.shared;
         shared.reason.store(Some(why));
-        // A pop by either end is atomic: exactly one of the two gets the value.
-        let withdrawn = shared.to_receiver.pop();
-        if withdrawn.is_some() {
-            shared.pending.store(false, Ordering::Release);
-        }
+        // Either this or the receiver's claim moves the state off `SENT`, never
+        // both. Only this end pushes, so the pop meets no unfinished push.
+        // `Relaxed`: nothing is published with this store. The receiver only
+        // fails its claim on it, and this thread makes the next push.
+        let withdrawn = shared
+            .state
+            .compare_exchange(SENT, EMPTY, Ordering::Relaxed, Ordering::Relaxed)
+            .ok()
+            .and_then(|_| shared.to_receiver.pop());
         shared.recall.store(true, Ordering::Release);
         withdrawn
     }
 
     /// Takes back what the receiver returned, oldest first, or `None` if nothing
     /// has come back.
+    ///
+    /// If the receiver is in the middle of pushing the oldest return, this call
+    /// spins until that push finishes. Do not call it from a thread whose
+    /// priority keeps the audio thread from running (a higher real-time priority
+    /// on the same core).
     ///
     /// # Examples
     ///
@@ -541,14 +593,14 @@ impl<T, W: Copy> SlotSender<T, W> {
     /// it.
     #[must_use]
     pub fn is_pending(&self) -> bool {
-        self.shared.pending.load(Ordering::Acquire)
+        matches!(self.shared.state.load(Ordering::Acquire), SENT | TAKING)
     }
 
     /// Returns whether the [`SlotReceiver`] was dropped. Once it is, every
     /// [`send`](Self::send) is refused.
     #[must_use]
     pub fn is_receiver_dropped(&self) -> bool {
-        self.shared.receiver_dropped.load(Ordering::Acquire)
+        self.shared.state.load(Ordering::Acquire) == CLOSED
     }
 }
 
@@ -563,10 +615,10 @@ impl<T, W: Copy> SlotReceiver<T, W> {
     ///   and returns the value as [`Returned::Recalled`]; the result is then `None`.
     ///   A recall with no value here is cleared.
     ///
-    /// It allocates nothing, frees nothing and never waits: it pops one queue
-    /// and pushes at most two returns, each into room the sender's checks leave
-    /// (see the crate's implementation notes). A closure that is not needed is
-    /// not run.
+    /// It allocates nothing, frees nothing and never waits: it pops a value only
+    /// once its push has finished, and pushes at most two returns, each into
+    /// room the sender's checks leave (see the crate's implementation notes). A
+    /// closure that is not needed is not run.
     ///
     /// # Examples
     ///
@@ -590,7 +642,7 @@ impl<T, W: Copy> SlotReceiver<T, W> {
         keep: impl FnOnce(&mut T, &mut T),
     ) -> Option<&mut T> {
         let shared = &*self.shared;
-        if let Some(mut new) = shared.to_receiver.pop() {
+        if let Some(mut new) = shared.claim() {
             match self.value.take() {
                 None => self.value = Some(new),
                 Some(mut old) => {
@@ -599,9 +651,9 @@ impl<T, W: Copy> SlotReceiver<T, W> {
                     shared.give_back(Returned::Replaced(old));
                 }
             }
-            // After the return is in `to_sender`: the sender sends again only
-            // after it sees this.
-            shared.pending.store(false, Ordering::Release);
+            // After the pop and the return: the sender pushes again only after it
+            // sees this.
+            shared.state.store(EMPTY, Ordering::Release);
         }
         if shared.recall.load(Ordering::Acquire) {
             if let Some(mut value) = self.value.take() {
@@ -664,12 +716,20 @@ impl<T, W> Drop for SlotReceiver<T, W> {
         if let Some(value) = self.value.take() {
             push_dropped(shared, value);
         }
-        if let Some(value) = shared.to_receiver.pop() {
-            push_dropped(shared, value);
-            shared.pending.store(false, Ordering::Release);
+        // Close after the pushes: a sender that sees `CLOSED` takes them back.
+        if shared
+            .state
+            .compare_exchange(EMPTY, CLOSED, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            // A value is on its way. Only a recall takes it first, and no send
+            // follows a recall until the receiver answers it, so the store
+            // overwrites no newer send.
+            if let Some(value) = shared.claim() {
+                push_dropped(shared, value);
+            }
+            shared.state.store(CLOSED, Ordering::Release);
         }
-        // After the pushes: a sender that sees it takes them back.
-        shared.receiver_dropped.store(true, Ordering::Release);
     }
 }
 

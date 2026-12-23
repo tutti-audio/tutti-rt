@@ -1,7 +1,7 @@
 //! The sender and the receiver on two threads, for many rounds of random
-//! operations from a fixed seed. The protocol rests on `ArrayQueue` and has no
-//! loom model (see the crate's implementation notes); these runs check it on the
-//! shipped code instead: no push back ever finds `to_sender` full (it would panic),
+//! operations from a fixed seed. The loom models (`slot_loom.rs`) take each
+//! `ArrayQueue` call as one step; these runs check the shipped code on real
+//! threads: no push back ever finds `to_sender` full (it would panic),
 //! and every value created is destroyed exactly once, by the end of the run.
 
 use std::sync::Arc;
@@ -199,4 +199,45 @@ fn a_recall_and_a_receive_race_for_the_sent_value() {
         }
     });
     assert_eq!(withdrawn + received, RACES);
+}
+
+/// **A send racing the receiver's drop never strands its value.** Either the send
+/// is refused and gives the value back, or the value comes back as dropped. Each
+/// round releases both threads at once and delays the drop by a varying spin, so
+/// that the drop lands at different points of the send.
+#[test]
+fn a_send_racing_the_receivers_drop_never_strands_the_value() {
+    const RACES: u32 = 100_000;
+    let barrier = std::sync::Barrier::new(2);
+    let (receivers, dropping) = std::sync::mpsc::channel::<SlotReceiver<u32>>();
+    std::thread::scope(|scope| {
+        let barrier = &barrier;
+        scope.spawn(move || {
+            for (round, receiver) in (0..RACES).zip(dropping) {
+                barrier.wait();
+                for _ in 0..round % 200 {
+                    std::hint::spin_loop();
+                }
+                drop(receiver);
+                barrier.wait();
+            }
+        });
+        // Owned here, so that a failed assertion closes the channel and ends the
+        // other thread.
+        let receivers = receivers;
+        for round in 0..RACES {
+            let (mut sender, receiver) = slot::<u32>();
+            receivers.send(receiver).expect("the other thread runs");
+            barrier.wait();
+            let sent = sender.send(round);
+            barrier.wait();
+            assert!(sender.is_receiver_dropped());
+            assert!(!sender.is_pending(), "round {round}");
+            let back = sender.take_back();
+            match sent {
+                Ok(()) => assert_eq!(back, Some(Returned::Dropped(round)), "round {round}"),
+                Err(value) => assert_eq!((value, back), (round, None), "round {round}"),
+            }
+        }
+    });
 }

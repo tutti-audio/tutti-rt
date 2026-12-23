@@ -27,5 +27,10 @@ crossbeam-utils = "0.8.21"
 # The receiver's `ControlDrop`: dropped inside an audio block, it panics in a debug build.
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
 
+# Under `--cfg loom` the slot's atomics are loom's, so `tests/slot_loom.rs` checks the
+# shipped protocol. `ArrayQueue` is not: a model takes each of its calls as one step.
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
+
 [dev-dependencies]
 tutti-rt-scope = { path = "../tutti-rt-scope" }

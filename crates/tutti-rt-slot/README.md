@@ -8,12 +8,12 @@ Moves one owned value between a control thread and the audio thread (once per bl
 
 Reach for it when the audio thread should own an object while it runs (a processor, a voice, a renderer) and the control thread must now and then get it back or swap it, for example to reconfigure it.
 
-- The control thread's `SlotSender` sends, recalls and takes back; the audio thread's `SlotReceiver` calls `receive` once per block. Neither waits on the other, and the audio thread never allocates or frees.
+- The control thread's `SlotSender` sends, recalls and takes back; the audio thread's `SlotReceiver` calls `receive` once per block. The audio thread never waits on the control thread, and never allocates or frees. The control thread can wait in one call, `take_back`, while the audio thread is part way through returning a value.
 - A value is in exactly one place: a send while anything is in flight is refused and the value comes back in the `Err`.
 - To send a replacement, wait until `is_pending` is false, drain `take_back`, then call `send`, in that order; `SlotSender::send` says why.
 - A returned value says why it came back: `Recalled`, `Replaced` or `Dropped`. If the receiver is dropped while it has a value, the value goes back to the sender as it was instead of being destroyed on the audio thread.
 - A recall can carry a reason the audio thread reads (`slot_with_reason`).
-- No `unsafe` code. The protocol rests on `crossbeam-queue`'s `ArrayQueue` and has no loom model; see the implementation notes in the documentation.
+- No `unsafe` code. The values travel in `crossbeam-queue`'s `ArrayQueue`; loom models check the state word around it (see the implementation notes in the documentation).
 
 ## Example
 
