@@ -61,7 +61,7 @@ fn epochs_compare_across_the_wrap() {
 }
 
 /// **A drain over slots no write has touched skips the sweep.** Only the
-/// generation keeps it off once the slot's own record is forgotten.
+/// generation keeps it off once the slot is marked and its own record forgotten.
 #[test]
 fn an_unchanged_generation_skips_the_sweep() {
     let (mut writer, mut reader) = seq_slots::<f64>(1);
@@ -69,9 +69,42 @@ fn an_unchanged_generation_skips_the_sweep() {
     writer.write(0, 1.0);
     assert_eq!(drained(&mut reader), [(0, 1.0)]);
     reader.seen[0] = 0;
+    reader.pending[0] = 1;
     assert!(drained(&mut reader).is_empty(), "the sweep was skipped");
     writer.write(0, 2.0);
     assert_eq!(drained(&mut reader), [(0, 2.0)]);
+}
+
+/// **Every slot is reached**, on both sides of each 64-slot word, in index order
+/// and once each, and a later drain yields only what changed after the first.
+#[test]
+fn slots_across_words_are_each_yielded_once_in_order() {
+    let (mut writer, mut reader) = seq_slots::<f64>(130);
+    let slots = [129, 0, 64, 63, 127, 128, 1];
+    for slot in slots {
+        writer.write(slot, slot as f64);
+    }
+    let mut ordered = slots.map(|slot| (slot, slot as f64));
+    ordered.sort_by_key(|&(slot, _)| slot);
+    assert_eq!(drained(&mut reader), ordered);
+    writer.write(64, 0.5);
+    assert_eq!(drained(&mut reader), [(64, 0.5)]);
+    for slot in 0..130 {
+        writer.write(slot, 2.0);
+    }
+    assert_eq!(drained(&mut reader).len(), 130);
+}
+
+/// **A slot read before its bit is taken is not yielded twice**: the write a
+/// drain already copied leaves its bit for the next one.
+#[test]
+fn a_write_already_copied_is_not_yielded_again_for_its_bit() {
+    let (mut writer, mut reader) = seq_slots::<f64>(2);
+    writer.write(0, 1.0);
+    assert_eq!(drained(&mut reader), [(0, 1.0)]);
+    writer.changed[0].fetch_or(1, Ordering::Release);
+    writer.write(1, 2.0);
+    assert_eq!(drained(&mut reader), [(1, 2.0)]);
 }
 
 /// **A value of any size round-trips whole**, with its epoch beside it.

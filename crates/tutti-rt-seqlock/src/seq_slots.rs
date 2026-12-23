@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::sync::{AtomicU32, Ordering, fence};
+use crate::sync::{AtomicU32, AtomicU64, Ordering, fence};
 use bytemuck::{NoUninit, Pod, Zeroable};
 use tutti_rt_metrics::{Gauge, GaugeWriter, gauge};
 
@@ -16,6 +16,9 @@ struct Stamped<T> {
     value: T,
     epoch: u32,
 }
+
+/// Slots per word of the changed set: one bit each.
+const BITS: usize = u64::BITS as usize;
 
 /// Whether serial `a` is before serial `b`, as 32-bit serial numbers.
 const fn before(a: u32, b: u32) -> bool {
@@ -136,12 +139,15 @@ pub fn seq_slots<T: Pod>(len: usize) -> (SeqSlotsWriter<T>, SeqSlotsReader<T>) {
     let readers = cells.iter().map(SeqLockWriter::reader).collect();
     let (epoch_writer, epoch) = gauge(Epoch(0));
     let dirty = Arc::new(AtomicU32::new(0));
+    let words = len.div_ceil(BITS);
+    let changed: Arc<[AtomicU64]> = (0..words).map(|_| AtomicU64::new(0)).collect();
     (
         SeqSlotsWriter {
             cells,
             epoch: 0,
             epoch_word: epoch_writer,
             generation: 0,
+            changed: Arc::clone(&changed),
             dirty: Arc::clone(&dirty),
         },
         SeqSlotsReader {
@@ -150,6 +156,8 @@ pub fn seq_slots<T: Pod>(len: usize) -> (SeqSlotsWriter<T>, SeqSlotsReader<T>) {
             scratch: Vec::with_capacity(len),
             epoch,
             generation: 0,
+            changed,
+            pending: vec![0; words],
             dirty,
         },
     )
@@ -164,11 +172,14 @@ pub fn seq_slots<T: Pod>(len: usize) -> (SeqSlotsWriter<T>, SeqSlotsReader<T>) {
 /// Each slot is a [`SeqLockWriter`] and [`SeqLockReader`] pair, so the copy protocol is
 /// theirs; this type adds the epoch and the generation around it.
 ///
-/// The writer bumps a generation (wrapping, 32 bits) after every cell write. The
-/// reader loads it before its reads and sweeps only when it differs from the one
-/// it last recorded, so a drain over untouched slots is one load. It records the
-/// generation only after a sweep that no write overlapped, so a copy a write tore
-/// is read again by the next drain and never missed.
+/// The writer sets the slot's bit in a shared set after every cell write, then
+/// bumps a generation (wrapping, 32 bits). The reader loads the generation before
+/// its reads and sweeps only when it differs from the one it last recorded, so a
+/// drain over untouched slots is one load. A sweep takes the set's bits and reads
+/// only the slots they name, so it costs one load per 64 slots and one copy per
+/// changed slot. It keeps the bit of a copy a write tore, and records the
+/// generation only after a sweep that no write overlapped, so the next drain
+/// reads that slot again and never misses it.
 ///
 /// `new_epoch` ends with a `SeqCst` fence, so that a thread that sees anything
 /// you do after `new_epoch` returns also sees the new epoch: an old value is
@@ -186,6 +197,8 @@ pub struct SeqSlotsWriter<T: Pod> {
     epoch_word: GaugeWriter<Epoch>,
     /// Counts the writes (wrapping), stored after each cell write.
     generation: u32,
+    /// A bit per slot written and not yet taken by the reader.
+    changed: Arc<[AtomicU64]>,
     dirty: Arc<AtomicU32>,
 }
 
@@ -201,8 +214,10 @@ impl<T: Pod> SeqSlotsWriter<T> {
             value,
             epoch: self.epoch,
         });
-        // After the cell write: a reader that loads this generation and then
-        // reads the cells sees the write.
+        // After the cell write: a reader that takes the bit and then reads the
+        // cell sees the write.
+        self.changed[index / BITS].fetch_or(1 << (index % BITS), Ordering::Release);
+        // After the bit: a reader that loads this generation finds the bit.
         self.generation = self.generation.wrapping_add(1);
         self.dirty.store(self.generation, Ordering::Release);
     }
@@ -308,6 +323,11 @@ pub struct SeqSlotsReader<T: Pod> {
     epoch: Gauge<Epoch>,
     /// The generation of the last sweep that no write overlapped.
     generation: u32,
+    /// A bit per slot written and not yet taken here.
+    changed: Arc<[AtomicU64]>,
+    /// The bits taken from `changed` whose slot is still to be read: a write
+    /// tore the last copy.
+    pending: Vec<u64>,
     dirty: Arc<AtomicU32>,
 }
 
@@ -372,17 +392,32 @@ impl<T: Pod> SeqSlotsReader<T> {
             return;
         }
         let mut contended = false;
-        for (slot, cell) in self.cells.iter().enumerate() {
-            match cell.read_once() {
-                Attempt::Stable(sequence, stamped) => {
-                    if sequence != self.seen[slot] {
-                        self.seen[slot] = sequence;
-                        // At most one per slot, within the reserved room.
-                        self.scratch.push((slot, stamped));
+        for (word, (changed, pending)) in self.changed.iter().zip(&mut self.pending).enumerate() {
+            // Only this reader clears a bit, and the generation's load already
+            // orders this one after the bits of the writes it counts, so a
+            // relaxed load misses none of them.
+            if changed.load(Ordering::Relaxed) != 0 {
+                *pending |= changed.swap(0, Ordering::Acquire);
+            }
+            let mut bits = *pending;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let slot = word * BITS + bit;
+                match self.cells[slot].read_once() {
+                    Attempt::Stable(sequence, stamped) => {
+                        *pending &= !(1 << bit);
+                        // The same write again: its copy was taken before its bit.
+                        if sequence != self.seen[slot] {
+                            self.seen[slot] = sequence;
+                            // At most one per slot, within the reserved room.
+                            self.scratch.push((slot, stamped));
+                        }
                     }
+                    // A bit is set after its slot's first write, so only `Torn`
+                    // comes here.
+                    Attempt::Unwritten | Attempt::Torn => contended = true,
                 }
-                Attempt::Unwritten => {}
-                Attempt::Torn => contended = true,
             }
         }
         if !contended {

@@ -136,7 +136,8 @@ fn a_drained_write_made_after_a_hold_is_seen_under_the_hold() {
 /// a write overlapped does not record its generation, so the drain after the
 /// writer is done reads the cell again: the values yielded end with `2`, once,
 /// and a sweep that claims a generation has yielded the write it names. The
-/// model fails with the generation recorded after a contended sweep.
+/// model fails with the generation recorded after a contended sweep, with the bit
+/// of a torn copy dropped, or with the bit set before the cell is written.
 #[test]
 fn a_torn_sweep_does_not_record_its_generation_and_loses_no_write() {
     loom::model(|| {
@@ -162,5 +163,38 @@ fn a_torn_sweep_does_not_record_its_generation_and_loses_no_write() {
         assert_eq!(reader.swept(), Generation::new(2), "a quiet drain");
         assert_eq!(yielded.last(), Some(&2), "the last write: {yielded:?}");
         assert_eq!(yielded.iter().filter(|&&v| v == 2).count(), 1);
+    });
+}
+
+/// **A write to one slot while another is drained is not lost with its bit.** Two
+/// slots share a word of the changed set, and the reader takes the whole word
+/// while the writer adds a bit to it: over both drains each slot yields its value
+/// once, and a sweep that claims a write has yielded it. The model fails if the
+/// bit is set after the generation is stored.
+#[test]
+fn a_write_beside_a_drained_slot_is_yielded_once() {
+    loom::model(|| {
+        let (mut writer, mut reader) = seq_slots::<u32>(2);
+        let handle = thread::spawn(move || {
+            writer.write(0, 1);
+            writer.write(1, 2);
+        });
+
+        let mut yielded = Vec::new();
+        reader.drain(|slot, value, _| yielded.push((slot, value)));
+        for (generation, written) in [(1, (0, 1)), (2, (1, 2))] {
+            if reader.swept().has_reached(Generation::new(generation)) {
+                assert!(
+                    yielded.contains(&written),
+                    "swept past a write it did not yield: {yielded:?}"
+                );
+            }
+        }
+        handle.join().unwrap();
+
+        reader.drain(|slot, value, _| yielded.push((slot, value)));
+        assert_eq!(reader.swept(), Generation::new(2), "a quiet drain");
+        yielded.sort_unstable();
+        assert_eq!(yielded, [(0, 1), (1, 2)]);
     });
 }
