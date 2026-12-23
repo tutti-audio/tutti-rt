@@ -8,7 +8,7 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
 /// The primary thread's id, written once by [`init`] (0 until it has run; no
 /// thread has id 0).

@@ -20,7 +20,7 @@ libc = "0.2.100"
 
 # The primary thread's and the calling thread's ids.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 
 # The default harness runs every test on a spawned thread, so the cases that need the
 # process's main thread are a `harness = false` target.
