@@ -4,7 +4,7 @@
 [![docs.rs](https://docs.rs/tutti-rt-panic/badge.svg)](https://docs.rs/tutti-rt-panic)
 [![license](https://img.shields.io/crates/l/tutti-rt-panic.svg)](#license)
 
-Guards for the body of a callback that C, the OS or a plugin calls, so a panic in it never unwinds into the caller (which aborts the process). `PanicCounter` counts the panic and returns its `Payload`; `Fuse` stops running the body after the first one and returns the `Payload` of that panic; `catch` contains the panic of one call and keeps nothing. A guard never frees the payload: the caller drops it on a thread where freeing is allowed, and the audio thread moves it to the control side instead.
+Guards for the body of a callback that C, the OS or a plugin calls, so a panic in it never unwinds into the caller (which aborts the process). `PanicCounter` counts the panic and returns its `Payload`; `Fuse` stops running the body after the first one and returns the `Payload` of that panic; `catch` contains the panic of one call and keeps nothing. A guard never frees the payload: the caller drops it on a thread where freeing is allowed, and the audio thread puts it in a `PayloadBin`, which the control side clears.
 
 Use `PanicCounter` when the callback may be called again and each call stands alone, and `Fuse` when whatever the body was writing may be half-written, so its owner must stop. Use `catch` for a body that runs once, such as a thread's:
 

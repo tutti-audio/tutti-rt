@@ -11,7 +11,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use tutti_rt_metrics::SharedCounter;
-use tutti_rt_panic::{Fuse, Fused, PanicCounter, install_hook};
+use tutti_rt_panic::{Fuse, Fused, PanicCounter, PayloadBin, catch, install_hook};
 use tutti_rt_scope::{RealtimeScope, permit};
 
 struct CountingAllocator;
@@ -19,6 +19,7 @@ struct CountingAllocator;
 thread_local! {
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
     static FREES: Cell<usize> = const { Cell::new(0) };
+    static CLEARING: Cell<bool> = const { Cell::new(false) };
 }
 
 // SAFETY: every call forwards to `System` unchanged; the counters are thread-locals with a
@@ -33,7 +34,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if RealtimeScope::is_inside() {
+        if RealtimeScope::is_inside() || CLEARING.try_with(Cell::get).unwrap_or(false) {
             let _ = FREES.try_with(|n| n.set(n.get() + 1));
         }
         // SAFETY: `ptr` came from `alloc` above, which is `System`'s.
@@ -114,4 +115,41 @@ fn dropping_the_payload_inside_a_scope_is_the_only_free_of_its_box() {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)));
     });
     assert!(frees >= 1, "the payload's box is freed by its drop");
+}
+
+/// Frees made while the bin is cleared, outside any scope.
+fn clear(bin: &PayloadBin) -> usize {
+    let (_, before) = counts();
+    CLEARING.with(|on| on.set(true));
+    bin.clear();
+    CLEARING.with(|on| on.set(false));
+    counts().1 - before
+}
+
+#[test]
+fn a_bin_frees_its_payloads_when_it_is_cleared_and_leaks_the_rest() {
+    install_hook();
+    let bin = PayloadBin::new();
+    let _ = catch(|| -> () { panic!("warm up") });
+    let panics = PayloadBin::CAPACITY + 2;
+
+    let payloads: Vec<_> = (0..panics)
+        .map(|_| catch(|| -> () { panic!("literal") }).unwrap_err())
+        .collect();
+    let (rest, allocations, frees) = inside_a_scope(|| {
+        let mut payloads = payloads.into_iter();
+        for payload in payloads.by_ref() {
+            bin.put(payload);
+        }
+        payloads
+    });
+    assert_eq!((allocations, frees), (0, 0), "the scope allocated or freed");
+    drop(rest);
+
+    assert_eq!(clear(&bin), PayloadBin::CAPACITY);
+    assert_eq!(clear(&bin), 0, "a payload is freed once");
+
+    // A cleared bin has room again.
+    bin.put(catch(|| -> () { panic!("literal") }).unwrap_err());
+    assert_eq!(clear(&bin), 1);
 }

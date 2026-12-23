@@ -440,6 +440,7 @@ dependencies = [
 name = "tutti-rt-panic"
 version = "0.1.0"
 dependencies = [
+ "tutti-rt-lock",
  "tutti-rt-metrics",
  "tutti-rt-scope",
 ]

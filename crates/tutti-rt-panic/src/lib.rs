@@ -32,11 +32,9 @@
 //!
 //! - An OS callback thread or a control thread drops it, or reads
 //!   [`Payload::message`] and then drops it.
-//! - The audio thread moves it out instead: into a slot the control side sized
-//!   beforehand (an `Option<Payload>` in a bounded queue, a cell that moves it) and
-//!   that the control side empties. A refused move gives the `Payload` back to
-//!   the audio thread, which must then keep it in place (the slot stays full
-//!   until the control side drains it) rather than drop it.
+//! - The audio thread puts it in a [`PayloadBin`], which the control side clears.
+//!   It may also move it into a slot of its own that the control side empties; a
+//!   payload that finds no room must be kept or leaked, never dropped there.
 //!
 //! A `Payload` holds a [`tutti_rt_scope::ControlDrop`], so a drop
 //! inside a [`tutti_rt_scope::RealtimeScope`] panics in a debug build and
@@ -124,6 +122,8 @@
 
 #![forbid(unsafe_code)]
 
+mod payload_bin;
+
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, PanicHookInfo, catch_unwind};
 use std::sync::Once;
@@ -132,6 +132,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tutti_rt_metrics::Count;
 use tutti_rt_metrics::SharedCounter;
 use tutti_rt_scope::ControlDrop;
+
+pub use payload_bin::PayloadBin;
 
 thread_local! {
     // How many guards are running a body on this thread. `const`-initialized with

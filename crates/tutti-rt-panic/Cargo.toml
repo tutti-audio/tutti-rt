@@ -19,6 +19,8 @@ workspace = true
 rtsan = ["tutti-rt-scope/rtsan"]
 
 [dependencies]
+# `Mutex`, whose `try_lock` a `PayloadBin` is filled through.
+tutti-rt-lock = { version = "0.1.0", path = "../tutti-rt-lock" }
 # `Count`, the type of the total a `PanicCounter` adds to.
 tutti-rt-metrics = { version = "0.1.0", path = "../tutti-rt-metrics" }
 # `ControlDrop`, which makes a `Payload` dropped inside an audio block a debug-build panic.
