@@ -69,6 +69,10 @@ fn a_recall_racing_a_receive_gets_the_value_once() {
 
         // Answers a recall the first block did not see.
         assert!(receiver.receive(|_| {}, |_, _| {}).is_none());
+        assert!(
+            !sender.is_pending(),
+            "a value taken by either end is not on its way"
+        );
         match withdrawn {
             Some(value) => assert_eq!((value, sender.take_back()), (1, None)),
             None => assert_eq!(sender.take_back(), Some(Returned::Recalled(1))),
