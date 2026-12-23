@@ -3,6 +3,8 @@
 use crate::batch::with_batch;
 use crate::record::{Record, TEXT_CAPACITY};
 use core::fmt;
+use core::iter::Sum;
+use core::ops::{Add, AddAssign};
 use crossbeam_queue::ArrayQueue;
 use std::sync::Arc;
 use std::sync::mpsc::{TryRecvError, TrySendError};
@@ -15,6 +17,9 @@ use tutti_rt_scope::ControlDrop;
 /// A record counts once however many [repeats](Record::repeats) it carries. Each total only grows
 /// and is exact when read, but they are read one after another, so totals read while a sender
 /// counts may come from different moments.
+///
+/// Adding two sums them field by field, saturating, so an app that reads several logs can total
+/// them with [`sum`](Iterator::sum).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Lost {
     /// Distinct records a thread logged past [`BATCH_CAPACITY`](crate::BATCH_CAPACITY) between two
@@ -34,6 +39,37 @@ impl fmt::Display for Lost {
             "{} lost to a full batch, {} to a full ring, {} as too long",
             self.batch_full, self.ring_full, self.too_long
         )
+    }
+}
+
+/// Field by field, saturating at `u64::MAX`.
+impl Add for Lost {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            batch_full: self.batch_full.saturating_add(other.batch_full),
+            ring_full: self.ring_full.saturating_add(other.ring_full),
+            too_long: self.too_long.saturating_add(other.too_long),
+        }
+    }
+}
+
+impl AddAssign for Lost {
+    fn add_assign(&mut self, other: Self) {
+        *self = *self + other;
+    }
+}
+
+impl Sum for Lost {
+    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        iter.fold(Self::default(), Add::add)
+    }
+}
+
+impl<'a> Sum<&'a Lost> for Lost {
+    fn sum<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
+        iter.copied().sum()
     }
 }
 

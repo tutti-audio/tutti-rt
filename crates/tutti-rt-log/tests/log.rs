@@ -745,3 +745,53 @@ fn the_receiver_is_disconnected_only_once_every_clone_is_gone() {
     assert!(receiver.try_recv().is_ok());
     assert_eq!(receiver.try_recv(), Err(TryRecvError::Disconnected));
 }
+
+#[test]
+fn losses_add_field_by_field() {
+    let one = Lost {
+        batch_full: 1,
+        ring_full: 20,
+        too_long: 300,
+    };
+    let other = Lost {
+        batch_full: 4,
+        ring_full: 50,
+        too_long: 600,
+    };
+    let both = Lost {
+        batch_full: 5,
+        ring_full: 70,
+        too_long: 900,
+    };
+    assert_eq!(one + other, both);
+    let mut total = one;
+    total += other;
+    assert_eq!(total, both);
+    assert_eq!([one, other].into_iter().sum::<Lost>(), both);
+    assert_eq!([one, other].iter().sum::<Lost>(), both);
+    assert_eq!(std::iter::empty::<Lost>().sum::<Lost>(), Lost::default());
+}
+
+#[test]
+fn a_sum_of_losses_saturates_each_field_alone() {
+    let most = Lost {
+        batch_full: u64::MAX,
+        ring_full: u64::MAX - 1,
+        too_long: 7,
+    };
+    let more = Lost {
+        batch_full: 1,
+        ring_full: 2,
+        too_long: 1,
+    };
+    let full = Lost {
+        batch_full: u64::MAX,
+        ring_full: u64::MAX,
+        too_long: 8,
+    };
+    assert_eq!(most + more, full);
+    let mut total = most;
+    total += more;
+    assert_eq!(total, full);
+    assert_eq!([most, more].iter().sum::<Lost>(), full);
+}

@@ -57,6 +57,24 @@ impl Generation {
         self.0
     }
 
+    /// Returns the generation one after this one. The serial wraps, so
+    /// `u32::MAX` is followed by zero, which
+    /// [has reached](Self::has_reached) it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_seqlock::Generation;
+    ///
+    /// let last = Generation::new(u32::MAX);
+    /// assert_eq!(last.next(), Generation::new(0));
+    /// assert!(last.next().has_reached(last));
+    /// ```
+    #[must_use]
+    pub const fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+
     /// Returns `true` if this generation is `other` or later, as serial
     /// numbers: exact while the two are less than `2^31` writes apart.
     #[must_use]

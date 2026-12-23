@@ -205,3 +205,15 @@ fn a_generation_gauge_reads_the_latest_set() {
     assert_eq!(published.get(), Generation::new(1));
     assert!(published.get().has_reached(Generation::new(u32::MAX - 1)));
 }
+
+/// **The next generation is one serial on, wrapping to zero**, and has reached
+/// the one it follows.
+#[test]
+fn the_next_generation_wraps() {
+    for (raw, after) in [(0, 1), (41, 42), (u32::MAX - 1, u32::MAX), (u32::MAX, 0)] {
+        let next = Generation::new(raw).next();
+        assert_eq!(next, Generation::new(after));
+        assert!(next.has_reached(Generation::new(raw)));
+        assert!(!Generation::new(raw).has_reached(next));
+    }
+}
