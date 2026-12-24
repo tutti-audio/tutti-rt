@@ -95,6 +95,18 @@ jobs:
       - run: rustup show
       - run: rustup target add x86_64-unknown-none
       - run: cargo build -p tutti-rt-metrics --no-default-features --target x86_64-unknown-none --locked
+  # A target with no 64-bit atomics. `tutti-rt-main-thread` uses none and builds for it;
+  # `tutti-rt-metrics` refuses it and says why. The other crates need `std`.
+  no-64-bit-atomics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: rustup target add thumbv7em-none-eabihf
+      - run: cargo build -p tutti-rt-main-thread --target thumbv7em-none-eabihf --locked
+      - run: |
+          out=$(cargo build -p tutti-rt-metrics --no-default-features --target thumbv7em-none-eabihf --locked 2>&1) && { echo "tutti-rt-metrics was built"; exit 1; }
+          echo "$out" | grep -q 'needs native 64-bit atomics' || { echo "$out"; exit 1; }
   # Each dependency's declared lower bound is a version that builds: resolve every direct
   # dependency to its minimum and check all targets.
   min-versions:

@@ -159,6 +159,8 @@ for record in receiver.try_iter() {
 losses, `tutti-rt-panic` for `PanicSite` and
 `tutti-rt-scope` for `ControlDrop`.
 
+It needs native 64-bit atomics and refuses to build for a target without them.
+
 Part of [tutti-rt](https://github.com/tutti-audio/tutti-rt): small crates for code that runs
 on an audio thread.
 

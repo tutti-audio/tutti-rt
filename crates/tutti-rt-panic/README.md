@@ -41,6 +41,8 @@ assert!(fuse.is_blown());
 
 See the [documentation](https://docs.rs/tutti-rt-panic) for the full API and its guarantees.
 
+It needs native 64-bit atomics and refuses to build for a target without them.
+
 Part of [tutti-rt](https://github.com/tutti-audio/tutti-rt): small crates for code that runs
 on an audio thread.
 

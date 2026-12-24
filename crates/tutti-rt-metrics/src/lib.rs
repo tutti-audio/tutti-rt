@@ -104,8 +104,18 @@
 //! assert_eq!(dropped.get(), 8); // the cumulative count
 //! ```
 
+//!
+//! It needs native 64-bit atomics and refuses to build for a target without them.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(feature = "std"), no_std)]
+
+#[cfg(not(target_has_atomic = "64"))]
+compile_error!(
+    "tutti-rt-metrics needs native 64-bit atomics: a counter or a gauge is written by one \
+     thread and read by others, without tearing or a lock. A value that one thread keeps \
+     needs no such cell: use its own type, such as tutti-units' Losses or Samples with that \
+     crate's metrics feature off."
+);
 
 extern crate alloc;
 

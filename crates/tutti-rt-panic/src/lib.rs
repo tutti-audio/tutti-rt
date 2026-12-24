@@ -120,7 +120,16 @@
 //! assert!(fuse.is_blown());
 //! ```
 
+//!
+//! It needs native 64-bit atomics and refuses to build for a target without them.
 #![forbid(unsafe_code)]
+
+#[cfg(not(target_has_atomic = "64"))]
+compile_error!(
+    "tutti-rt-panic needs native 64-bit atomics: it counts caught panics with \
+     tutti-rt-metrics, for any thread to read. There is no pure form of it: code on one \
+     thread uses std::panic::catch_unwind."
+);
 
 mod payload_bin;
 

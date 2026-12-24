@@ -1,6 +1,13 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_has_atomic = "64"))]
+compile_error!(
+    "tutti-rt-log needs native 64-bit atomics: it takes records off a real-time thread and \
+     counts the lost ones with tutti-rt-metrics. There is no pure form of it: code on one \
+     thread returns what it has to report."
+);
+
 mod batch;
 mod channel;
 mod macros;

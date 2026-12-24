@@ -61,7 +61,16 @@
 //! assert_eq!(got, [(0, 10)]);
 //! ```
 
+//!
+//! It needs native 64-bit atomics and refuses to build for a target without them.
 #![forbid(unsafe_code)]
+
+#[cfg(not(target_has_atomic = "64"))]
+compile_error!(
+    "tutti-rt-seqlock needs native 64-bit atomics: it publishes values between threads, \
+     without tearing, through 64-bit words and counts. There is no pure form of it: a value \
+     that one thread keeps needs no seqlock."
+);
 
 mod seq_count;
 mod seq_lock;
