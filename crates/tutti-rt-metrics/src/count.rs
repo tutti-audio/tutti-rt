@@ -1,17 +1,16 @@
-//! [`Count`], the value a counter holds as one or more `u64` totals.
+//! [`Count`], the value of a counter: one or more `u64` totals.
 
-/// The array type `[u64; N]` (with `N >= 1`) that holds a [`Count`]'s totals.
+/// The array `[u64; N]` that holds a [`Count`]'s totals, with `N` at least 1.
 ///
-/// You cannot implement this trait; it exists so that `Count::Words` can be
-/// named.
+/// You cannot implement it. It exists so that [`Count::Words`] can be named.
 pub trait Words: words::Sealed + Copy {
-    /// The number of totals: `N`, a compile error when `N` is 0.
+    /// The number of totals, `N`. An `N` of 0 does not compile.
     const LEN: usize;
-    /// All totals zero.
+    /// Returns all totals as zero.
     fn zeroed() -> Self;
-    /// The totals as a slice of `LEN` words.
+    /// Returns the totals as a slice of `LEN` words.
     fn as_slice(&self) -> &[u64];
-    /// The totals as a mutable slice of `LEN` words.
+    /// Returns the totals as a mutable slice of `LEN` words.
     fn as_mut_slice(&mut self) -> &mut [u64];
 }
 
@@ -39,22 +38,13 @@ impl<const N: usize> Words for [u64; N] {
     }
 }
 
-/// A count made of one or more `u64` totals, so that an atomic counter can
-/// store it.
+/// A value a counter can keep: one or more `u64` totals.
 ///
-/// [`to_words`](Self::to_words) splits the value into its totals and
-/// [`from_words`](Self::from_words) rebuilds it, so
-/// `from_words(u.to_words()) == u`. A counter keeps one atomic per total and
-/// adds each total separately, saturating it at `u64::MAX`, so a carry never
-/// crosses from one total to the next. A [`Counter`](crate::Counter)
-/// and a [`SharedCounter`](crate::SharedCounter) hold a `Count`.
+/// Implement it for a newtype to get a typed counter, such as `Counter<Dropped>`, rather than a
+/// bare number. It is implemented for `u64`.
 ///
-/// Each total only grows. A reader that runs at the same time as an add may see
-/// the first total from before the add and the second from after it. If your
-/// totals must agree at one instant, do not use `Count`.
-///
-/// Implement it for a newtype to get a typed counter (`Counter<Dropped>`)
-/// rather than a bare number. It is implemented for `u64`.
+/// [`to_words`](Self::to_words) splits a value into its totals and
+/// [`from_words`](Self::from_words) rebuilds it, so `from_words(u.to_words()) == u`.
 ///
 /// # Examples
 ///
@@ -76,16 +66,22 @@ impl<const N: usize> Words for [u64; N] {
 ///
 /// assert_eq!(Dropped::from_words(Dropped(7).to_words()), Dropped(7));
 /// ```
+///
+/// # Several totals
+///
+/// Each total is added to on its own and stops at `u64::MAX`, so nothing carries from one to the
+/// next. Each only grows. A reader that overlaps an add may see the first total from before it and
+/// the second from after it. If your totals must agree at one instant, do not use `Count`.
 pub trait Count: Copy + Send + 'static {
-    /// The totals: `[u64; N]`, one word per total.
+    /// The totals: `[u64; N]`, one word each.
     type Words: Words;
     /// Returns the value as its totals.
     fn to_words(self) -> Self::Words;
-    /// Returns the value whose totals `to_words` returned.
+    /// Returns the value that has these totals.
     fn from_words(words: Self::Words) -> Self;
 }
 
-/// A bare `u64` is a count of one total.
+/// A bare `u64` is one total.
 impl Count for u64 {
     type Words = [u64; 1];
     #[inline]

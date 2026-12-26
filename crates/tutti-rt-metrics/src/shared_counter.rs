@@ -1,29 +1,4 @@
 //! [`SharedCounter`]: a [`Count`] that many threads add to.
-//!
-//! A [`Counter`](super::Counter) has one writer, by type, and a `reopen` that
-//! fails while the old writer lives. A shared counter is for a count whose adders
-//! overlap (for example, two threads that each count dropped buffers for one device): it is `Clone`,
-//! every clone shares the count, and `add` takes `&self`, so any number of
-//! threads add at once. No add is lost to another.
-//!
-//! - **Saturating.** Each word stops at `u64::MAX` on its own, as a
-//!   [`Counter`](super::Counter)'s does, never carrying into the next. With
-//!   many adders that is a compare-and-swap loop per word: lock-free (an add
-//!   retries only because another add landed), not wait-free.
-//! - **Relaxed.** A shared counter orders no other memory: reading a total tells you
-//!   nothing about other data the adder touched. No total of a [`SharedCounter::get`] is
-//!   less than in an earlier `get`.
-//! - **No closed flag.** Any clone may add, so "the last adder dropped" is
-//!   never final. Use a [`Counter`](super::Counter) for a count with one
-//!   writer that a reader must see end.
-//!
-//! **Freeing.** Drop the last clone of a shared counter on a control thread: freeing the
-//! cells allocates. A clone dropped on the audio thread is harmless only while
-//! other clones live.
-//!
-//! The words are independent, as a [`Counter`](super::Counter)'s are: a `get`
-//! that races an add may read one word before it and the next after it. Once
-//! every adding thread has joined, `get` is exact.
 
 use alloc::boxed::Box;
 use core::marker::PhantomData;
@@ -36,8 +11,13 @@ struct Cells {
     words: Box<[AtomicU64]>,
 }
 
-/// A cumulative count, added to and read by any number of threads. `Clone`:
-/// every clone adds to and reads the same cell.
+/// A total that only grows, added to and read by any number of threads.
+///
+/// Use it when the threads that count overlap, such as two that each count dropped buffers for one
+/// device. Every clone adds to the same total, [`add`](Self::add) takes `&self`, and no add is lost.
+/// For a total with one writer, whose end a reader must see, use a [`Counter`](super::Counter).
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_rt_metrics::SharedCounter;
@@ -48,13 +28,35 @@ struct Cells {
 /// b.add(3);
 /// assert_eq!(lost.get(), 5);
 /// ```
+///
+/// # Guarantees
+///
+/// - Each total stops at `u64::MAX` and never carries into the next.
+/// - Adding is lock-free but not wait-free: each total is a compare-and-swap loop, which retries
+///   only because another add landed.
+/// - It orders no other memory (`Relaxed`). No total from [`get`](Self::get) is less than an earlier
+///   `get` returned.
+/// - There is no closed flag. Any clone may add, so the total is never known to be final.
+///
+/// # Freeing
+///
+/// Drop the last clone on a control thread, because freeing is not allowed on the audio thread. A
+/// clone dropped there is harmless only while other clones exist.
 pub struct SharedCounter<U: Count> {
     cells: Arc<Cells>,
     _count: PhantomData<fn(U) -> U>,
 }
 
 impl<U: Count> SharedCounter<U> {
-    /// Creates a shared counter at zero. Allocates; call it on a control thread.
+    /// Creates a total at zero. It allocates, so call it on a control thread.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_metrics::SharedCounter;
+    ///
+    /// assert_eq!(SharedCounter::<u64>::new().get(), 0);
+    /// ```
     #[must_use]
     pub fn new() -> Self {
         let len = <U::Words as Words>::LEN;
@@ -66,11 +68,22 @@ impl<U: Count> SharedCounter<U> {
         }
     }
 
-    /// Adds `by` to the total, each total saturating at `u64::MAX` on its own.
+    /// Adds `by` to the total. It does not allocate or lock.
     ///
-    /// Does not allocate or lock. It is a compare-and-swap loop per total that
-    /// retries only when another add landed. It takes `&self`, so threads add
-    /// at once, through one shared shared counter or several clones.
+    /// Each total stops at `u64::MAX`. Threads can add at once, through one reference or several clones.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_metrics::SharedCounter;
+    ///
+    /// let lost = SharedCounter::<u64>::new();
+    /// std::thread::scope(|s| {
+    ///     s.spawn(|| lost.add(1));
+    ///     s.spawn(|| lost.add(1));
+    /// });
+    /// assert_eq!(lost.get(), 2);
+    /// ```
     #[inline]
     pub fn add(&self, by: U) {
         let by = by.to_words();
@@ -87,8 +100,10 @@ impl<U: Count> SharedCounter<U> {
         }
     }
 
-    /// The total counted so far. No word is less than in an earlier `get`.
-    /// Wait-free: one load per word; exact once every adder has finished.
+    /// Returns the total so far.
+    ///
+    /// It is wait-free: one load per word. It is exact once every adding thread has finished. One that
+    /// overlaps an add may read one word from before it and the next from after it.
     #[inline]
     #[must_use]
     pub fn get(&self) -> U {

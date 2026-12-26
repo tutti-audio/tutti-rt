@@ -1,70 +1,47 @@
 # tutti-rt-metrics
 
-[![crates.io](https://img.shields.io/crates/v/tutti-rt-metrics.svg)](https://crates.io/crates/tutti-rt-metrics)
-[![docs.rs](https://docs.rs/tutti-rt-metrics/badge.svg)](https://docs.rs/tutti-rt-metrics)
-[![license](https://img.shields.io/crates/l/tutti-rt-metrics.svg)](#license)
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-rt/blob/main/Cargo.toml)
 
-Readings an audio thread writes and any thread reads: a `Gauge` is a latest value (a level), a `Counter` is a count that only grows (dropped events), and a `SharedCounter` is a count with many writers. Reading never blocks the writer, and writing never allocates, locks or waits.
+Read measurements, such as a level or a count of dropped buffers, out of your audio callback without making it wait.
 
-Reach for it to get a measurement out of audio code without a mutex:
-
-- One writer by type: it writes through `&mut self`, so there is no read-modify-write race.
-- A read is one atomic load per word and takes nothing: nothing resets on read.
-- A closed flag says when the writer is gone, and the last value is then final.
-- The cell is allocated once, on the control side, and you drop the writer on a control thread (any thread but the audio thread).
-
-With `default-features = false` the crate is `#![no_std]` and needs only `alloc`; the `std` feature (on by default) adds the debug check that a writer is not dropped inside an audio block.
+- A gauge keeps the latest value, for a meter or a status.
+- A counter keeps a total that only grows, for one writer or several.
+- Writing never allocates or locks, so it is safe in an audio callback.
 
 ## Example
 
-```rust
-use std::thread;
-
-use tutti_rt_metrics::{NoUninit, counter, gauge};
-
-#[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
-#[repr(u8)]
-enum Level {
-    Quiet,
-    Loud,
-}
-
-// Built once, on the control side.
-let (mut level_writer, level) = gauge(Level::Quiet);
-let (mut dropped_writer, dropped) = counter::<u64>();
-
-// The audio thread writes: no allocation, no lock, no wait.
-let audio = thread::spawn(move || {
-    for _block in 0..4 {
-        level_writer.set(Level::Loud);
-        dropped_writer.add(2);
-    }
-    (level_writer, dropped_writer)
-});
-
-// Any thread reads, as often as it likes; a read takes nothing.
-let _now = (level.get(), dropped.get());
-
-// Writers drop here, on the control side, once the audio thread is done.
-let writers = audio.join().unwrap();
-drop(writers);
-assert!(level.is_closed() && dropped.is_closed());
-assert_eq!(level.get(), Level::Loud); // the latest value
-assert_eq!(dropped.get(), 8); // the cumulative count
+```toml
+[dependencies]
+tutti-rt-metrics = { git = "https://github.com/tutti-audio/tutti-rt" }
 ```
 
-See the [documentation](https://docs.rs/tutti-rt-metrics) for the full API and its guarantees.
+```rust
+use tutti_rt_metrics::{counter, gauge};
 
-It needs native 64-bit atomics and refuses to build for a target without them.
+// Build them on any thread but the audio thread.
+let (mut peak_writer, peak) = gauge(0.0_f32);
+let (mut dropped_writer, dropped) = counter::<u64>();
 
-Part of [tutti-rt](https://github.com/tutti-audio/tutti-rt): small crates for code that runs
-on an audio thread.
+// The audio thread writes.
+let audio = std::thread::spawn(move || {
+    peak_writer.set(0.5);
+    dropped_writer.add(2);
+    (peak_writer, dropped_writer)
+});
+
+// Drop the writers here, not on the audio thread.
+drop(audio.join().unwrap());
+assert_eq!(peak.get(), 0.5);
+assert_eq!(dropped.get(), 2);
+```
+
+The [documentation of the crate](https://github.com/tutti-audio/tutti-rt/blob/main/crates/tutti-rt-metrics/src/lib.rs) has the full API and its guarantees. Build it with `cargo doc --open -p tutti-rt-metrics`.
+
+The crate needs native 64-bit atomics. It works without the standard library (`no_std`, with `alloc`) when you turn off the default `std` feature. It needs Rust 1.100 or later; that minimum is raised only in a minor release.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
 
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion
-in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
-without any additional terms or conditions.
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
