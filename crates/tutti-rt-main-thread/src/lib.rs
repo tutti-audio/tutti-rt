@@ -31,7 +31,7 @@
 //! assert!(other.join().unwrap());
 //! ```
 //!
-//! # What to use
+//! # What should you use?
 //!
 //! - To require the main thread in your function: take a [`MainThreadMarker`].
 //! - To ask later, from a callback on an unknown thread, whether this is that thread:

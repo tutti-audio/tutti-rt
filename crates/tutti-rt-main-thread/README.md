@@ -21,10 +21,12 @@ use tutti_rt_main_thread::MainThreadMarker;
 
 fn open_window(_: MainThreadMarker) {}
 
-// A doctest's `main` runs on the process's main thread.
-let main = MainThreadMarker::new().expect("on the main thread");
-open_window(main);
-assert!(std::thread::spawn(|| MainThreadMarker::new().is_none()).join().unwrap());
+fn main() {
+    // `main` runs on the program's main thread.
+    let main = MainThreadMarker::new().expect("on the main thread");
+    open_window(main);
+    assert!(std::thread::spawn(|| MainThreadMarker::new().is_none()).join().unwrap());
+}
 ```
 
 The [documentation of the crate](https://github.com/tutti-audio/tutti-rt/blob/main/crates/tutti-rt-main-thread/src/lib.rs) has the full API and its guarantees. Build it with `cargo doc --open -p tutti-rt-main-thread`.
