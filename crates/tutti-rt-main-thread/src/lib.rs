@@ -59,12 +59,13 @@
 //! # Platform support
 //!
 //! `current_thread_id` exists on Unix and Windows only. The crate is `no_std`.
-//!
-//! # Implementation notes
-//!
-//! The `unsafe` is of three kinds: the operating system queries, one module per system, each behind
-//! a safe function; `new_unchecked`, whose `# Safety` section names your duty; and the `Send` and
-//! `Sync` implementations of `MainThreadCell`, which its thread check makes sound.
+
+// The `unsafe` in this crate.
+//
+// The `unsafe` is of three kinds: the operating system queries, one module per system, each behind
+// a safe function; `new_unchecked`, whose `# Safety` section names your duty; and the `Send` and
+// `Sync` implementations of `MainThreadCell`, which its thread check makes sound.
+
 #![cfg_attr(not(test), no_std)]
 
 use core::cell::UnsafeCell;

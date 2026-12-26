@@ -83,23 +83,22 @@ fn word_of(chunk: &[u8]) -> u64 {
 ///     writer.write(1);
 /// }
 /// ```
-///
-/// # Implementation notes
-///
-/// The value is stored as its bytes in `u64` words: its size rounded up to a whole word, with the
-/// rest of the last word zero. Beside them is a [`SeqCount`]: zero until the first write, then 1, 2,
-/// 3 and so on.
-///
-/// The words are atomics, stored and loaded `Relaxed`. A read racing a write copies stale or mixed
-/// words, and the check discards them, so there is no data race.
-///
-/// - A write calls [`write_begin`](SeqCount::write_begin), stores the words, then
-///   [`write_end`](SeqCount::write_end) with the next number.
-/// - A read calls [`read_begin`](SeqCount::read_begin), loads the words, then
-///   [`read_retry`](SeqCount::read_retry). The copy is good only if the number is unchanged.
-///
-/// The memory ordering is [`SeqCount`'s](SeqCount#memory-ordering). The count and the words are two
-/// allocations, made once in [`new`](Self::new).
+// How the value is stored and read.
+//
+// The value is stored as its bytes in `u64` words: its size rounded up to a whole word, with the
+// rest of the last word zero. Beside them is a `SeqCount`: zero until the first write, then 1, 2,
+// 3 and so on.
+//
+// The words are atomics, stored and loaded `Relaxed`. A read racing a write copies stale or mixed
+// words, and the check discards them, so there is no data race.
+//
+// - A write calls `write_begin`, stores the words, then
+//   `write_end` with the next number.
+// - A read calls `read_begin`, loads the words, then
+//   `read_retry`. The copy is good only if the number is unchanged.
+//
+// The memory ordering is `SeqCount`'s. The count and the words are two
+// allocations, made once in `new`.
 pub struct SeqLockWriter<T: NoUninit + AnyBitPattern> {
     cell: Cell,
     /// The number of the last completed write: the writer's own copy, so a

@@ -82,81 +82,87 @@
 //! Drop a [`Notifier`] on a control thread (any thread but the audio thread). The last clone to drop
 //! frees memory, and a debug build panics if that happens in a `RealtimeScope`.
 //!
-//! # Implementation notes
+//! # Platform support
 //!
-//! Each notifier has a flag (`raised`) and a slot for one `Waker`.
-//!
-//! **notify** (audio thread): set `raised` (a swap), make a `SeqCst` fence, then
-//! [unpark](std::thread::Thread::unpark) the tick thread only if `waiting` is set. A notifier nobody
-//! waits on costs a swap, a fence and a load.
-//!
-//! **tick pass**: for each notifier with `raised` set and a waker stored, take the waker and wake
-//! it. A pass never clears `raised`; only the waiting side does. The tick thread parks until the set
-//! is shut or some notifier is raised and has a stored waker. So a raised notifier with nobody
-//! waiting does not make it spin, and a pass that took a waker leaves nothing pending.
-//!
-//! **wait poll** (control side):
-//!
-//! 1. if `raised.swap(false)`, the poll is `Ready`;
-//! 2. otherwise store the context's waker;
-//! 3. make a fence, then check `raised` again: if it is set, take the waker back, clear `raised` and
-//!    return `Ready`; otherwise `Pending`.
-//!
-//! ## The ordering
-//!
-//! The poll's fence and the notification's are a store-load pair. The poll stores `waiting`, fences,
-//! loads `raised`; the notification stores `raised`, fences, loads `waiting`. So either the poll
-//! sees the notification in step 3, or the notification sees `waiting` and unparks the tick, whose
-//! next pass wakes the waker.
-//!
-//! Step 3 covers a notification and a pass that both land before step 2. A wake that finds the flag
-//! already cleared is spurious, and the future polls again.
-//!
-//! Every write to `raised` is a swap. A plain store racing the waiting side's swap is a case loom
-//! orders inside the swap's read-modify-write, and its model then loses a notification that no
-//! execution of the swap loses.
-//!
-//! ## Waking the tick
-//!
-//! [`Thread::unpark`](std::thread::Thread::unpark) makes std's park token available, and a
-//! [`park`](std::thread::park) that finds it returns at once. So a notification that races the
-//! tick's park is never lost. The tick checks its condition after every return, which absorbs a
-//! stale token or a spurious wake.
-//!
-//! The notification's fence is the only one the wake-up needs. The tick makes one when it records
-//! its thread, so a notification that finds no thread yet has its `raised` seen by the tick's first
-//! check.
-//!
-//! ## What `unpark` costs on the audio thread
-//!
-//! It is one atomic swap, and a wake only when the thread is parked:
-//!
-//! - a futex wake on Linux, Android, Windows and `wasm32` with atomics;
-//! - a libdispatch semaphore signal on Apple targets.
-//!
-//! It takes no lock and allocates nothing there. Other Unix targets that std parks with a mutex and
-//! a condition variable (such as illumos and Solaris) take that mutex, so a notification is not
-//! lock-free there.
-//!
-//! ## Shutdown
-//!
-//! Dropping the [`Notifiers`] sets `shut` and runs one **last pass** over every live notifier: on
-//! the tick's way out of [`Tick::run`], or, where there is no tick, in the drop itself.
-//!
-//! The last pass takes every stored waker. A raised notifier's waker is woken. An unraised one's is
-//! dropped unwoken, which breaks the cycle a parked future makes (executor task, future,
-//! [`Listener`], its state, stored waker, task).
-//!
-//! After `shut`, a wait poll never leaves a waker stored. Step 2 is skipped when `shut` is already
-//! set, and a poll that stored one checks `shut` after step 3's fence and takes the waker back.
-//!
-//! `shut`'s store, a fence, then the last pass's takes pair with the poll's store of the waker, a
-//! fence, then its load of `shut`. So either the last pass finds the waker, or the poll sees `shut`
-//! and removes it itself.
-//!
-//! A notification concurrent with the drop can land after the last pass read the notifier unraised.
-//! Its waker is released unwoken, and the future stays parked under an executor that outlives the
-//! set.
+//! On Linux, Android, Windows and Apple targets a notification takes no lock. On the Unix targets where
+//! std parks a thread with a mutex, such as illumos and Solaris, it takes that mutex.
+
+// How a notification reaches its waiter.
+//
+// Each notifier has a flag (`raised`) and a slot for one `Waker`.
+//
+// **notify** (audio thread): set `raised` (a swap), make a `SeqCst` fence, then
+// unpark the tick thread only if `waiting` is set. A notifier nobody
+// waits on costs a swap, a fence and a load.
+//
+// **tick pass**: for each notifier with `raised` set and a waker stored, take the waker and wake
+// it. A pass never clears `raised`; only the waiting side does. The tick thread parks until the set
+// is shut or some notifier is raised and has a stored waker. So a raised notifier with nobody
+// waiting does not make it spin, and a pass that took a waker leaves nothing pending.
+//
+// **wait poll** (control side):
+//
+// 1. if `raised.swap(false)`, the poll is `Ready`;
+// 2. otherwise store the context's waker;
+// 3. make a fence, then check `raised` again: if it is set, take the waker back, clear `raised` and
+//    return `Ready`; otherwise `Pending`.
+//
+// The ordering:
+//
+// The poll's fence and the notification's are a store-load pair. The poll stores `waiting`, fences,
+// loads `raised`; the notification stores `raised`, fences, loads `waiting`. So either the poll
+// sees the notification in step 3, or the notification sees `waiting` and unparks the tick, whose
+// next pass wakes the waker.
+//
+// Step 3 covers a notification and a pass that both land before step 2. A wake that finds the flag
+// already cleared is spurious, and the future polls again.
+//
+// Every write to `raised` is a swap. A plain store racing the waiting side's swap is a case loom
+// orders inside the swap's read-modify-write, and its model then loses a notification that no
+// execution of the swap loses.
+//
+// Waking the tick:
+//
+// `Thread::unpark` makes std's park token available, and a
+// `park` that finds it returns at once. So a notification that races the
+// tick's park is never lost. The tick checks its condition after every return, which absorbs a
+// stale token or a spurious wake.
+//
+// The notification's fence is the only one the wake-up needs. The tick makes one when it records
+// its thread, so a notification that finds no thread yet has its `raised` seen by the tick's first
+// check.
+//
+// What `unpark` costs on the audio thread:
+//
+// It is one atomic swap, and a wake only when the thread is parked:
+//
+// - a futex wake on Linux, Android, Windows and `wasm32` with atomics;
+// - a libdispatch semaphore signal on Apple targets.
+//
+// It takes no lock and allocates nothing there. Other Unix targets that std parks with a mutex and
+// a condition variable (such as illumos and Solaris) take that mutex, so a notification is not
+// lock-free there.
+//
+// Shutdown:
+//
+// Dropping the `Notifiers` sets `shut` and runs one **last pass** over every live notifier: on
+// the tick's way out of `Tick::run`, or, where there is no tick, in the drop itself.
+//
+// The last pass takes every stored waker. A raised notifier's waker is woken. An unraised one's is
+// dropped unwoken, which breaks the cycle a parked future makes (executor task, future,
+// `Listener`, its state, stored waker, task).
+//
+// After `shut`, a wait poll never leaves a waker stored. Step 2 is skipped when `shut` is already
+// set, and a poll that stored one checks `shut` after step 3's fence and takes the waker back.
+//
+// `shut`'s store, a fence, then the last pass's takes pair with the poll's store of the waker, a
+// fence, then its load of `shut`. So either the last pass finds the waker, or the poll sees `shut`
+// and removes it itself.
+//
+// A notification concurrent with the drop can land after the last pass read the notifier unraised.
+// Its waker is released unwoken, and the future stays parked under an executor that outlives the
+// set.
+
 
 #![forbid(unsafe_code)]
 

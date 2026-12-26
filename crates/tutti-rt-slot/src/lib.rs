@@ -16,7 +16,30 @@
 //!
 //! # Examples
 //!
-//! Send a processor, let the audio thread use it, then recall it to stop it:
+//! Send a value, use it on the audio side, then ask for it back:
+//!
+//! ```
+//! use tutti_rt_slot::{Returned, slot};
+//!
+//! let (mut sender, mut receiver) = slot::<Vec<f32>>();
+//!
+//! // On the control thread.
+//! sender.send(vec![0.0; 4]).ok().expect("the slot is empty");
+//!
+//! // On the audio thread, once per block. The closures do nothing here.
+//! let buffer = receiver.receive(|_| {}, |_, _| {}).expect("a value was sent");
+//! buffer[0] = 1.0;
+//!
+//! // On the control thread: ask for it back.
+//! assert!(sender.recall(()).is_none()); // not yet, the audio thread has it
+//!
+//! // The next block gives it up, and has no value any more.
+//! assert!(receiver.receive(|_| {}, |_, _| {}).is_none());
+//! let Some(Returned::Recalled(buffer)) = sender.take_back() else { panic!("it comes back") };
+//! assert_eq!(buffer, [1.0, 0.0, 0.0, 0.0]);
+//! ```
+//!
+//! The same with two real threads. The first closure runs on a processor that is being recalled:
 //!
 //! ```
 //! use std::sync::atomic::{AtomicBool, Ordering};
@@ -104,78 +127,76 @@
 //!   sender.
 //!
 //! The crate needs `std` and has no `unsafe` code.
-//!
-//! # Implementation notes
-//!
-//! ## The protocol
-//!
-//! Two bounded queues from `crossbeam-queue`, one state word and one flag:
-//!
-//! - `to_receiver` (capacity 1) carries a sent value.
-//! - `to_sender` (capacity 2) carries a [`Returned`].
-//! - The state word says where a sent value is: none is on its way, one is in `to_receiver` (stored
-//!   after its push), the receiver is taking it, or the receiver is closed.
-//! - The `recall` flag is raised by a recall and lowered by the receiver once it has answered.
-//!
-//! Only the end that moves the word out of "in `to_receiver`" pops it. So a pop never meets a push
-//! or another pop that is not finished.
-//!
-//! The reason of a recall is one `crossbeam_utils::atomic::AtomicCell<Option<W>>`, which is why `W`
-//! is `Copy`. The constructor refuses at compile time a `W` for which the cell would need a lock.
-//!
-//! ## What can wait
-//!
-//! `ArrayQueue` makes no system call and takes no lock. But its pop spins while a push into the
-//! same slot is unfinished, and its push spins while a pop is.
-//!
-//! The state word keeps `receive`, [`send`], [`recall`](SlotSender::recall) and the receiver's drop
-//! from meeting either case. They never wait for the other thread, even one that is preempted part
-//! way through a call. [`take_back`](SlotSender::take_back) is the exception.
-//!
-//! ## Why a push into `to_sender` never fails
-//!
-//! The receiver cannot wait for room, so room must be certain. [`send`] is refused unless nothing
-//! is in flight: no value is on its way, `recall` is lowered, the receiver is alive and `to_sender`
-//! is empty.
-//!
-//! The state word and the flag are cleared only after the pushes they cover, with `Release`, and
-//! `send` reads them with `Acquire` before it looks at `to_sender`. So a send that is admitted
-//! finds every earlier return already in `to_sender`, and the sender has emptied it with
-//! `take_back`.
-//!
-//! From then on the receiver pushes at most two returns before the sender takes one back:
-//!
-//! - the old value as [`Returned::Replaced`] when it receives the send, and then the new value as
-//!   [`Returned::Recalled`] if a recall follows;
-//! - the old value as `Replaced` and then the new one as [`Returned::Dropped`] if the receiver is
-//!   dropped;
-//! - on a drop with a send still in `to_receiver`, the value it has and the value on its way, both
-//!   as `Dropped`.
-//!
-//! No other send is admitted until both are taken back, so `to_sender` has room for each push.
-//!
-//! ## Withdrawing a send
-//!
-//! [`recall`](SlotSender::recall) moves the state word from "in `to_receiver`" to "none". Exactly
-//! one end can move it from there, so exactly one of the receiver and the sender gets the value.
-//! If the sender does, it pops and returns the value at once. If the receiver does, the recall
-//! reaches the receiver's value through the flag.
-//!
-//! A recall always raises the flag, because a withdrawn send may have been a replacement and the
-//! receiver may have an older value to give back. A flag the receiver finds with no value to answer
-//! is lowered at that `receive`; no send is admitted before then.
-//!
-//! ## The receiver going away
-//!
-//! Dropping the [`SlotReceiver`] never destroys the value through the slot. The value goes back as
-//! [`Returned::Dropped`], and a send still on its way is withdrawn and goes back the same way. A
-//! `send` that overlaps the drop either returns `Ok`, and the value comes back as `Dropped`, or
-//! returns the value in its `Err`.
-//!
-//! The drop belongs on a control thread; a debug build panics if it runs inside a `RealtimeScope`.
-//! A receiver that is leaked returns nothing, so the sender must not wait for it.
-//!
-//! [`send`]: SlotSender::send
+
+// How the slot works.
+//
+// The protocol.
+//
+// Two bounded queues from `crossbeam-queue`, one state word and one flag:
+//
+// - `to_receiver` (capacity 1) carries a sent value.
+// - `to_sender` (capacity 2) carries a `Returned`.
+// - The state word says where a sent value is: none is on its way, one is in `to_receiver` (stored
+//   after its push), the receiver is taking it, or the receiver is closed.
+// - The `recall` flag is raised by a recall and lowered by the receiver once it has answered.
+//
+// Only the end that moves the word out of "in `to_receiver`" pops it. So a pop never meets a push
+// or another pop that is not finished.
+//
+// The reason of a recall is one `crossbeam_utils::atomic::AtomicCell<Option<W>>`, which is why `W`
+// is `Copy`. The constructor refuses at compile time a `W` for which the cell would need a lock.
+//
+// What can wait.
+//
+// `ArrayQueue` makes no system call and takes no lock. But its pop spins while a push into the
+// same slot is unfinished, and its push spins while a pop is.
+//
+// The state word keeps `receive`, `send`, `recall` and the receiver's drop
+// from meeting either case. They never wait for the other thread, even one that is preempted part
+// way through a call. `take_back` is the exception.
+//
+// Why a push into `to_sender` never fails.
+//
+// The receiver cannot wait for room, so room must be certain. `send` is refused unless nothing
+// is in flight: no value is on its way, `recall` is lowered, the receiver is alive and `to_sender`
+// is empty.
+//
+// The state word and the flag are cleared only after the pushes they cover, with `Release`, and
+// `send` reads them with `Acquire` before it looks at `to_sender`. So a send that is admitted
+// finds every earlier return already in `to_sender`, and the sender has emptied it with
+// `take_back`.
+//
+// From then on the receiver pushes at most two returns before the sender takes one back:
+//
+// - the old value as `Returned::Replaced` when it receives the send, and then the new value as
+//   `Returned::Recalled` if a recall follows;
+// - the old value as `Replaced` and then the new one as `Returned::Dropped` if the receiver is
+//   dropped;
+// - on a drop with a send still in `to_receiver`, the value it has and the value on its way, both
+//   as `Dropped`.
+//
+// No other send is admitted until both are taken back, so `to_sender` has room for each push.
+//
+// Withdrawing a send.
+//
+// `recall` moves the state word from "in `to_receiver`" to "none". Exactly
+// one end can move it from there, so exactly one of the receiver and the sender gets the value.
+// If the sender does, it pops and returns the value at once. If the receiver does, the recall
+// reaches the receiver's value through the flag.
+//
+// A recall always raises the flag, because a withdrawn send may have been a replacement and the
+// receiver may have an older value to give back. A flag the receiver finds with no value to answer
+// is lowered at that `receive`; no send is admitted before then.
+//
+// The receiver going away.
+//
+// Dropping the `SlotReceiver` never destroys the value through the slot. The value goes back as
+// `Returned::Dropped`, and a send still on its way is withdrawn and goes back the same way. A
+// `send` that overlaps the drop either returns `Ok`, and the value comes back as `Dropped`, or
+// returns the value in its `Err`.
+//
+// The drop belongs on a control thread; a debug build panics if it runs inside a `RealtimeScope`.
+// A receiver that is leaked returns nothing, so the sender must not wait for it.
 
 #![forbid(unsafe_code)]
 
@@ -636,7 +657,7 @@ impl<T, W: Copy> SlotReceiver<T, W> {
     ///
     /// A closure that is not needed is not run. It allocates nothing, frees nothing and never waits: it
     /// pops a value only after its push has finished, and pushes at most two returns, each into room the
-    /// sender's checks leave (see the [implementation notes](crate#implementation-notes)).
+    /// sender's checks leave (see the notes at the top of the file).
     ///
     /// # Panics
     ///

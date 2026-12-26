@@ -229,19 +229,6 @@ pub fn seq_slots<T: Pod>(len: usize) -> (SeqSlotsWriter<T>, SeqSlotsReader<T>) {
 ///
 /// It is not `Clone`, and its methods take `&mut self`, so two writes never overlap.
 ///
-/// # Implementation notes
-///
-/// Each slot is a [`SeqLockWriter`] and [`SeqLockReader`] pair, so copying works as theirs does.
-/// This type adds the epoch and the generation.
-///
-/// After each write, the writer sets the slot's bit in a shared set and then bumps the generation.
-/// The reader loads the generation first and looks further only when it has changed. So a drain with
-/// nothing new is one load.
-///
-/// Otherwise it takes the set bits and reads only those slots: one load per 64 slots and one copy
-/// per changed slot. A slot a write tore keeps its bit. The reader records the generation only when
-/// no write overlapped, so the next drain reads that slot again and never misses it.
-///
 /// # Memory ordering of `new_epoch`
 ///
 /// A thread that sees anything you do after [`new_epoch`](Self::new_epoch) returns also sees the new
@@ -250,6 +237,18 @@ pub fn seq_slots<T: Pod>(len: usize) -> (SeqSlotsWriter<T>, SeqSlotsReader<T>) {
 /// Precisely: `new_epoch` ends with a `SeqCst` fence, and the reader has the matching `SeqCst` fence
 /// between its slot reads and its epoch load. This is fence-to-fence ordering for a relaxed
 /// observation, not a store-then-load pair.
+// How a drain finds what changed.
+//
+// Each slot is a `SeqLockWriter` and `SeqLockReader` pair, so copying works as theirs does.
+// This type adds the epoch and the generation.
+//
+// After each write, the writer sets the slot's bit in a shared set and then bumps the generation.
+// The reader loads the generation first and looks further only when it has changed. So a drain with
+// nothing new is one load.
+//
+// Otherwise it takes the set bits and reads only those slots: one load per 64 slots and one copy
+// per changed slot. A slot a write tore keeps its bit. The reader records the generation only when
+// no write overlapped, so the next drain reads that slot again and never misses it.
 pub struct SeqSlotsWriter<T: Pod> {
     // The loom models in `tests/seq_slots_loom.rs` fail without the writer's fence; loom does not
     // reorder loads, so it cannot show the reader's.
