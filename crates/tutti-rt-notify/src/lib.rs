@@ -1,34 +1,19 @@
-//! Wake an `async` task from the audio thread.
+//! Wake an `async` task from the audio callback.
 //!
-//! The **audio thread** is the thread a sound driver calls to fill each buffer.
-//! It has a deadline of a few milliseconds, so code that runs on it must not
-//! allocate, free memory, take a lock or wait for another thread; an
-//! executor's [`Waker::wake`] may do any of those. A **control thread** is any
-//! other thread, where all of that is fine.
+//! The *audio thread* is the thread a sound driver calls to fill each buffer. If it waits, you hear
+//! a click. Waking a task the normal way, with [`Waker::wake`], runs your executor's code, which may
+//! lock or allocate.
 //!
-//! The audio thread calls [`Notifier::notify`], which does not allocate, lock or
-//! wait. A [`Listener`] on the other side is a future that completes after the
-//! notification. A [`Tick`], run on a thread you start, notices the notification and calls the
-//! waiting task's `Waker`, so no executor code ever runs on the audio thread.
-//! A notifier is a flag, not a queue: two notifications before the future completes
-//! complete it once.
+//! Here the audio thread only raises a flag with [`Notifier::notify`], which does not allocate, lock
+//! or wait. A thread of your own, running a [`Tick`], sees the flag and calls the `Waker`. The
+//! waiting side is a future on a [`Listener`].
 //!
-//! [`Notifiers`], one per program, is the set of notifiers that share one tick.
-//! Dropping it wakes the futures waiting on raised notifiers and releases the rest. A
-//! notification that happens after the [`Notifiers`] is dropped may be lost, so drop every
-//! [`Notifier`] (or stop the thread that notifies) before you drop the [`Notifiers`].
-//!
-//! # The tick
-//!
-//! [`Notifiers::new`] returns the set and an `Option<`[`Tick`]`>`. Where a thread can
-//! start it is `Some`: an inert value you run on a thread of your own with
-//! [`Tick::run`], which sleeps until a notifier has a waiting future, wakes it, and
-//! returns once the [`Notifiers`] is dropped. Join that thread after the drop; this
-//! crate starts none. On `wasm32`, where no thread can start, it is `None` and
-//! you call [`Notifiers::tick`] yourself, for example once per frame. On other
-//! targets `Notifiers::tick` does nothing, so you can call it unconditionally.
+//! A notifier is a flag, not a queue: two notifications before the future completes complete it
+//! once.
 //!
 //! # Examples
+//!
+//! One notification, awaited by blocking the thread:
 //!
 //! ```
 //! use std::pin::pin;
@@ -47,7 +32,7 @@
 //!     }
 //! }
 //!
-//! // The tick is a loop the caller runs on a thread of its own.
+//! // The tick is a loop you run on a thread of your own.
 //! let (notifiers, tick) = Notifiers::new();
 //! let tick = thread::spawn(move || tick.expect("this target can start a thread").run());
 //! let (notifier, mut listener) = notifiers.notifier();
@@ -55,7 +40,7 @@
 //! // The audio thread notifies; it never touches the waker.
 //! let audio = thread::spawn(move || notifier.notify());
 //!
-//! // A future waits for the notification (a real program awaits it on an executor).
+//! // A future waits for it (a real program awaits it on an executor).
 //! let waker = Waker::from(Arc::new(Unpark(thread::current())));
 //! let mut cx = Context::from_waker(&waker);
 //! let mut raised = pin!(listener.notified());
@@ -68,87 +53,114 @@
 //! tick.join().unwrap();
 //! ```
 //!
-//! # Implementation notes
+//! # The parts
 //!
-//! The protocol the loom model checks.
+//! - [`Notifiers`] is the set of notifiers that share one tick, usually one per program.
+//! - [`Notifiers::notifier`] makes a [`Notifier`] for the audio thread and a [`Listener`] for the
+//!   waiting side.
+//! - [`Notifiers::handle`] lets other code make notifiers without owning the set.
+//! - [`Tick`] notices notifications and wakes the waiting futures.
+//!
+//! # The tick
+//!
+//! [`Notifiers::new`] returns an `Option<`[`Tick`]`>`. Where a thread can start it is `Some`. Run
+//! it with [`Tick::run`] on a thread of your own: it sleeps until a future waits on a raised
+//! notifier, wakes it, and returns once the [`Notifiers`] is dropped. The crate starts no thread.
+//!
+//! On `wasm32`, where no thread can start, it is `None`: call [`Notifiers::tick`] yourself, for
+//! example once per frame. Elsewhere `Notifiers::tick` does nothing, so you may call it anywhere.
+//!
+//! If a `Tick` is `Some` but never run, nothing is woken, and stored wakers are not released when
+//! the set is dropped.
+//!
+//! # Shutting down
+//!
+//! Dropping the [`Notifiers`] wakes the futures waiting on raised notifiers and releases the others.
+//! Only a notification that happens before the drop is sure to be delivered. So drop every
+//! [`Notifier`], or stop the thread that notifies, before you drop the [`Notifiers`].
+//!
+//! Drop a [`Notifier`] on a control thread (any thread but the audio thread). The last clone to drop
+//! frees memory, and a debug build panics if that happens in a `RealtimeScope`.
+//!
+//! # Implementation notes
 //!
 //! Each notifier has a flag (`raised`) and a slot for one `Waker`.
 //!
-//! - **notify** (audio thread): set `raised` (a swap), fence, then, only if
-//!   `waiting` is set, [`Thread::unpark`] the tick thread. A notifier nobody waits
-//!   on costs a swap, a fence and a load: it never wakes the tick.
-//! - **tick pass**: for each notifier, if `raised` is set **and** a waker is stored,
-//!   take the waker and wake it. A pass never clears `raised`: only the wait side
-//!   does. The tick thread [parks](std::thread::park) until the set is shut or
-//!   some notifier is raised and has a stored waker, so a raised notifier with nobody waiting
-//!   does not make it spin, and a pass that took a waker leaves nothing pending.
-//! - **wait poll** (control side):
-//!   1. if `raised.swap(false)`, the poll is `Ready`;
-//!   2. otherwise store the context's waker;
-//!   3. fence, then check `raised` again: if it is set, take the waker back,
-//!      clear `raised` and return `Ready`; otherwise `Pending`.
+//! **notify** (audio thread): set `raised` (a swap), make a `SeqCst` fence, then
+//! [unpark](std::thread::Thread::unpark) the tick thread only if `waiting` is set. A notifier nobody
+//! waits on costs a swap, a fence and a load.
 //!
-//! The wait poll's fence and the notification's are the store-load pair (the poll
-//! stores `waiting`, fences, loads `raised`; the notification stores `raised`, fences, loads
-//! `waiting`): either the poll sees the notification in step 3, or the notification sees
-//! `waiting` and unparks the tick, whose pass after it wakes the waker. A notification and a
-//! pass that both land before step 2 are the case step 3 closes. A wake that
-//! finds the flag already cleared is a spurious wake, which the future absorbs
-//! by polling again. Two notifications before one resolve resolve once: the flag is one
-//! bit, and the second notification finds the tick parked or the waker gone.
+//! **tick pass**: for each notifier with `raised` set and a waker stored, take the waker and wake
+//! it. A pass never clears `raised`; only the waiting side does. The tick thread parks until the set
+//! is shut or some notifier is raised and has a stored waker. So a raised notifier with nobody
+//! waiting does not make it spin.
 //!
-//! Every write to `raised` is a swap: a plain store racing the wait side's swap is a case loom
-//! orders inside the swap's read-modify-write, and its model then loses a
-//! notification no execution of the swap has.
+//! **wait poll** (control side):
 //!
-//! The tick thread is woken by std's park token: [`Thread::unpark`] makes the
-//! token available if it is not, and a [`park`](std::thread::park) that finds it
-//! returns at once. A notification that races the tick's park is therefore never lost,
-//! and the tick checks its condition again after every return, which absorbs a
-//! stale token or a spurious wake. The notification's fence is the only one the wake-up
-//! needs; the tick adds one when it records its thread, so a notification that finds no
-//! thread yet has its `raised` seen by the tick's first check.
+//! 1. if `raised.swap(false)`, the poll is `Ready`;
+//! 2. otherwise store the context's waker;
+//! 3. make a fence, then check `raised` again: if it is set, take the waker back, clear `raised` and
+//!    return `Ready`; otherwise `Pending`.
 //!
-//! What `Thread::unpark` costs on the audio thread depends on the target. It
-//! is one atomic swap, and a wake only when the thread is parked: a futex wake
-//! on Linux, Android, Windows and `wasm32` with atomics, a libdispatch
-//! semaphore signal on Apple targets. It takes no lock and allocates nothing
-//! there. On the other unix targets that std parks with a mutex and a condition
-//! variable (such as illumos and Solaris) the wake takes that mutex, so a notification
-//! is not lock-free there.
+//! ## The ordering
 //!
-//! # Shutdown
+//! The poll's fence and the notification's are a store-load pair. The poll stores `waiting`, fences,
+//! loads `raised`; the notification stores `raised`, fences, loads `waiting`. So either the poll
+//! sees the notification in step 3, or the notification sees `waiting` and unparks the tick, whose
+//! next pass wakes the waker.
 //!
-//! Dropping the [`Notifiers`] sets `shut` and runs one **last pass** over every
-//! live notifier: on the tick's way out of [`Tick::run`], or, with no
-//! tick, in the drop itself. The last pass takes every stored waker.
-//! A raised notifier's waker is woken, as in a pass; an unraised notifier's is dropped
-//! unwoken, which breaks the cycle a parked future makes (executor task,
-//! future, [`Listener`], its state, stored waker, task).
+//! Step 3 covers a notification and a pass that both land before step 2. A wake that finds the flag
+//! already cleared is spurious, and the future polls again.
 //!
-//! After `shut`, a wait poll never leaves a waker stored: step 2 is skipped
-//! when `shut` is already set, and a poll that stored one checks `shut` after
-//! step 3's fence and takes the waker back if it is set. `shut`'s store, then
-//! a fence, then the last pass's takes, pair with the poll's store of the
-//! waker, then a fence, then its load of `shut`: either the last pass finds
-//! the waker, or the poll sees `shut` and removes it itself.
+//! Every write to `raised` is a swap. A plain store racing the waiting side's swap is a case loom
+//! orders inside the swap's read-modify-write, and its model then loses a notification that no
+//! execution of the swap loses.
 //!
-//! Only a notification that happens-before the drop is delivered. A notification concurrent
-//! with it can land after the last pass read the notifier unraised: its waker is
-//! released unwoken, and the future stays parked under an executor that
-//! outlives the set.
+//! ## Waking the tick
 //!
-//! The protocol is checked with the loom model checker (see
-//! `tests/notify_loom.rs` in the repository).
+//! [`Thread::unpark`](std::thread::Thread::unpark) makes std's park token available, and a
+//! [`park`](std::thread::park) that finds it returns at once. So a notification that races the
+//! tick's park is never lost. The tick checks its condition after every return, which absorbs a
+//! stale token or a spurious wake.
 //!
-//! # Drops
+//! The notification's fence is the only one the wake-up needs. The tick makes one when it records
+//! its thread, so a notification that finds no thread yet has its `raised` seen by the tick's first
+//! check.
 //!
-//! A [`Notifier`] holds an `Arc` of its notifier's state, so the last clone to drop
-//! frees it: it is dropped on the control side, never on the audio thread (a
-//! debug build panics otherwise, as [`ControlDrop`] does for any such handle).
+//! ## What `unpark` costs on the audio thread
 //!
+//! It is one atomic swap, and a wake only when the thread is parked:
+//!
+//! - a futex wake on Linux, Android, Windows and `wasm32` with atomics;
+//! - a libdispatch semaphore signal on Apple targets.
+//!
+//! It takes no lock and allocates nothing there. Other Unix targets that std parks with a mutex and
+//! a condition variable (such as illumos and Solaris) take that mutex, so a notification is not
+//! lock-free there.
+//!
+//! ## Shutdown
+//!
+//! Dropping the [`Notifiers`] sets `shut` and runs one **last pass** over every live notifier: on
+//! the tick's way out of [`Tick::run`], or, where there is no tick, in the drop itself.
+//!
+//! The last pass takes every stored waker. A raised notifier's waker is woken. An unraised one's is
+//! dropped unwoken, which breaks the cycle a parked future makes (executor task, future,
+//! [`Listener`], its state, stored waker, task).
+//!
+//! After `shut`, a wait poll never leaves a waker stored. Step 2 is skipped when `shut` is already
+//! set, and a poll that stored one checks `shut` after step 3's fence and takes the waker back.
+//!
+//! `shut`'s store, a fence, then the last pass's takes pair with the poll's store of the waker, a
+//! fence, then its load of `shut`. So either the last pass finds the waker, or the poll sees `shut`
+//! and removes it itself.
+//!
+//! A notification concurrent with the drop can land after the last pass read the notifier unraised.
+//! Its waker is released unwoken, and the future stays parked under an executor that outlives the
+//! set.
 
 #![forbid(unsafe_code)]
+
+// The protocol in the crate docs is checked with loom: `tests/notify_loom.rs`.
 
 use std::sync::{OnceLock, PoisonError};
 use std::task::{Context, Poll, Waker};
@@ -270,15 +282,46 @@ impl Shared {
 
 /// A set of notifiers that share one tick.
 ///
-/// Create one `Notifiers` per program and open notifiers with [`Notifiers::notifier`]. Dropping
-/// it ends the tick.
+/// Make notifiers with [`Notifiers::notifier`]. Dropping the set ends the tick: the [`Tick`], or the
+/// drop itself where there is none, runs the last pass, and [`Tick::run`] returns.
 ///
-/// Dropping it shuts the set: the [`Tick`] (or, with no tick, the drop
-/// itself) runs the last pass, and [`Tick::run`] returns. A notifier raised before
-/// the drop wakes its waiting future; a future still waiting on an unraised notifier
-/// is never woken again, and its waker is released. After the drop a wait poll
-/// stores no waker. Only a notification that happens-before the drop is delivered, so
-/// drop what notifies at shutdown first.
+/// # Examples
+///
+/// A set, its tick on a thread, and the shutdown:
+///
+/// ```
+/// use tutti_rt_notify::Notifiers;
+///
+/// let (notifiers, tick) = Notifiers::new();
+/// let ticker = std::thread::spawn(move || tick.map(|tick| tick.run()));
+/// let (notifier, _listener) = notifiers.notifier();
+/// notifier.notify();
+/// drop(notifier);
+/// drop(notifiers); // ends the tick
+/// ticker.join().unwrap();
+/// ```
+///
+/// A notification made before the set is dropped still reaches its future:
+///
+/// ```
+/// use std::future::Future;
+/// use std::pin::pin;
+/// use std::task::{Context, Poll, Waker};
+/// use tutti_rt_notify::Notifiers;
+///
+/// let (notifiers, _tick) = Notifiers::new();
+/// let (notifier, mut listener) = notifiers.notifier();
+/// notifier.notify();
+/// drop(notifiers);
+/// let mut cx = Context::from_waker(Waker::noop());
+/// assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
+/// ```
+///
+/// # Shutting down
+///
+/// A notifier raised before the drop wakes its waiting future. A future still waiting on an unraised
+/// notifier is never woken again, and its waker is released. After the drop a poll stores no waker.
+/// Only a notification that happens before the drop is delivered, so drop what notifies first.
 #[must_use]
 pub struct Notifiers {
     shared: Arc<Shared>,
@@ -293,8 +336,8 @@ impl Notifiers {
         })
     }
 
-    /// Creates a notifier in the set: the [`Notifier`] to notify from the audio thread
-    /// and the [`Listener`] a control thread's future waits on.
+    /// Creates a notifier: the [`Notifier`] for the audio thread and the [`Listener`] that a control
+    /// thread's future waits on.
     ///
     /// # Examples
     ///
@@ -309,10 +352,10 @@ impl Notifiers {
         self.handle().notifier()
     }
 
-    /// Returns a handle that can create notifiers in this set without owning it.
+    /// Returns a handle that makes notifiers in this set without owning it.
     ///
-    /// Give a handle to code that only needs to open new notifiers; the [`Notifiers`]
-    /// itself stays with the code that decides when the set shuts down.
+    /// Give one to code that only needs to open notifiers. The set stays with the code that decides when
+    /// to shut it down.
     ///
     /// # Examples
     ///
@@ -332,9 +375,8 @@ impl Notifiers {
 
     /// Wakes the waiting future of every raised notifier, on the calling thread.
     ///
-    /// Call it where [`Notifiers::new`] returned no [`Tick`] (`wasm32`), for
-    /// example once per frame. Where a `Tick` runs it does nothing, so you can
-    /// call it unconditionally.
+    /// Call it where [`Notifiers::new`] returned no [`Tick`] (`wasm32`), for example once per frame.
+    /// Where a `Tick` runs it does nothing, so you can call it anywhere.
     ///
     /// # Examples
     ///
@@ -349,7 +391,7 @@ impl Notifiers {
     /// let mut cx = Context::from_waker(Waker::noop());
     /// assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Pending);
     /// notifier.notify();
-    /// notifiers.tick(); // a no-op where a `Tick` thread runs
+    /// notifiers.tick(); // does nothing where a `Tick` thread runs
     /// assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
     /// ```
     pub fn tick(&self) {
@@ -358,21 +400,48 @@ impl Notifiers {
 }
 
 /// A handle that makes notifiers in a [`Notifiers`] it does not own. Made by
-/// [`Notifiers::handle`]; `Clone`.
+/// [`Notifiers::handle`].
 ///
-/// It does not keep the set running: once the [`Notifiers`] is dropped, a notifier it
-/// makes is never woken, and a future waiting on its listener stays pending.
+/// It does not keep the set running. Once the [`Notifiers`] is dropped, a notifier it makes is never
+/// woken, and a future waiting on its listener stays pending.
+///
+/// # Examples
+///
+/// A handle that outlives its set:
+///
+/// ```
+/// use std::future::Future;
+/// use std::pin::pin;
+/// use std::task::{Context, Poll, Waker};
+/// use tutti_rt_notify::Notifiers;
+///
+/// let (notifiers, _tick) = Notifiers::new();
+/// let handle = notifiers.handle();
+/// drop(notifiers);
+/// let (_notifier, mut listener) = handle.notifier();
+/// let mut cx = Context::from_waker(Waker::noop());
+/// assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Pending);
+/// ```
 #[derive(Clone)]
 pub struct NotifiersHandle {
     shared: Arc<Shared>,
 }
 
 impl NotifiersHandle {
-    /// Creates a notifier in the set (see [`Notifiers::notifier`]).
+    /// Creates a notifier in the set, as [`Notifiers::notifier`] does.
     ///
-    /// Before it adds the new notifier it drops the set's entries for notifiers whose
-    /// [`Notifier`] and [`Listener`] have both been dropped, so the set's size
-    /// follows the number of live notifiers.
+    /// It first forgets the notifiers whose [`Notifier`] and [`Listener`] have both been dropped, so the
+    /// set's size follows the number of live notifiers.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_notify::Notifiers;
+    ///
+    /// let (notifiers, _tick) = Notifiers::new();
+    /// let (notifier, _listener) = notifiers.handle().notifier();
+    /// notifier.notify();
+    /// ```
     pub fn notifier(&self) -> (Notifier, Listener) {
         let state = Arc::new(State {
             raised: AtomicBool::new(false),
@@ -432,12 +501,27 @@ impl std::fmt::Debug for Notifiers {
     }
 }
 
-/// The half of a notifier that you notify through, from the audio thread. Made by
-/// [`Notifiers::notifier`].
+/// The sending half of a notifier, for the audio thread. Made by [`Notifiers::notifier`].
 ///
-/// `Clone`, `Send` and `Sync`; every clone notifies the same notifier. Drop it on a
-/// control thread: dropping the last clone frees memory, and a debug build
-/// panics if that happens on the audio thread.
+/// Every clone notifies the same notifier. Drop it on a control thread: dropping the last clone
+/// frees memory, and a debug build panics if that happens in a `RealtimeScope`.
+///
+/// # Examples
+///
+/// A clone raises the same flag:
+///
+/// ```
+/// use std::future::Future;
+/// use std::pin::pin;
+/// use std::task::{Context, Poll, Waker};
+/// use tutti_rt_notify::Notifiers;
+///
+/// let (notifiers, _tick) = Notifiers::new();
+/// let (notifier, mut listener) = notifiers.notifier();
+/// notifier.clone().notify();
+/// let mut cx = Context::from_waker(Waker::noop());
+/// assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
+/// ```
 #[must_use]
 pub struct Notifier {
     _control: ControlDrop<Notifier>,
@@ -446,11 +530,11 @@ pub struct Notifier {
 }
 
 impl Notifier {
-    /// Notifies the listener.
+    /// Notifies the listener. It does not allocate, lock or wait, and never touches a `Waker`.
     ///
-    /// It does not allocate, lock or wait, and it never touches a `Waker`. When
-    /// a future is waiting it also wakes the tick thread, which is one system
-    /// call (a futex wake on Linux) that does not block.
+    /// When a future is waiting it also wakes the tick thread, which is one system call that does not
+    /// block (a futex wake on Linux). See
+    /// [what `unpark` costs](crate#what-unpark-costs-on-the-audio-thread) for other targets.
     ///
     /// # Examples
     ///
@@ -463,7 +547,7 @@ impl Notifier {
     /// let (notifiers, _tick) = Notifiers::new();
     /// let (notifier, mut listener) = notifiers.notifier();
     /// notifier.notify();
-    /// notifier.notify(); // two notifications before the future resolves count once
+    /// notifier.notify(); // two notifications before the future completes count once
     /// let mut cx = Context::from_waker(Waker::noop());
     /// assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
     /// assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Pending);
@@ -490,17 +574,21 @@ impl Clone for Notifier {
     }
 }
 
-/// The half of a notifier that a control thread's future waits on. Made by
-/// [`Notifiers::notifier`]; not `Clone`, so one future waits on a notifier.
+/// The waiting half of a notifier. Made by [`Notifiers::notifier`].
+///
+/// It is not `Clone`, so one future waits on a notifier at a time.
 #[must_use]
 pub struct Listener {
     state: Arc<State>,
 }
 
 impl Listener {
-    /// A future that resolves once the notifier has raised since the last time one
-    /// resolved. Resolving clears the notification, so two notifications before it resolve it
-    /// once.
+    /// Returns a future that completes once the notifier has been notified.
+    ///
+    /// Completing clears the flag, so two notifications before it complete it once. A notification made
+    /// before you call this is not lost.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use std::future::Future;
