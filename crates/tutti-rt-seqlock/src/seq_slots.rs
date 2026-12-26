@@ -70,6 +70,8 @@ impl Generation {
     }
 
     /// Returns the number.
+    ///
+    /// See [`new`](Self::new) for an example.
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
@@ -130,6 +132,8 @@ pub struct Epoch(u32);
 
 impl Epoch {
     /// Returns the number.
+    ///
+    /// See [`SeqSlotsReader::epoch`] for an example.
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0

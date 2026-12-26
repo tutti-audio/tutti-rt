@@ -19,15 +19,17 @@ tutti-rt-seqlock = { git = "https://github.com/tutti-audio/tutti-rt" }
 ```rust
 use tutti_rt_seqlock::SeqLockWriter;
 
-let mut writer = SeqLockWriter::<[f32; 2]>::new();
-let reader = writer.reader();
-assert_eq!(reader.read(), None, "nothing written yet");
+fn main() {
+    let mut writer = SeqLockWriter::<[f32; 2]>::new();
+    let reader = writer.reader();
+    assert_eq!(reader.read(), None, "nothing written yet");
 
-writer.write([0.25, -0.5]);
+    writer.write([0.25, -0.5]);
 
-// Any thread can copy the value whole.
-let other = std::thread::spawn(move || reader.read());
-assert_eq!(other.join().unwrap(), Some([0.25, -0.5]));
+    // Any thread can copy the value whole.
+    let other = std::thread::spawn(move || reader.read());
+    assert_eq!(other.join().unwrap(), Some([0.25, -0.5]));
+}
 ```
 
 The [documentation of the crate](https://github.com/tutti-audio/tutti-rt/blob/main/crates/tutti-rt-seqlock/src/lib.rs) has the full API and its guarantees. Build it with `cargo doc --open -p tutti-rt-seqlock`.
