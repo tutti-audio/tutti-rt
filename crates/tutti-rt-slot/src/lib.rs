@@ -1,31 +1,22 @@
-//! Move one owned value between a control thread and the audio thread, without a
-//! lock.
+//! Lend an object to the audio thread, swap it for another, and get it back, without a lock.
 //!
-//! The **audio thread** is the thread a sound driver calls to fill each buffer.
-//! It has a deadline of a few milliseconds, so code that runs on it must not
-//! allocate, free memory, take a lock or wait for another thread. A **control
-//! thread** is any other thread, where all of that is fine. A **block** is one
-//! call of the audio callback.
+//! The *audio thread* is the thread a sound driver calls to fill each buffer. If it waits for
+//! another thread, or frees memory, it can be late and you hear a click. So you cannot just put a
+//! synthesizer or an effect behind a mutex and reconfigure it from your UI.
 //!
-//! [`slot`] creates a pair. The [`SlotSender`] stays on a control thread: it
-//! [sends](SlotSender::send) the value (or a replacement for the one the audio
-//! thread has), [recalls](SlotSender::recall) it and
-//! [takes back](SlotSender::take_back) what comes back. The [`SlotReceiver`]
-//! goes to the audio thread, which calls [`receive`](SlotReceiver::receive) once
-//! per block and uses the value through `&mut`. The value is in exactly one
-//! place at a time, and the audio thread never waits for the control thread: until
-//! its next `receive`, it renders with what it has, and the control thread looks
-//! again later. The one wait the control thread has is stated on
-//! [`take_back`](SlotSender::take_back).
+//! A *slot* keeps one value that is in exactly one place at a time. [`slot`] gives you two ends:
 //!
-//! What comes back is a [`Returned`], which says why: a recall, a replacement,
-//! or the receiver being dropped. A recall can carry a reason ([`slot_with_reason`]),
-//! which the audio thread reads with [`recall_reason`](SlotReceiver::recall_reason).
+//! - The [`SlotSender`] stays on a *control thread* (any thread but the audio thread). It sends a
+//!   value or a replacement, recalls it, and takes back what returns.
+//! - The [`SlotReceiver`] goes to the audio thread, which calls [`receive`](SlotReceiver::receive)
+//!   once per *block* (one call of its callback) and uses the value through `&mut`.
+//!
+//! The audio thread never waits for the control thread. Until its next `receive`, it renders with
+//! what it has.
 //!
 //! # Examples
 //!
-//! Send a value, let the audio thread use it, recall it to stop it, and take it
-//! back (a plugin driver that stops its processor before reconfiguring it):
+//! Send a processor, let the audio thread use it, then recall it to stop it:
 //!
 //! ```
 //! use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,11 +61,7 @@
 //! });
 //! ```
 //!
-//! Replace the value the audio thread has with a new one (a renderer that
-//! switches instances; [`SlotSender::send`] states the order of the `is_pending`
-//! check, the `take_back` drain and the send when the sender is not in step with
-//! the audio thread). `keep` runs on the old and the new value, so the new one
-//! can take over the old one's state before the audio thread switches to it:
+//! Replace it, carrying state from the old one to the new:
 //!
 //! ```
 //! use tutti_rt_slot::{Returned, slot};
@@ -100,92 +87,103 @@
 //! assert_eq!(old.phase, 0.25);
 //! ```
 //!
+//! # What you do, and where
+//!
+//! - To give the audio thread a value or a replacement: [`SlotSender::send`]. A replacement needs
+//!   [three steps in order](SlotSender::send), listed on `send`.
+//! - To ask for it back: [`SlotSender::recall`].
+//! - To collect what returns: [`SlotSender::take_back`]. A [`Returned`] says why it came back.
+//! - To tell the audio thread why it was recalled: [`slot_with_reason`].
+//!
+//! # Guarantees
+//!
+//! - The audio thread never waits, allocates or frees in [`receive`](SlotReceiver::receive).
+//! - The control thread can wait in one call, [`take_back`](SlotSender::take_back), while the audio
+//!   thread is part way through returning a value.
+//! - A value is never destroyed by the slot. If the receiver is dropped, its value goes back to the
+//!   sender.
+//!
+//! The crate needs `std` and has no `unsafe` code.
+//!
 //! # Implementation notes
 //!
 //! ## The protocol
 //!
-//! Two bounded queues from `crossbeam-queue`, one state word and one flag.
-//! `to_receiver` (capacity 1) carries a sent value. `to_sender` (capacity 2)
-//! carries a [`Returned`]. The state word says where a sent value is: there is
-//! none on its way; one is in `to_receiver`, stored after its push; the receiver
-//! is taking it; or the receiver is closed. Only the end that moves the word out
-//! of "in `to_receiver`" pops it, so a pop never meets a push or another pop
-//! that is not finished. The `recall` flag is raised by a recall and lowered by
-//! the receiver once it has answered. The reason of a recall is one
-//! `crossbeam_utils::atomic::AtomicCell<Option<W>>`, which is why `W` is `Copy`;
-//! the constructor refuses at compile time a `W` for which the cell would need a
-//! lock.
+//! Two bounded queues from `crossbeam-queue`, one state word and one flag:
 //!
-//! The crate has no `unsafe` code. The receiver's value is a plain field of the
-//! receiver.
+//! - `to_receiver` (capacity 1) carries a sent value.
+//! - `to_sender` (capacity 2) carries a [`Returned`].
+//! - The state word says where a sent value is: none is on its way, one is in `to_receiver` (stored
+//!   after its push), the receiver is taking it, or the receiver is closed.
+//! - The `recall` flag is raised by a recall and lowered by the receiver once it has answered.
+//!
+//! Only the end that moves the word out of "in `to_receiver`" pops it. So a pop never meets a push
+//! or another pop that is not finished.
+//!
+//! The reason of a recall is one `crossbeam_utils::atomic::AtomicCell<Option<W>>`, which is why `W`
+//! is `Copy`. The constructor refuses at compile time a `W` for which the cell would need a lock.
 //!
 //! ## What can wait
 //!
-//! `ArrayQueue` makes no system call and takes no lock, but its pop spins while
-//! a push into the same slot is unfinished, and its push spins while a pop is.
-//! The state word keeps `receive`, [`send`], [`recall`](SlotSender::recall) and
-//! the receiver's drop from meeting either case: they never wait for the other
-//! thread, even one that is preempted part way through a call.
-//! [`take_back`](SlotSender::take_back) is the exception, and says when.
+//! `ArrayQueue` makes no system call and takes no lock. But its pop spins while a push into the
+//! same slot is unfinished, and its push spins while a pop is.
+//!
+//! The state word keeps `receive`, [`send`], [`recall`](SlotSender::recall) and the receiver's drop
+//! from meeting either case. They never wait for the other thread, even one that is preempted part
+//! way through a call. [`take_back`](SlotSender::take_back) is the exception.
 //!
 //! ## Why a push into `to_sender` never fails
 //!
-//! The receiver cannot wait for room, so room must be certain. [`send`] is
-//! refused unless nothing is in flight: no value is on its way, `recall` is
-//! lowered, the receiver is alive and `to_sender` is empty. The state word and
-//! the flag are cleared only after the pushes they cover, with `Release`, and
-//! `send` reads them with `Acquire`
-//! before it looks at `to_sender`, so a send that is admitted finds every earlier
-//! return already in `to_sender`; the sender empties it with `take_back` before it
-//! sends again. From then on the receiver pushes at most two returns before the
-//! sender takes one back:
+//! The receiver cannot wait for room, so room must be certain. [`send`] is refused unless nothing
+//! is in flight: no value is on its way, `recall` is lowered, the receiver is alive and `to_sender`
+//! is empty.
 //!
-//! - the old value as [`Returned::Replaced`] when it receives the send, and then
-//!   the new value as [`Returned::Recalled`] if a recall follows;
-//! - the old value as `Replaced` and then the new one as [`Returned::Dropped`]
-//!   if the receiver is dropped;
-//! - on a drop with a send still in `to_receiver`, the value it has and the
-//!   value on its way, both as `Dropped`.
+//! The state word and the flag are cleared only after the pushes they cover, with `Release`, and
+//! `send` reads them with `Acquire` before it looks at `to_sender`. So a send that is admitted
+//! finds every earlier return already in `to_sender`, and the sender has emptied it with
+//! `take_back`.
 //!
-//! No other send is admitted until both are taken back, so `to_sender` has room
-//! for each push. The tests drive these cases one by one, and a two-thread stress
-//! test makes them race.
+//! From then on the receiver pushes at most two returns before the sender takes one back:
+//!
+//! - the old value as [`Returned::Replaced`] when it receives the send, and then the new value as
+//!   [`Returned::Recalled`] if a recall follows;
+//! - the old value as `Replaced` and then the new one as [`Returned::Dropped`] if the receiver is
+//!   dropped;
+//! - on a drop with a send still in `to_receiver`, the value it has and the value on its way, both
+//!   as `Dropped`.
+//!
+//! No other send is admitted until both are taken back, so `to_sender` has room for each push.
 //!
 //! ## Withdrawing a send
 //!
-//! [`recall`](SlotSender::recall) moves the state word from "in `to_receiver`"
-//! to "none". Exactly one end can move it from there, so exactly one of the
-//! receiver and the sender gets the value: if the sender does, it pops and
-//! returns the value at once; if the receiver does, the recall reaches the
-//! receiver's value through the flag. A recall always raises the flag, because a
-//! withdrawn send may have been a replacement and the receiver may have an older
-//! value to give back. A flag the receiver finds with no value to answer is
-//! lowered at that `receive`; no send is admitted before then.
+//! [`recall`](SlotSender::recall) moves the state word from "in `to_receiver`" to "none". Exactly
+//! one end can move it from there, so exactly one of the receiver and the sender gets the value.
+//! If the sender does, it pops and returns the value at once. If the receiver does, the recall
+//! reaches the receiver's value through the flag.
 //!
-//! ## What the tests check
-//!
-//! `tests/slot_loom.rs` (in the repository) runs the shipped code under loom,
-//! over every interleaving of the state word and the flag for a send, a recall
-//! and a receive against each other and against the receiver's drop.
-//! `ArrayQueue` has no loom support, so a model takes each of its calls as one
-//! step and cannot see inside it; the stress tests run the shipped code on two
-//! threads for many rounds with random operations, and count every value created
-//! against every value dropped or returned.
+//! A recall always raises the flag, because a withdrawn send may have been a replacement and the
+//! receiver may have an older value to give back. A flag the receiver finds with no value to answer
+//! is lowered at that `receive`; no send is admitted before then.
 //!
 //! ## The receiver going away
 //!
-//! Dropping the [`SlotReceiver`] never destroys the value on the dropping
-//! thread through the slot: the value goes back as [`Returned::Dropped`], and a
-//! send still on its way is withdrawn and goes back the same way. A `send` that
-//! overlaps the drop either returns `Ok`, and the value comes back as `Dropped`,
-//! or returns the value in its `Err`. The drop
-//! belongs on a control thread; a debug build panics if it runs inside an
-//! `RealtimeScope`. A receiver that is leaked returns nothing: the sender must not
-//! wait for it.
+//! Dropping the [`SlotReceiver`] never destroys the value through the slot. The value goes back as
+//! [`Returned::Dropped`], and a send still on its way is withdrawn and goes back the same way. A
+//! `send` that overlaps the drop either returns `Ok`, and the value comes back as `Dropped`, or
+//! returns the value in its `Err`.
+//!
+//! The drop belongs on a control thread; a debug build panics if it runs inside a `RealtimeScope`.
+//! A receiver that is leaked returns nothing, so the sender must not wait for it.
 //!
 //! [`send`]: SlotSender::send
 
 #![forbid(unsafe_code)]
+
+// `tests/slot_loom.rs` runs the shipped code under loom, over every interleaving of the state
+// word and the flag for a send, a recall and a receive against each other and against the
+// receiver's drop. `ArrayQueue` has no loom support, so a model takes each of its calls as one
+// step; the stress tests run the code on two threads with random operations and count every value
+// created against every value dropped or returned.
 
 mod sync;
 
@@ -265,21 +263,21 @@ impl<T, W: Copy> Shared<T, W> {
     }
 }
 
-/// How a value came back to the sender ([`SlotSender::take_back`]).
+/// A value that came back to the sender, and why ([`SlotSender::take_back`]).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Returned<T> {
-    /// The receiver gave the value back in answer to a recall, after running the
-    /// closure given to [`receive`](SlotReceiver::receive) on it.
+    /// The receiver gave it back to answer a recall, after running the `on_recall` closure of
+    /// [`receive`](SlotReceiver::receive) on it.
     Recalled(T),
-    /// A newer value arrived and the receiver switched to it; this is the old one.
+    /// A newer value arrived and the receiver switched to it. This is the old one.
     Replaced(T),
-    /// The [`SlotReceiver`] was dropped, so this value, which it had or which was
-    /// still on its way, comes back as it was.
+    /// The [`SlotReceiver`] was dropped, so the value it had, or one still on its way, comes back as it
+    /// was.
     Dropped(T),
 }
 
 impl<T> Returned<T> {
-    /// Returns the value, whichever way it came back.
+    /// Returns the value, however it came back.
     ///
     /// # Examples
     ///
@@ -295,11 +293,10 @@ impl<T> Returned<T> {
     }
 }
 
-/// The control thread's end of a [`slot`]: it sends the value, recalls it and
-/// takes back what comes back.
+/// The control thread's end of a [`slot`]: it sends the value, recalls it and takes back what
+/// returns.
 ///
-/// One thread uses it at a time (its methods take `&mut self`, and it is not
-/// `Clone`).
+/// One thread uses it at a time: its methods take `&mut self`, and it is not `Clone`.
 pub struct SlotSender<T, W = ()> {
     shared: Arc<Shared<T, W>>,
 }
@@ -310,14 +307,13 @@ impl<T, W> std::fmt::Debug for SlotSender<T, W> {
     }
 }
 
-/// The audio thread's end of a [`slot`]: it has the value and trades it at
-/// [`receive`](Self::receive), once per block.
+/// The audio thread's end of a [`slot`]: it has the value, and trades it at
+/// [`receive`](Self::receive) once per block.
 ///
-/// Drop it on a control thread; a debug build panics if it is dropped inside an
-/// `RealtimeScope`. A value it has then goes back to the sender as it is, as
-/// [`Returned::Dropped`]: this end never destroys what it was sent. To have the
-/// value destroyed, take it out first with [`take`](Self::take) and drop it on a
-/// control thread.
+/// Drop it on a control thread; a debug build panics if it is dropped inside a `RealtimeScope`. A
+/// value it has then goes back to the sender as [`Returned::Dropped`], because this end never
+/// destroys what it was sent. To destroy the value, take it out first with [`take`](Self::take) and
+/// drop it on a control thread.
 pub struct SlotReceiver<T, W = ()> {
     _control: ControlDrop<Self>,
     shared: Arc<Shared<T, W>>,
@@ -332,12 +328,10 @@ impl<T, W> std::fmt::Debug for SlotReceiver<T, W> {
     }
 }
 
-/// Creates a slot and returns its two ends: the [`SlotSender`] for a control
-/// thread and the [`SlotReceiver`] for the audio thread.
+/// Creates a slot and returns its two ends.
 ///
-/// It allocates, on the calling (control) thread; neither end allocates after
-/// it. `T: Send` because the value moves between threads. Its recalls carry no
-/// reason; [`slot_with_reason`] is the pair whose recalls give one.
+/// It allocates, on the calling thread; neither end allocates after that. `T` is `Send` because the
+/// value moves between threads. Recalls carry no reason; use [`slot_with_reason`] for that.
 ///
 /// # Examples
 ///
@@ -358,13 +352,13 @@ pub fn slot<T: Send>() -> (SlotSender<T>, SlotReceiver<T>) {
     ends()
 }
 
-/// Creates a slot whose recalls carry a reason `W` ([`SlotSender::recall`]
-/// writes it, [`SlotReceiver::recall_reason`] reads it).
+/// Creates a slot whose recalls carry a reason `W`, such as "the sample rate changed".
 ///
-/// `W` is `Copy` and `Send`, and small enough for a lock-free atomic: at most 8
-/// bytes together with the `Option` that says there is no reason. A fieldless
-/// enum or a small integer fits; a type that does not fails to compile. It
-/// allocates, on the calling (control) thread; neither end allocates after it.
+/// [`SlotSender::recall`] writes the reason and [`SlotReceiver::recall_reason`] reads it. It
+/// allocates on the calling thread; neither end allocates after that.
+///
+/// `W` is `Copy` and `Send`, and small enough for a lock-free atomic: at most 8 bytes together with
+/// the `Option` that says there is no reason. A fieldless enum or a small integer fits.
 ///
 /// # Examples
 ///
@@ -384,7 +378,7 @@ pub fn slot<T: Send>() -> (SlotSender<T>, SlotReceiver<T>) {
 /// assert_eq!(receiver.recall_reason(), Some(Why::RateChanged));
 /// ```
 ///
-/// A reason too large for a lock-free atomic is refused when the slot is built:
+/// A reason too large for a lock-free atomic does not compile:
 ///
 /// ```compile_fail
 /// let _ = tutti_rt_slot::slot_with_reason::<u32, [u64; 4]>();
@@ -410,49 +404,57 @@ fn ends<T, W: Copy>() -> (SlotSender<T, W>, SlotReceiver<T, W>) {
 }
 
 impl<T, W: Copy> SlotSender<T, W> {
-    /// Sends `value`: the audio thread's next [`receive`](SlotReceiver::receive)
-    /// takes it, or, if the receiver already has a value, switches to it and
-    /// returns the old one as [`Returned::Replaced`].
+    /// Sends `value` to the audio thread.
     ///
-    /// # Errors
-    ///
-    /// Returns `Err(value)` while anything is in flight: an earlier send the
-    /// receiver has not received, a returned value not yet
-    /// [taken back](Self::take_back), a recall pending, or the receiver dropped
-    /// ([`is_receiver_dropped`](Self::is_receiver_dropped)). A recall stays
-    /// pending until the receiver's next `receive` answers it, even after it
-    /// withdrew a send, so try again after the next `take_back` or after the
-    /// audio thread's next block.
+    /// The next [`receive`](SlotReceiver::receive) takes it. If the receiver already has a value, it
+    /// switches to the new one and returns the old one as [`Returned::Replaced`].
     ///
     /// # Sending a replacement
     ///
     /// To send while the receiver has a value, do these three steps in this order:
     ///
-    /// 1. Wait until [`is_pending`](Self::is_pending) is false and
-    ///    [`is_receiver_dropped`](Self::is_receiver_dropped) is false.
-    /// 2. Drain [`take_back`](Self::take_back) until it returns `None`.
+    /// 1. Wait until [`is_pending`](Self::is_pending) and
+    ///    [`is_receiver_dropped`](Self::is_receiver_dropped) are both `false`.
+    /// 2. Call [`take_back`](Self::take_back) until it returns `None`.
     /// 3. Call `send`.
     ///
-    /// The order matters because the receiver's `receive` pushes the old value as
-    /// [`Returned::Replaced`] and only then marks the send received (`Release`),
-    /// and `is_pending` loads that with `Acquire`. A sender that sees
-    /// `is_pending` false also sees that return, so the drain in step 2 takes
-    /// it. A sender that drains first and checks `is_pending` after can lose a
-    /// race: the receiver receives between the two, the return is in the queue
-    /// while `is_pending` is already false, and `send` is refused because a
-    /// return is not yet taken back.
+    /// The order matters. `receive` pushes the old value as [`Returned::Replaced`] and only then marks
+    /// the send received (`Release`), and `is_pending` loads that with `Acquire`. So once it is `false`,
+    /// step 2 finds the return.
     ///
-    /// Once `is_pending` is seen false and the returns are drained, the receiver
-    /// pushes nothing more until the next send, provided no recall is raised. A
-    /// recall raised after `is_pending` became false is answered at the
-    /// receiver's next `receive`, which pushes a [`Returned::Recalled`]; until
-    /// then `send` is refused. Drain again and retry after it. A refused `send`
-    /// returns the value and changes nothing.
+    /// If you drain first and check after, the receiver can receive between the two. The return is then
+    /// waiting while `is_pending` is `false`, and `send` is refused.
+    ///
+    /// After steps 1 and 2 the receiver pushes nothing more until the next send, unless a recall is
+    /// raised. A recall raised after `is_pending` became `false` is answered at the next `receive` with
+    /// a [`Returned::Recalled`]; until then `send` is refused. Drain again and retry.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(value)`, and changes nothing, while anything is in flight:
+    ///
+    /// - an earlier send has not been received;
+    /// - a returned value has not been [taken back](Self::take_back);
+    /// - a recall is pending, which lasts until the receiver's next `receive`, even after it withdrew a
+    ///   send;
+    /// - the receiver has been dropped.
     ///
     /// # Examples
     ///
-    /// The receiver receives a replacement between the sender's drain and its
-    /// `is_pending` check. The wrong order is refused; the right order sends:
+    /// A send that is refused, then accepted:
+    ///
+    /// ```
+    /// use tutti_rt_slot::slot;
+    ///
+    /// let (mut sender, mut receiver) = slot::<u32>();
+    /// assert!(sender.send(1).is_ok());
+    /// assert_eq!(sender.send(2), Err(2)); // the first is not received yet
+    /// assert_eq!(receiver.receive(|_| {}, |_, _| {}), Some(&mut 1));
+    /// assert!(sender.send(2).is_ok()); // now a replacement
+    /// ```
+    ///
+    /// The receiver receives between the drain and the check. The wrong order is refused, and the right
+    /// order sends:
     ///
     /// ```
     /// use tutti_rt_slot::{Returned, slot};
@@ -483,18 +485,6 @@ impl<T, W: Copy> SlotSender<T, W> {
     /// assert_eq!(sender.take_back(), None);
     /// assert!(sender.send(4).is_ok());
     /// ```
-    ///
-    /// The refusals:
-    ///
-    /// ```
-    /// use tutti_rt_slot::slot;
-    ///
-    /// let (mut sender, mut receiver) = slot::<u32>();
-    /// assert!(sender.send(1).is_ok());
-    /// assert_eq!(sender.send(2), Err(2)); // the first is not received yet
-    /// assert_eq!(receiver.receive(|_| {}, |_, _| {}), Some(&mut 1));
-    /// assert!(sender.send(2).is_ok()); // now a replacement
-    /// ```
     pub fn send(&mut self, value: T) -> Result<(), T> {
         let shared = &*self.shared;
         // The state and the flag first, with `Acquire`, then the queue: each is
@@ -523,20 +513,18 @@ impl<T, W: Copy> SlotSender<T, W> {
         Ok(())
     }
 
-    /// Asks for the value back. A send the receiver has not received is
-    /// withdrawn and returned here at once; a value the receiver has comes back
-    /// through [`take_back`](Self::take_back) after its next
+    /// Asks for the value back.
+    ///
+    /// A send the receiver has not received is withdrawn and returned here at once. A value the receiver
+    /// has comes back through [`take_back`](Self::take_back) after its next
     /// [`receive`](SlotReceiver::receive), and this call returns `None`.
     ///
-    /// `why` is what [`SlotReceiver::recall_reason`] returns from now until the
-    /// next send, whether the value is withdrawn here or asked back from the
-    /// receiver. It is stored before the recall is raised, so a receiver that
-    /// answers the recall reads it.
+    /// `why` is what [`SlotReceiver::recall_reason`] returns from now until the next send. It is stored
+    /// before the recall is raised, so a receiver that answers the recall reads it.
     ///
-    /// The recall is raised even when it withdraws a send: that send may have
-    /// been a replacement, and the receiver then has an older value to give back.
-    /// Until the receiver's next `receive` answers it, [`send`](Self::send) is
-    /// refused.
+    /// The recall is raised even when it withdraws a send, because that send may have been a
+    /// replacement and the receiver then has an older value to give back. Until the receiver's next
+    /// `receive` answers it, [`send`](Self::send) is refused.
     ///
     /// # Examples
     ///
@@ -564,15 +552,15 @@ impl<T, W: Copy> SlotSender<T, W> {
         withdrawn
     }
 
-    /// Takes back what the receiver returned, oldest first, or `None` if nothing
-    /// has come back.
+    /// Returns the oldest value the receiver gave back, or `None`.
     ///
-    /// If the receiver is in the middle of pushing the oldest return, this call
-    /// spins until that push finishes. Do not call it from a thread whose
-    /// priority keeps the audio thread from running (a higher real-time priority
-    /// on the same core).
+    /// If the receiver is in the middle of pushing that return, this call spins until the push finishes.
+    /// So do not call it from a thread whose priority keeps the audio thread from running, such as a
+    /// higher real-time priority on the same core.
     ///
     /// # Examples
+    ///
+    /// Nothing to take, then a value from a dropped receiver:
     ///
     /// ```
     /// use tutti_rt_slot::{Returned, slot};
@@ -584,20 +572,53 @@ impl<T, W: Copy> SlotSender<T, W> {
     /// drop(receiver);
     /// assert_eq!(sender.take_back(), Some(Returned::Dropped(1)));
     /// ```
+    ///
+    /// [`SlotSender::recall`] only asks; the value arrives here. [`SlotReceiver::take`] is the other
+    /// way out, on the receiver's side, and sends nothing back:
+    ///
+    /// ```
+    /// use tutti_rt_slot::slot;
+    ///
+    /// let (mut sender, mut receiver) = slot::<u32>();
+    /// sender.send(1).unwrap();
+    /// receiver.receive(|_| {}, |_, _| {});
+    /// assert_eq!(receiver.take(), Some(1));
+    /// assert_eq!(sender.take_back(), None);
+    /// ```
     pub fn take_back(&mut self) -> Option<Returned<T>> {
         self.shared.to_sender.pop()
     }
 
-    /// Returns whether a sent value is not yet received: it has been sent and
-    /// neither the receiver's `receive` nor a [`recall`](Self::recall) has taken
-    /// it.
+    /// Returns `true` if a value was sent and neither [`receive`](SlotReceiver::receive) nor
+    /// [`recall`](Self::recall) has taken it yet.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_slot::slot;
+    ///
+    /// let (mut sender, mut receiver) = slot::<u32>();
+    /// sender.send(1).unwrap();
+    /// assert!(sender.is_pending());
+    /// receiver.receive(|_| {}, |_, _| {});
+    /// assert!(!sender.is_pending());
+    /// ```
     #[must_use]
     pub fn is_pending(&self) -> bool {
         matches!(self.shared.state.load(Ordering::Acquire), SENT | TAKING)
     }
 
-    /// Returns whether the [`SlotReceiver`] was dropped. Once it is, every
-    /// [`send`](Self::send) is refused.
+    /// Returns `true` if the [`SlotReceiver`] was dropped. Every [`send`](Self::send) is then refused.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_slot::slot;
+    ///
+    /// let (sender, receiver) = slot::<u32>();
+    /// drop(receiver);
+    /// assert!(sender.is_receiver_dropped());
+    /// ```
     #[must_use]
     pub fn is_receiver_dropped(&self) -> bool {
         self.shared.state.load(Ordering::Acquire) == CLOSED
@@ -605,20 +626,23 @@ impl<T, W: Copy> SlotSender<T, W> {
 }
 
 impl<T, W: Copy> SlotReceiver<T, W> {
-    /// Receives, once per block, and returns the value now here.
+    /// Takes what has arrived and returns the value now here. Call it once per block.
     ///
-    /// - If a value was sent and none is here, it takes the sent one.
-    /// - If a value was sent and one is here, it runs `keep(&mut old, &mut new)`,
-    ///   switches to the new value and returns the old one to the sender as
-    ///   [`Returned::Replaced`].
-    /// - If a recall is pending and a value is here, it runs `on_recall(&mut value)`
-    ///   and returns the value as [`Returned::Recalled`]; the result is then `None`.
-    ///   A recall with no value here is cleared.
+    /// - A sent value arrives and none is here: it is taken.
+    /// - A sent value arrives and one is here: `keep(&mut old, &mut new)` runs, the new value is kept
+    ///   and the old one goes back as [`Returned::Replaced`].
+    /// - A recall is pending and a value is here: `on_recall(&mut value)` runs, the value goes back as
+    ///   [`Returned::Recalled`], and the result is `None`. A recall with no value here is cleared.
     ///
-    /// It allocates nothing, frees nothing and never waits: it pops a value only
-    /// once its push has finished, and pushes at most two returns, each into
-    /// room the sender's checks leave (see the crate's implementation notes). A
-    /// closure that is not needed is not run.
+    /// A closure that is not needed is not run. It allocates nothing, frees nothing and never waits: it
+    /// pops a value only after its push has finished, and pushes at most two returns, each into room the
+    /// sender's checks leave (see the [implementation notes](crate#implementation-notes)).
+    ///
+    /// # Panics
+    ///
+    /// It does not panic itself. If `keep` panics, both values are dropped on this thread and the send
+    /// stays pending for good, so every later `send` is refused. If `on_recall` panics, the value is
+    /// dropped on this thread and nothing returns.
     ///
     /// # Examples
     ///
@@ -666,8 +690,7 @@ impl<T, W: Copy> SlotReceiver<T, W> {
         self.value.as_mut()
     }
 
-    /// Returns a mutable reference to the value here, if any, without
-    /// receiving.
+    /// Returns the value here, if any, without receiving.
     ///
     /// # Examples
     ///
@@ -685,21 +708,34 @@ impl<T, W: Copy> SlotReceiver<T, W> {
         self.value.as_mut()
     }
 
-    /// Takes the value out of the slot and returns it to you, so it is destroyed
-    /// when you drop it. Drop it on a control thread: dropping may free memory.
+    /// Takes the value out of the slot, so that it is destroyed when you drop it.
     ///
-    /// A recall pending for it is cleared at the next [`receive`](Self::receive).
+    /// Drop it on a control thread, because dropping may free memory. A recall pending for it is cleared
+    /// at the next [`receive`](Self::receive).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_slot::slot;
+    ///
+    /// let (mut sender, mut receiver) = slot::<u32>();
+    /// sender.send(5).unwrap();
+    /// receiver.receive(|_| {}, |_, _| {});
+    /// assert_eq!(receiver.take(), Some(5));
+    /// assert_eq!(receiver.get_mut(), None);
+    /// ```
     pub fn take(&mut self) -> Option<T> {
         self.value.take()
     }
 
-    /// Returns why this end has no value: the reason of the last
-    /// [`SlotSender::recall`], until a send follows it. `None` while this end
-    /// has a value, before any recall, and after the send that answers it.
+    /// Returns why this end has no value: the reason of the last [`SlotSender::recall`].
     ///
-    /// It is one lock-free load. A send publishes its value before it clears the
-    /// reason, so a `None` read after a recall means the sent value is on its way:
-    /// the next [`receive`](Self::receive) finds it, unless it is recalled again.
+    /// It returns `None` while this end has a value, before any recall, and after the send that follows
+    /// the recall.
+    ///
+    /// It is one lock-free load. A send publishes its value before it clears the reason. So a `None`
+    /// read after a recall means the sent value is on its way: the next [`receive`](Self::receive) finds
+    /// it, unless it is recalled again. See [`slot_with_reason`] for an example.
     #[must_use]
     pub fn recall_reason(&self) -> Option<W> {
         if self.value.is_some() {
