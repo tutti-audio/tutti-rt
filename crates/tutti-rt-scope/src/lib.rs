@@ -35,7 +35,7 @@
 //! assert!(!RealtimeScope::is_inside());
 //! ```
 //!
-//! # What to use
+//! # What should you use?
 //!
 //! - To mark the audio callback, use [`RealtimeScope::enter`].
 //! - To check that a value is freed elsewhere, give it a [`ControlDrop`] field, or call

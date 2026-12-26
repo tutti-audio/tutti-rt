@@ -26,19 +26,21 @@ struct Buffers {
     frames: Vec<f32>,
 }
 
-let buffers = Buffers { _control: ControlDrop::new(), frames: vec![0.0; 64] };
-assert_eq!(buffers.frames.len(), 64);
+fn main() {
+    let buffers = Buffers { _control: ControlDrop::new(), frames: vec![0.0; 64] };
+    assert_eq!(buffers.frames.len(), 64);
 
-assert!(!RealtimeScope::is_inside());
-let block = RealtimeScope::enter();
-assert!(RealtimeScope::is_inside());
+    assert!(!RealtimeScope::is_inside());
+    let block = RealtimeScope::enter();
+    assert!(RealtimeScope::is_inside());
 
-// Freeing the buffers inside a block is a bug: a debug build panics.
-let dropped = std::panic::catch_unwind(move || drop(buffers));
-assert_eq!(dropped.is_err(), cfg!(debug_assertions));
+    // Freeing the buffers inside a block is a bug: a debug build panics.
+    let dropped = std::panic::catch_unwind(move || drop(buffers));
+    assert_eq!(dropped.is_err(), cfg!(debug_assertions));
 
-drop(block);
-assert!(!RealtimeScope::is_inside());
+    drop(block);
+    assert!(!RealtimeScope::is_inside());
+}
 ```
 
 The [documentation of the crate](https://github.com/tutti-audio/tutti-rt/blob/main/crates/tutti-rt-scope/src/lib.rs) has the full API and its guarantees. Build it with `cargo doc --open -p tutti-rt-scope`.
