@@ -2,6 +2,7 @@
 //! test's: sends, recalls, replacements, every refusal, and the receiver going
 //! away.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -370,6 +371,40 @@ fn the_reason_is_the_last_recalls_until_the_next_send() {
         Some(Why::Restart),
         "the latest recall's"
     );
+}
+
+/// Runs `receive` with closures of which one panics, and takes the panic.
+fn receive_panicking(
+    receiver: &mut tutti_rt_slot::SlotReceiver<Counted>,
+    on_recall: impl FnOnce(&mut Counted),
+    keep: impl FnOnce(&mut Counted, &mut Counted),
+) {
+    let call = AssertUnwindSafe(|| {
+        receiver.receive(on_recall, keep);
+    });
+    assert!(catch_unwind(call).is_err(), "the panic goes on");
+}
+
+/// A `keep` that panics leaves the new value in place and sends the old one back, so the slot
+/// takes the next send, and neither value is destroyed on the receiving side.
+#[test]
+fn a_panic_in_keep_leaves_the_new_value_and_returns_the_old_one() {
+    let (old, new) = (Arc::default(), Arc::default());
+    let (mut sender, mut receiver) = slot::<Counted>();
+    sender.send(Counted(Arc::clone(&old))).ok().unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    sender.send(Counted(Arc::clone(&new))).ok().unwrap();
+
+    receive_panicking(&mut receiver, |_| {}, |_, _| panic!("keep"));
+
+    assert!(!sender.is_pending());
+    assert!(Arc::ptr_eq(&receiver.get_mut().unwrap().0, &new));
+    let Some(Returned::Replaced(back)) = sender.take_back() else {
+        panic!("the old value comes back");
+    };
+    assert!(Arc::ptr_eq(&back.0, &old));
+    assert_eq!(old.load(Ordering::Relaxed) + new.load(Ordering::Relaxed), 0);
+    assert!(sender.send(Counted(Arc::default())).is_ok());
 }
 
 /// The receiver is control-side state: a debug build panics when it drops inside

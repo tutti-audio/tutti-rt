@@ -647,6 +647,24 @@ impl<T, W: Copy> SlotSender<T, W> {
     }
 }
 
+/// The second half of a replacement, done as it is dropped, so a `keep` that unwinds does it too:
+/// the old value goes back, and the slot takes the next send.
+struct Replacing<'a, T, W: Copy> {
+    shared: &'a Shared<T, W>,
+    old: Option<T>,
+}
+
+impl<T, W: Copy> Drop for Replacing<'_, T, W> {
+    fn drop(&mut self) {
+        if let Some(old) = self.old.take() {
+            self.shared.give_back(Returned::Replaced(old));
+        }
+        // After the pop and the return: the sender pushes again only after it
+        // sees this.
+        self.shared.state.store(EMPTY, Ordering::Release);
+    }
+}
+
 impl<T, W: Copy> SlotReceiver<T, W> {
     /// Takes what has arrived and returns the value now here. Call it once per block.
     ///
@@ -663,9 +681,9 @@ impl<T, W: Copy> SlotReceiver<T, W> {
     ///
     /// # Panics
     ///
-    /// It does not panic itself. If `keep` panics, both values are dropped on this thread and the
-    /// send stays pending for good, so every later `send` is refused. If `on_recall` panics, the
-    /// value is dropped on this thread and nothing returns.
+    /// It does not panic itself. A panic in `keep` goes on to the caller, with the new value here
+    /// and the old one going back as [`Returned::Replaced`], each as far as `keep` got with it. If
+    /// `on_recall` panics, the value is dropped on this thread and nothing returns.
     ///
     /// # Examples
     ///
@@ -689,18 +707,15 @@ impl<T, W: Copy> SlotReceiver<T, W> {
         keep: impl FnOnce(&mut T, &mut T),
     ) -> Option<&mut T> {
         let shared = &*self.shared;
-        if let Some(mut new) = shared.claim() {
-            match self.value.take() {
-                None => self.value = Some(new),
-                Some(mut old) => {
-                    keep(&mut old, &mut new);
-                    self.value = Some(new);
-                    shared.give_back(Returned::Replaced(old));
-                }
+        if let Some(new) = shared.claim() {
+            let mut replacing = Replacing {
+                shared,
+                old: self.value.take(),
+            };
+            let new = self.value.insert(new);
+            if let Some(old) = replacing.old.as_mut() {
+                keep(old, new);
             }
-            // After the pop and the return: the sender pushes again only after it
-            // sees this.
-            shared.state.store(EMPTY, Ordering::Release);
         }
         if shared.recall.load(Ordering::Acquire) {
             if let Some(mut value) = self.value.take() {
