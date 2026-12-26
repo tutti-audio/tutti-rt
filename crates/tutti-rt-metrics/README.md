@@ -19,21 +19,23 @@ tutti-rt-metrics = { git = "https://github.com/tutti-audio/tutti-rt" }
 ```rust
 use tutti_rt_metrics::{counter, gauge};
 
-// Build them on any thread but the audio thread.
-let (mut peak_writer, peak) = gauge(0.0_f32);
-let (mut dropped_writer, dropped) = counter::<u64>();
+fn main() {
+    // Build them on any thread but the audio thread.
+    let (mut peak_writer, peak) = gauge(0.0_f32);
+    let (mut dropped_writer, dropped) = counter::<u64>();
 
-// The audio thread writes.
-let audio = std::thread::spawn(move || {
-    peak_writer.set(0.5);
-    dropped_writer.add(2);
-    (peak_writer, dropped_writer)
-});
+    // The audio thread writes.
+    let audio = std::thread::spawn(move || {
+        peak_writer.set(0.5);
+        dropped_writer.add(2);
+        (peak_writer, dropped_writer)
+    });
 
-// Drop the writers here, not on the audio thread.
-drop(audio.join().unwrap());
-assert_eq!(peak.get(), 0.5);
-assert_eq!(dropped.get(), 2);
+    // Drop the writers here, not on the audio thread.
+    drop(audio.join().unwrap());
+    assert_eq!(peak.get(), 0.5);
+    assert_eq!(dropped.get(), 2);
+}
 ```
 
 The [documentation of the crate](https://github.com/tutti-audio/tutti-rt/blob/main/crates/tutti-rt-metrics/src/lib.rs) has the full API and its guarantees. Build it with `cargo doc --open -p tutti-rt-metrics`.
