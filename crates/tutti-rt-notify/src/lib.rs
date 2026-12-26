@@ -82,7 +82,7 @@
 //! Drop a [`Notifier`] on a control thread (any thread but the audio thread). The last clone to drop
 //! frees memory, and a debug build panics if that happens in a `RealtimeScope`.
 //!
-//! # Platform support
+//! # Platform-specific behavior
 //!
 //! On Linux, Android, Windows and Apple targets a notification takes no lock. On the Unix targets where
 //! std parks a thread with a mutex, such as illumos and Solaris, it takes that mutex.

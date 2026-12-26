@@ -21,21 +21,22 @@ tutti-rt-notify = { git = "https://github.com/tutti-audio/tutti-rt" }
 use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
-
 use tutti_rt_notify::Notifiers;
 
-let (notifiers, tick) = Notifiers::new();
-let ticker = std::thread::spawn(move || tick.map(|tick| tick.run()));
-let (notifier, mut listener) = notifiers.notifier();
+fn main() {
+    let (notifiers, tick) = Notifiers::new();
+    let ticker = std::thread::spawn(move || tick.map(|tick| tick.run()));
+    let (notifier, mut listener) = notifiers.notifier();
 
-notifier.notify(); // in the audio callback
+    notifier.notify(); // in the audio callback
 
-// In async code this is `listener.notified().await`.
-let mut cx = Context::from_waker(Waker::noop());
-assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
+    // In async code this is `listener.notified().await`.
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
 
-drop(notifiers); // ends the tick
-ticker.join().unwrap();
+    drop(notifiers); // ends the tick
+    ticker.join().unwrap();
+}
 ```
 
 The [documentation of the crate](https://github.com/tutti-audio/tutti-rt/blob/main/crates/tutti-rt-notify/src/lib.rs) has the full API and its guarantees. Build it with `cargo doc --open -p tutti-rt-notify`.
