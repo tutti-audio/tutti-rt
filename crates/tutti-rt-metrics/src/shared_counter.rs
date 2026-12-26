@@ -14,8 +14,9 @@ struct Cells {
 /// A total that only grows, added to and read by any number of threads.
 ///
 /// Use it when the threads that count overlap, such as two that each count dropped buffers for one
-/// device. Every clone adds to the same total, [`add`](Self::add) takes `&self`, and no add is lost.
-/// For a total with one writer, whose end a reader must see, use a [`Counter`](super::Counter).
+/// device. Every clone adds to the same total, [`add`](Self::add) takes `&self`, and no add is
+/// lost. For a total with one writer, whose end a reader must see, use a
+/// [`Counter`](super::Counter).
 ///
 /// # Examples
 ///
@@ -34,8 +35,8 @@ struct Cells {
 /// - Each total stops at `u64::MAX` and never carries into the next.
 /// - Adding is lock-free but not wait-free: each total is a compare-and-swap loop, which retries
 ///   only because another add landed.
-/// - It orders no other memory (`Relaxed`). No total from [`get`](Self::get) is less than an earlier
-///   `get` returned.
+/// - It orders no other memory (`Relaxed`). No total from [`get`](Self::get) is less than an
+///   earlier `get` returned.
 /// - There is no closed flag. Any clone may add, so the total is never known to be final.
 ///
 /// # Freeing
@@ -70,7 +71,8 @@ impl<U: Count> SharedCounter<U> {
 
     /// Adds `by` to the total. It does not allocate or lock.
     ///
-    /// Each total stops at `u64::MAX`. Threads can add at once, through one reference or several clones.
+    /// Each total stops at `u64::MAX`. Threads can add at once, through one reference or several
+    /// clones.
     ///
     /// # Examples
     ///
@@ -102,8 +104,8 @@ impl<U: Count> SharedCounter<U> {
 
     /// Returns the total so far. See [`SharedCounter`] for an example.
     ///
-    /// It is wait-free: one load per word. It is exact once every adding thread has finished. One that
-    /// overlaps an add may read one word from before it and the next from after it.
+    /// It is wait-free: one load per word. It is exact once every adding thread has finished. One
+    /// that overlaps an add may read one word from before it and the next from after it.
     #[inline]
     #[must_use]
     pub fn get(&self) -> U {

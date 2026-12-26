@@ -33,8 +33,8 @@ use tutti_rt_scope::ControlDrop;
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Lost {
-    /// Log calls that found their thread's [`BATCH_CAPACITY`](crate::BATCH_CAPACITY) places taken by
-    /// other records. Each such call counts, and they are added here at the next
+    /// Log calls that found their thread's [`BATCH_CAPACITY`](crate::BATCH_CAPACITY) places taken
+    /// by other records. Each such call counts, and they are added here at the next
     /// [`flush`](Sender::flush).
     pub batch_full: u64,
     /// Records the ring had no room for.
@@ -220,8 +220,8 @@ impl<S: Copy, const TEXT: usize> Sender<S, TEXT> {
     ///
     /// - [`TrySendError::Full`] with the record, if the ring has no room. It is counted in
     ///   [`Lost::ring_full`], again each time a resend is refused.
-    /// - [`TrySendError::Disconnected`] with the record, if the receiver is gone. Nothing counts it,
-    ///   since no one is left to read a count.
+    /// - [`TrySendError::Disconnected`] with the record, if the receiver is gone. Nothing counts
+    ///   it, since no one is left to read a count.
     ///
     /// # Examples
     ///
@@ -254,14 +254,14 @@ impl<S: Copy, const TEXT: usize> Sender<S, TEXT> {
 
     /// Sends `record` with all of `text`, or nothing.
     ///
-    /// A text of more than `TEXT` bytes is refused whole, never cut. Use it for text whose length you do
-    /// not choose, such as a foreign callback's message. To cut instead, use
+    /// A text of more than `TEXT` bytes is refused whole, never cut. Use it for text whose length
+    /// you do not choose, such as a foreign callback's message. To cut instead, use
     /// [`Record::with_text`].
     ///
     /// # Errors
     ///
-    /// - [`TrySendTextError::TooLong`] with the record as given, if `text` does not fit. It is counted
-    ///   in [`Lost::too_long`].
+    /// - [`TrySendTextError::TooLong`] with the record as given, if `text` does not fit. It is
+    ///   counted in [`Lost::too_long`].
     /// - [`TrySendTextError::Send`] with the record and its text, when [`try_send`](Self::try_send)
     ///   would fail.
     ///
@@ -301,8 +301,8 @@ impl<S: Copy, const TEXT: usize> Sender<S, TEXT> {
 
     /// Adds one to [`Lost::too_long`] for a text you found too long yourself.
     ///
-    /// Use it when you never had the text as a `str`, such as a C string that you scanned only so far,
-    /// whose cut end need not be UTF-8. It never allocates, locks or waits.
+    /// Use it when you never had the text as a `str`, such as a C string that you scanned only so
+    /// far, whose cut end need not be UTF-8. It never allocates, locks or waits.
     ///
     /// # Examples
     ///
@@ -341,15 +341,15 @@ impl<S: Copy, const TEXT: usize> Sender<S, TEXT> {
 impl Sender {
     /// Moves this thread's records into the ring, naming who logged them and when.
     ///
-    /// The records go in the order they were first logged, each with `source`, and with `time` added to
-    /// its own time (stopping at `u64::MAX`). A record the ring has no room for counts in
+    /// The records go in the order they were first logged, each with `source`, and with `time`
+    /// added to its own time (stopping at `u64::MAX`). A record the ring has no room for counts in
     /// [`Lost::ring_full`], and calls past [`BATCH_CAPACITY`](crate::BATCH_CAPACITY) in
-    /// [`Lost::batch_full`]. It makes at most `BATCH_CAPACITY` sends, and empties the thread's records
-    /// even if the receiver is gone.
+    /// [`Lost::batch_full`]. It makes at most `BATCH_CAPACITY` sends, and empties the thread's
+    /// records even if the receiver is gone.
     ///
-    /// Flush after every call whose records one source owns, on the thread that made the call: records
-    /// logged before are sent with this source. Only the records of the macros and [`log`](crate::log)
-    /// are flushed, so this method is on the sender of their type.
+    /// Flush after every call whose records one source owns, on the thread that made the call:
+    /// records logged before are sent with this source. Only the records of the macros and
+    /// [`log`](crate::log) are flushed, so this method is on the sender of their type.
     ///
     /// # Examples
     ///
@@ -459,8 +459,8 @@ impl<S: Copy, const TEXT: usize> Receiver<S, TEXT> {
 
     /// Returns an iterator over the records in the ring, oldest first.
     ///
-    /// It ends when the ring is empty, whether or not the senders are gone; [`try_recv`](Self::try_recv)
-    /// tells the two apart.
+    /// It ends when the ring is empty, whether or not the senders are gone;
+    /// [`try_recv`](Self::try_recv) tells the two apart.
     ///
     /// # Examples
     ///

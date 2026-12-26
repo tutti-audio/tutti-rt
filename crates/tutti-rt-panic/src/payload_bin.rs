@@ -7,7 +7,8 @@ use crate::Payload;
 /// A place to keep panic payloads until a thread that may free memory drops them.
 ///
 /// The thread that caught the panic, such as the audio thread, calls [`put`](Self::put). A thread
-/// that may free calls [`clear`](Self::clear) now and then. A `put` never waits, allocates or frees.
+/// that may free calls [`clear`](Self::clear) now and then. A `put` never waits, allocates or
+/// frees.
 ///
 /// # Examples
 ///

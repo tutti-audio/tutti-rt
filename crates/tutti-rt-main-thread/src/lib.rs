@@ -1,8 +1,8 @@
 //! Make sure that a call which must run on the program's main thread does run there.
 //!
 //! Window toolkits, plugin formats and some operating system frameworks require some calls on the
-//! *main thread*: the thread the operating system started your program on. A [`MainThreadMarker`] is
-//! a small value that proves you are on it. A function that takes one cannot be called from any
+//! *main thread*: the thread the operating system started your program on. A [`MainThreadMarker`]
+//! is a small value that proves you are on it. A function that takes one cannot be called from any
 //! other thread.
 //!
 //! This matters for audio programs, because their *audio thread* (the one a sound driver calls to
@@ -197,8 +197,8 @@ pub struct MainThreadMarker {
 impl MainThreadMarker {
     /// Returns the marker if the calling thread is the process's main thread, or `None`.
     ///
-    /// On Windows, in a DLL loaded from another thread than the primary one, the main thread is the one
-    /// that loaded it. An embedder in that case uses [`new_unchecked`](Self::new_unchecked).
+    /// On Windows, in a DLL loaded from another thread than the primary one, the main thread is the
+    /// one that loaded it. An embedder in that case uses [`new_unchecked`](Self::new_unchecked).
     ///
     /// # Examples
     ///
@@ -220,17 +220,17 @@ impl MainThreadMarker {
 
     /// Returns the marker without asking the operating system.
     ///
-    /// It is for a test harness, whose tests run on threads the harness started, and for an embedder
-    /// whose user interface thread is not the operating system's main thread (a plugin in a host
-    /// application).
+    /// It is for a test harness, whose tests run on threads the harness started, and for an
+    /// embedder whose user interface thread is not the operating system's main thread (a plugin in
+    /// a host application).
     ///
     /// # Safety
     ///
     /// The caller must ensure that this thread acts as the program's main thread for as long as the
-    /// marker exists. Code that takes the marker is only sound on one thread (a UI toolkit call, for
-    /// example), so no other thread may hold a marker or call such code at the same time. If a
-    /// [`MainThreadCell`] is made for this thread, the thread must also run for as long as the cell is
-    /// used, because a later thread may be given its identity.
+    /// marker exists. Code that takes the marker is only sound on one thread (a UI toolkit call,
+    /// for example), so no other thread may hold a marker or call such code at the same time. If a
+    /// [`MainThreadCell`] is made for this thread, the thread must also run for as long as the cell
+    /// is used, because a later thread may be given its identity.
     ///
     /// # Examples
     ///
@@ -292,8 +292,8 @@ impl MainThreadId {
     ///
     /// It allocates nothing, takes no lock and makes no system call, so the audio thread may ask.
     ///
-    /// On a target that is neither Unix nor Windows, it is `true` on a web target without the `atomics`
-    /// feature (which has one thread) and `false` elsewhere.
+    /// On a target that is neither Unix nor Windows, it is `true` on a web target without the
+    /// `atomics` feature (which has one thread) and `false` elsewhere.
     ///
     /// # Examples
     ///
@@ -382,8 +382,8 @@ impl<T> MainThreadCell<T> {
     ///
     /// # Errors
     ///
-    /// Returns `value` back, and leaves the cell as it was, if the calling thread is not the cell's or
-    /// the cell already has a value.
+    /// Returns `value` back, and leaves the cell as it was, if the calling thread is not the cell's
+    /// or the cell already has a value.
     ///
     /// # Examples
     ///
@@ -417,8 +417,8 @@ impl<T> MainThreadCell<T> {
 
     /// Takes the value out, leaving the cell empty.
     ///
-    /// It returns `None` when the cell is empty, and on any thread but the cell's, where the value stays
-    /// in.
+    /// It returns `None` when the cell is empty, and on any thread but the cell's, where the value
+    /// stays in.
     ///
     /// # Examples
     ///

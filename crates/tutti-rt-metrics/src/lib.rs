@@ -51,8 +51,8 @@
 //!
 //! - The latest value, such as a level meter: [`gauge()`], giving a [`GaugeWriter`] and a
 //!   [`Gauge`].
-//! - A total that only grows, written by one thread: [`counter()`], giving a [`CounterWriter`] and a
-//!   [`Counter`].
+//! - A total that only grows, written by one thread: [`counter()`], giving a [`CounterWriter`] and
+//!   a [`Counter`].
 //! - A total that several threads add to: [`SharedCounter`].
 //!
 //! A gauge replaces and a counter adds:
@@ -319,7 +319,8 @@ impl<U: NoUninit> Gauge<U> {
         self.cell.value.load(Ordering::Acquire)
     }
 
-    /// Returns `true` if there is no writer, so the value is final until a [`reopen`](Self::reopen).
+    /// Returns `true` if there is no writer, so the value is final until a
+    /// [`reopen`](Self::reopen).
     ///
     /// # Examples
     ///
@@ -339,8 +340,8 @@ impl<U: NoUninit> Gauge<U> {
 
     /// Returns a new writer if the last one has been dropped, or `None` while there is one.
     ///
-    /// So there is exactly one writer at a time: of two calls made at once on a closed gauge, exactly
-    /// one gets `Some`. The value stays as it was. Call it on a control thread.
+    /// So there is exactly one writer at a time: of two calls made at once on a closed gauge,
+    /// exactly one gets `Some`. The value stays as it was. Call it on a control thread.
     ///
     /// A gauge seen closed may open again, and closes again when the new writer is dropped.
     ///
@@ -408,12 +409,12 @@ impl<U: NoUninit> Drop for GaugeWriter<U> {
 ///
 /// # What a gauge can hold
 ///
-/// `U` must fit one atomic word: 1, 2, 4 or 8 bytes, aligned to its size, with no padding. That is a
-/// `#[repr(transparent)]` wrapper of a number, a `#[repr(u8)]` enum with no fields, or a
+/// `U` must fit one atomic word: 1, 2, 4 or 8 bytes, aligned to its size, with no padding. That is
+/// a `#[repr(transparent)]` wrapper of a number, a `#[repr(u8)]` enum with no fields, or a
 /// `#[repr(C, align(8))]` pair of `u32`.
 ///
-/// Derive [`NoUninit`] on your own type. This needs the `bytemuck` crate, with its `derive` feature,
-/// in your dependencies. `()` has no bytes and is not a gauge value.
+/// Derive [`NoUninit`] on your own type. This needs the `bytemuck` crate, with its `derive`
+/// feature, in your dependencies. `()` has no bytes and is not a gauge value.
 ///
 /// Any other `U` would need one of the `atomic` crate's global spin locks, which the audio thread
 /// must never wait on. So it does not compile:
@@ -506,9 +507,9 @@ impl<U: Count> Counter<U> {
     /// A [`Count`] can have several totals, each read on its own, in order. A read that overlaps an
     /// `add` may pair the first from before it with a later one from after it. None is torn.
     ///
-    /// For the final totals, check [`is_closed`](Self::is_closed) first. Once it returns `true`, the
-    /// `get` that follows reads every total in full: the writer's last store comes before its `Release`
-    /// store of the closed flag.
+    /// For the final totals, check [`is_closed`](Self::is_closed) first. Once it returns `true`,
+    /// the `get` that follows reads every total in full: the writer's last store comes before its
+    /// `Release` store of the closed flag.
     ///
     /// # Examples
     ///
@@ -531,10 +532,11 @@ impl<U: Count> Counter<U> {
         U::from_words(words)
     }
 
-    /// Returns how much the total has grown since the last call with this `seen`, and updates `seen`.
+    /// Returns how much the total has grown since the last call with this `seen`, and updates
+    /// `seen`.
     ///
-    /// Start with `seen` at zero. Each reader keeps its own, so the total itself is not reset. A total
-    /// where `seen` is ahead, such as one from another counter, gives 0. It does not wait.
+    /// Start with `seen` at zero. Each reader keeps its own, so the total itself is not reset. A
+    /// total where `seen` is ahead, such as one from another counter, gives 0. It does not wait.
     ///
     /// # Examples
     ///
@@ -565,7 +567,8 @@ impl<U: Count> Counter<U> {
         U::from_words(since)
     }
 
-    /// Returns `true` if there is no writer, so the total is final until a [`reopen`](Self::reopen).
+    /// Returns `true` if there is no writer, so the total is final until a
+    /// [`reopen`](Self::reopen).
     ///
     /// A [`get`](Self::get) after this returns `true` reads every total the writer wrote. One made
     /// before it may read in the middle of the work.
@@ -588,8 +591,9 @@ impl<U: Count> Counter<U> {
 
     /// Returns a new writer if the last one has been dropped, or `None` while there is one.
     ///
-    /// So there is exactly one writer at a time: of two calls made at once on a closed counter, exactly
-    /// one gets `Some`. The total carries on from where it was. Call it on a control thread.
+    /// So there is exactly one writer at a time: of two calls made at once on a closed counter,
+    /// exactly one gets `Some`. The total carries on from where it was. Call it on a control
+    /// thread.
     ///
     /// # Examples
     ///

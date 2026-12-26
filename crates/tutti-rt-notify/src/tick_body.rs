@@ -1,5 +1,5 @@
-//! The tick's body where something parks for it: the thread running a `Tick` on a native target, the
-//! loom model's stepped `Ticker`.
+//! The tick's body where something parks for it: the thread running a `Tick` on a native target,
+//! the loom model's stepped `Ticker`.
 
 use crate::sync::{fence, thread};
 use crate::{Ordering, Shared, State};

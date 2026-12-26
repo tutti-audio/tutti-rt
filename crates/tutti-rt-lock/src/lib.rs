@@ -4,8 +4,8 @@
 //! lock that another thread has, the buffer can be late and you hear a click.
 //!
 //! These are std's locks with two changes. In a debug build, every call that can wait panics inside
-//! a [`RealtimeScope`] (which marks the audio callback), and the message names the call. And a poisoned lock is recovered, so no call
-//! returns a poison error.
+//! a [`RealtimeScope`] (which marks the audio callback), and the message names the call. And a
+//! poisoned lock is recovered, so no call returns a poison error.
 //!
 //! # Examples
 //!
@@ -95,8 +95,8 @@ impl<T> Mutex<T> {
     /// `pthread_mutex_t` then. Use this constructor, on a control thread, for a lock that a thread
     /// which must not allocate will take, such as an audio callback or an input delivery thread.
     ///
-    /// Where std's mutex needs no heap, this is [`new`](Self::new) plus one uncontended lock. It is not
-    /// `const`, and it takes the lock.
+    /// Where std's mutex needs no heap, this is [`new`](Self::new) plus one uncontended lock. It is
+    /// not `const`, and it takes the lock.
     ///
     /// # Panics
     ///
@@ -246,8 +246,8 @@ impl<T: ?Sized> RwLock<T> {
     ///
     /// # Panics
     ///
-    /// In a debug build, inside a [`RealtimeScope`]. It may also panic if this thread already has the
-    /// lock, as std's `RwLock` does.
+    /// In a debug build, inside a [`RealtimeScope`]. It may also panic if this thread already has
+    /// the lock, as std's `RwLock` does.
     ///
     /// # Examples
     ///
@@ -315,8 +315,8 @@ impl<T: ?Sized> RwLock<T> {
     ///
     /// # Panics
     ///
-    /// In a debug build, inside a [`RealtimeScope`]. It may also panic if this thread already has the
-    /// lock, as std's `RwLock` does.
+    /// In a debug build, inside a [`RealtimeScope`]. It may also panic if this thread already has
+    /// the lock, as std's `RwLock` does.
     ///
     /// # Examples
     ///
@@ -447,8 +447,9 @@ impl Condvar {
 
     /// Waits, as [`wait`](Self::wait) does, for at most `timeout`.
     ///
-    /// The returned [`WaitTimeoutResult`] says whether the time ran out. It may also wake early with no
-    /// notification, so [`wait_timeout_while`](Self::wait_timeout_while) is usually what you want.
+    /// The returned [`WaitTimeoutResult`] says whether the time ran out. It may also wake early
+    /// with no notification, so [`wait_timeout_while`](Self::wait_timeout_while) is usually what
+    /// you want.
     ///
     /// # Panics
     ///
@@ -487,7 +488,8 @@ impl Condvar {
 
     /// Waits, as [`wait_while`](Self::wait_while) does, for at most `timeout`.
     ///
-    /// The returned [`WaitTimeoutResult`] says whether the time ran out with `condition` still `true`.
+    /// The returned [`WaitTimeoutResult`] says whether the time ran out with `condition` still
+    /// `true`.
     ///
     /// # Panics
     ///

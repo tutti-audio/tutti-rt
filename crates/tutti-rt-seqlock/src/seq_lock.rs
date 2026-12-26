@@ -65,9 +65,9 @@ fn word_of(chunk: &[u8]) -> u64 {
 ///
 /// # One writer
 ///
-/// A `SeqLockWriter` is not `Clone`, and [`write`](Self::write) takes `&mut self`, so two writes can
-/// never overlap. With two writers, a count going 1, 2, 3, 2 could look unchanged to a reader that
-/// then accepts bytes of both.
+/// A `SeqLockWriter` is not `Clone`, and [`write`](Self::write) takes `&mut self`, so two writes
+/// can never overlap. With two writers, a count going 1, 2, 3, 2 could look unchanged to a reader
+/// that then accepts bytes of both.
 ///
 /// A second writer cannot be made:
 ///
@@ -236,12 +236,12 @@ pub struct SeqLockReader<T> {
 impl<T: NoUninit + AnyBitPattern> SeqLockReader<T> {
     /// Returns the value of the last finished write, or `None`.
     ///
-    /// `None` means nothing has been written, or every copy overlapped a write. It does not wait: it
-    /// makes at most 64 copies and throws away each one a write overlapped.
+    /// `None` means nothing has been written, or every copy overlapped a write. It does not wait:
+    /// it makes at most 64 copies and throws away each one a write overlapped.
     ///
     /// A write is only a few stores, so a reader that loses all 64 was put off the processor rather
-    /// than raced, and a later read succeeds. A reader on the writer's own thread never loses. To tell
-    /// "never written" from "a write in progress", use [`read_once`](Self::read_once).
+    /// than raced, and a later read succeeds. A reader on the writer's own thread never loses. To
+    /// tell "never written" from "a write in progress", use [`read_once`](Self::read_once).
     ///
     /// # Examples
     ///
@@ -271,8 +271,8 @@ impl<T: NoUninit + AnyBitPattern> SeqLockReader<T> {
     /// It never spins or retries. A caller with a buffer to finish loses nothing on
     /// [`Attempt::Torn`]: it tries again next time. [`read`](Self::read) is this attempt repeated.
     ///
-    /// The number is never zero and is different for every write, growing by one each time. Keep the
-    /// number of the last value you applied, and apply a value only when the number differs.
+    /// The number is never zero and is different for every write, growing by one each time. Keep
+    /// the number of the last value you applied, and apply a value only when the number differs.
     ///
     /// # Examples
     ///

@@ -6,8 +6,8 @@
 //! and return.
 //!
 //! Each kind of request is a [`RequestFlag`] in an [`AtomicRequestFlags`], which keeps up to 32.
-//! Raising a flag is *wait-free* (it finishes in a fixed number of steps, whatever other threads do)
-//! and never allocates or locks. Another thread takes the raised flags when it is ready.
+//! Raising a flag is *wait-free* (it finishes in a fixed number of steps, whatever other threads
+//! do) and never allocates or locks. Another thread takes the raised flags when it is ready.
 //!
 //! # Examples
 //!
@@ -83,8 +83,8 @@ pub struct RequestFlag(u8);
 impl RequestFlag {
     /// Returns the flag numbered `raw`, or `None` if `raw` is 32 or more. It never clamps.
     ///
-    /// It is `const`, so a named flag can be `RequestFlag::new(0).unwrap()`, and a number out of range is
-    /// then a compile error.
+    /// It is `const`, so a named flag can be `RequestFlag::new(0).unwrap()`, and a number out of
+    /// range is then a compile error.
     ///
     /// # Examples
     ///
@@ -215,8 +215,8 @@ impl AtomicRequestFlags {
     ///
     /// No flag is lost or returned twice. When nothing is raised it is one load.
     ///
-    /// Call `take` from one thread only: with two, each sees only part of the flags. A take gives no
-    /// `Release` ordering, so it passes nothing on to a raiser.
+    /// Call `take` from one thread only: with two, each sees only part of the flags. A take gives
+    /// no `Release` ordering, so it passes nothing on to a raiser.
     ///
     /// # Examples
     ///

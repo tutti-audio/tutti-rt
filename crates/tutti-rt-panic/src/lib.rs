@@ -52,8 +52,8 @@
 //! # Who frees the payload
 //!
 //! A caught panic comes with a *payload*, a boxed value that Rust allocated. Freeing it is not
-//! allowed on the audio thread, so no guard frees it. Each returns it as a [`Payload`], and dropping
-//! that frees it.
+//! allowed on the audio thread, so no guard frees it. Each returns it as a [`Payload`], and
+//! dropping that frees it.
 //!
 //! - An operating system callback or a control thread drops it, after reading
 //!   [`Payload::message`] if it likes.
@@ -61,9 +61,9 @@
 //!   it into a place of its own that another thread empties. A payload with no room is kept or
 //!   leaked, never dropped there.
 //!
-//! A drop inside a [`RealtimeScope`](tutti_rt_scope::RealtimeScope), which marks the audio callback,
-//! panics in a debug build. It frees the payload first, so the check leaks nothing. A payload whose
-//! own drop panics is caught, and the new payload is dropped the same way.
+//! A drop inside a [`RealtimeScope`](tutti_rt_scope::RealtimeScope), which marks the audio
+//! callback, panics in a debug build. It frees the payload first, so the check leaks nothing. A
+//! payload whose own drop panics is caught, and the new payload is dropped the same way.
 //!
 //! # What a panic still costs
 //!
@@ -164,8 +164,8 @@ pub struct PanicSite {
 }
 
 impl PanicSite {
-    /// The most bytes of a message a site keeps: 96, the text a `tutti-rt-log` record keeps, so that a
-    /// message copies into one whole.
+    /// The most bytes of a message a site keeps: 96, the text a `tutti-rt-log` record keeps, so
+    /// that a message copies into one whole.
     pub const MESSAGE_CAPACITY: usize = 96;
 
     fn new(file: &'static str, line: u32, column: u32, text: &str) -> Self {
@@ -242,9 +242,9 @@ fn take_site() -> Option<PanicSite> {
 
 /// Installs the panic hook that records [`PanicSite`]s. A second call does nothing.
 ///
-/// Call it from your app, after any `std::panic::set_hook` of your own, because a later one replaces
-/// this hook. It takes the previous hook with `std::panic::take_hook`. The new one records a site on
-/// a thread inside a guard, and otherwise calls the previous hook unchanged.
+/// Call it from your app, after any `std::panic::set_hook` of your own, because a later one
+/// replaces this hook. It takes the previous hook with `std::panic::take_hook`. The new one records
+/// a site on a thread inside a guard, and otherwise calls the previous hook unchanged.
 ///
 /// # Panics
 ///
@@ -392,8 +392,8 @@ impl<C: Count<Words = [u64; 1]>> PanicCounter<C> {
 /// A guard that runs a callback until it panics once. After that, [`run`](Fuse::run) skips it.
 ///
 /// The fuse records nothing about the panic. The call that blew it returns [`Fused::Panicked`] with
-/// the [`Payload`], and you record the panic and free the payload. For a callback that may run again
-/// after a panic, use a [`PanicCounter`].
+/// the [`Payload`], and you record the panic and free the payload. For a callback that may run
+/// again after a panic, use a [`PanicCounter`].
 #[derive(Debug, Default)]
 pub struct Fuse {
     blown: AtomicBool,
@@ -405,11 +405,11 @@ pub struct Fuse {
 pub enum Fused<R> {
     /// The body returned this value.
     Ran(R),
-    /// This call's body panicked and blew the fuse. Exactly one call per fuse returns this; record the
-    /// panic and free the payload.
+    /// This call's body panicked and blew the fuse. Exactly one call per fuse returns this; record
+    /// the panic and free the payload.
     Panicked(Payload),
-    /// This call's body panicked after another call had already blown the fuse. Free the payload; the
-    /// call that returned [`Fused::Panicked`] records the panic.
+    /// This call's body panicked after another call had already blown the fuse. Free the payload;
+    /// the call that returned [`Fused::Panicked`] records the panic.
     AlsoPanicked(Payload),
     /// The fuse was already blown, so the body did not run.
     Skipped,
@@ -448,9 +448,9 @@ impl Fuse {
 
     /// Runs `body`, unless the fuse is blown.
     ///
-    /// A panic in it blows the fuse and returns [`Fused::Panicked`], exactly once per fuse. A body that
-    /// panics after another one blew it returns [`Fused::AlsoPanicked`]. Every later call returns
-    /// [`Fused::Skipped`] without running its body.
+    /// A panic in it blows the fuse and returns [`Fused::Panicked`], exactly once per fuse. A body
+    /// that panics after another one blew it returns [`Fused::AlsoPanicked`]. Every later call
+    /// returns [`Fused::Skipped`] without running its body.
     ///
     /// # Examples
     ///
@@ -484,9 +484,9 @@ impl Fuse {
 
     /// Returns `true` if a body has panicked in this fuse, so no later one runs.
     ///
-    /// A call that returned [`Fused::Panicked`] or [`Fused::AlsoPanicked`] had blown the fuse before it
-    /// returned. The read is `Relaxed`, as the flag in [`run`](Self::run) is: to order it against your
-    /// own state, use your own lock.
+    /// A call that returned [`Fused::Panicked`] or [`Fused::AlsoPanicked`] had blown the fuse
+    /// before it returned. The read is `Relaxed`, as the flag in [`run`](Self::run) is: to order it
+    /// against your own state, use your own lock.
     ///
     /// # Examples
     ///
@@ -506,9 +506,10 @@ impl Fuse {
 
 /// The payload of a caught panic. Whoever has it frees it by dropping it.
 ///
-/// Drop it on a thread where freeing is allowed (see [who frees the payload](crate#who-frees-the-payload)).
-/// A drop inside a [`RealtimeScope`](tutti_rt_scope::RealtimeScope) panics in a debug build. Its
-/// drop never unwinds, even if the payload's own drop panics.
+/// Drop it on a thread where freeing is allowed (see
+/// [who frees the payload](crate#who-frees-the-payload)). A drop inside a
+/// [`RealtimeScope`](tutti_rt_scope::RealtimeScope) panics in a debug build. Its drop never
+/// unwinds, even if the payload's own drop panics.
 ///
 /// It is `Send`, so the audio thread can move it elsewhere. It is not `Clone`: there is one owner
 /// and one free.
@@ -558,8 +559,8 @@ impl Payload {
 
     /// Returns the panic's message.
     ///
-    /// It is the text of a `&str` or `String` payload, which `panic!` with a message makes. For another
-    /// type, as `panic_any` can raise, it is `(not a string)`.
+    /// It is the text of a `&str` or `String` payload, which `panic!` with a message makes. For
+    /// another type, as `panic_any` can raise, it is `(not a string)`.
     ///
     /// # Examples
     ///
@@ -586,8 +587,8 @@ impl core::fmt::Debug for Payload {
 }
 
 impl Drop for Payload {
-    /// Frees the payload. A drop that panics hands over that panic's payload, which is dropped the same
-    /// way, so nothing unwinds out and nothing leaks.
+    /// Frees the payload. A drop that panics hands over that panic's payload, which is dropped the
+    /// same way, so nothing unwinds out and nothing leaks.
     fn drop(&mut self) {
         if let Some(mut payload) = self.payload.take() {
             while let Err(again) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {

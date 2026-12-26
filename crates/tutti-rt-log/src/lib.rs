@@ -98,8 +98,8 @@
 //!   while it does).
 //! - One thread's records arrive in the order it sent them.
 //! - Every loss is counted: [`Receiver::lost`] returns a [`Lost`].
-//! - Drop each [`Sender`] and [`MaxLevel`] on a thread that may free memory. A debug build panics if
-//!   one is dropped inside a `RealtimeScope`.
+//! - Drop each [`Sender`] and [`MaxLevel`] on a thread that may free memory. A debug build panics
+//!   if one is dropped inside a `RealtimeScope`.
 //!
 //! # Records as `tracing` events
 //!

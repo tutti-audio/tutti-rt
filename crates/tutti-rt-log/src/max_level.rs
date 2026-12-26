@@ -13,8 +13,8 @@ use tutti_rt_scope::ControlDrop;
 /// Reading and setting never allocate, lock or wait. A read is `Relaxed`: a level set on one thread
 /// reaches another at its next read or soon after, with no other ordering.
 ///
-/// Dropping the last clone frees the level. So drop every clone on a thread that may free: in a debug
-/// build, dropping one inside a [`RealtimeScope`](tutti_rt_scope::RealtimeScope) panics.
+/// Dropping the last clone frees the level. So drop every clone on a thread that may free: in a
+/// debug build, dropping one inside a [`RealtimeScope`](tutti_rt_scope::RealtimeScope) panics.
 ///
 /// # Examples
 ///

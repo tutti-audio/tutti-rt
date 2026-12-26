@@ -49,12 +49,12 @@ pub enum SeqState {
 ///   which the check discards, so there is no data race.
 /// - Have one writer at a time. Two writers' marks and counts interleave, and a reader could accept
 ///   words of both.
-/// - Use each number once. Writing the same number again, over a block a reader has copied under it,
-///   is an ABA that the reader cannot see.
+/// - Use each number once. Writing the same number again, over a block a reader has copied under
+///   it, is an ABA that the reader cannot see.
 ///
-/// A number that grows by one per write is unique per write, so a block's writes run `1, 2, 3, ...`.
-/// Zero means nothing has been written and [`u64::MAX`] means a write is in progress. All zero bytes
-/// is therefore a valid, unwritten counter.
+/// A number that grows by one per write is unique per write, so a block's writes run
+/// `1, 2, 3, ...`. Zero means nothing has been written and [`u64::MAX`] means a write is in
+/// progress. All zero bytes is therefore a valid, unwritten counter.
 ///
 /// # Memory ordering
 ///
@@ -96,9 +96,9 @@ impl SeqCount {
 
     /// Marks the block as being written, so that no reader accepts a copy of it.
     ///
-    /// Call it before the first data store. The mark lasts until [`write_end`](Self::write_end). Its
-    /// `Release` fence keeps the data stores after the mark, for a reader whose copy sees any of them:
-    /// [`read_retry`](Self::read_retry) pairs with it.
+    /// Call it before the first data store. The mark lasts until [`write_end`](Self::write_end).
+    /// Its `Release` fence keeps the data stores after the mark, for a reader whose copy sees any
+    /// of them: [`read_retry`](Self::read_retry) pairs with it.
     ///
     /// # Examples
     ///
@@ -145,8 +145,8 @@ impl SeqCount {
 
     /// Returns the state of the block. Call it before you copy the data.
     ///
-    /// It loads with `Acquire`, so once it returns [`Published`](SeqState::Published), the data stored
-    /// before that `write_end` is visible. See [`SeqCount`] for an example of each state.
+    /// It loads with `Acquire`, so once it returns [`Published`](SeqState::Published), the data
+    /// stored before that `write_end` is visible. See [`SeqCount`] for an example of each state.
     #[inline]
     pub fn read_begin(&self) -> SeqState {
         match self.0.load(Ordering::Acquire) {
@@ -156,7 +156,8 @@ impl SeqCount {
         }
     }
 
-    /// Returns the number of the last finished write, or 0 if there is none or a write is in progress.
+    /// Returns the number of the last finished write, or 0 if there is none or a write is in
+    /// progress.
     ///
     /// So a number of [`u64::MAX`] supplied by a peer never matches a block that is being written.
     ///
@@ -181,9 +182,9 @@ impl SeqCount {
 
     /// Returns `true` if you must throw away what you copied.
     ///
-    /// Pass the number [`read_begin`](Self::read_begin) returned before the copy. It is `true` if the
-    /// block no longer has that number, and also for 0 and [`u64::MAX`], which no write has (as Linux's
-    /// `read_seqcount_retry` is `true` when the copy is no good).
+    /// Pass the number [`read_begin`](Self::read_begin) returned before the copy. It is `true` if
+    /// the block no longer has that number, and also for 0 and [`u64::MAX`], which no write has (as
+    /// Linux's `read_seqcount_retry` is `true` when the copy is no good).
     ///
     /// It makes an `Acquire` fence, so the copy's loads are ordered before the load that checks.
     ///

@@ -115,8 +115,8 @@ impl RealtimeScope {
     /// Call it at the top of your audio callback. It does not allocate: the mark is a counter in a
     /// `const`-initialized thread local, with no destructor.
     ///
-    /// Scopes nest, so the thread stays marked until the last one drops. The scope is not `Send`, so it
-    /// drops on the thread that made it.
+    /// Scopes nest, so the thread stays marked until the last one drops. The scope is not `Send`,
+    /// so it drops on the thread that made it.
     ///
     /// # Examples
     ///
@@ -142,8 +142,8 @@ impl RealtimeScope {
 
     /// Returns `true` if the current thread is inside an [`enter`](Self::enter) scope.
     ///
-    /// It does not allocate and never panics, so a global allocator may call it on every `alloc` and
-    /// `dealloc`. During thread teardown it returns `false`.
+    /// It does not allocate and never panics, so a global allocator may call it on every `alloc`
+    /// and `dealloc`. During thread teardown it returns `false`.
     ///
     /// # Examples
     ///

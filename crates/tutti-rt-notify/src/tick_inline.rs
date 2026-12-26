@@ -17,8 +17,8 @@ impl Tick {
 }
 
 impl Notifiers {
-    /// Creates an empty set and no [`Tick`]: there is no thread to run one, so call [`Notifiers::tick`]
-    /// yourself. Where a thread can start, the tick is `Some`.
+    /// Creates an empty set and no [`Tick`]: there is no thread to run one, so call
+    /// [`Notifiers::tick`] yourself. Where a thread can start, the tick is `Some`.
     pub fn new() -> (Self, Option<Tick>) {
         let shared = Self::shared();
         (Self { shared }, None)

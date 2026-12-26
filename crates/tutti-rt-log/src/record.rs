@@ -164,7 +164,8 @@ impl fmt::Display for Location {
 ///
 /// A record keeps:
 ///
-/// - a severity, a target and a message (`&'static str`s written where it is made, never formatted);
+/// - a severity, a target and a message (`&'static str`s written where it is made, never
+///   formatted);
 /// - the [`Location`] it was made at;
 /// - up to [`MAX_FIELDS`] named [`Value`]s and up to `TEXT` bytes of copied text;
 /// - a source and a time, two numbers the sender chooses;
@@ -207,8 +208,8 @@ pub struct Record<S = Level, const TEXT: usize = TEXT_CAPACITY> {
 impl<S: Copy> Record<S> {
     /// Creates a record made at the caller's location.
     ///
-    /// It has no fields or text, a source and time of 0, and room for [`TEXT_CAPACITY`] bytes of text.
-    /// [`new_sized`](Self::new_sized) makes one with another room.
+    /// It has no fields or text, a source and time of 0, and room for [`TEXT_CAPACITY`] bytes of
+    /// text. [`new_sized`](Self::new_sized) makes one with another room.
     ///
     /// # Examples
     ///
@@ -228,8 +229,8 @@ impl<S: Copy> Record<S> {
 impl<S: Copy, const TEXT: usize> Record<S, TEXT> {
     /// Creates a record as [`new`](Record::new) does, with room for `TEXT` bytes of text.
     ///
-    /// The type says how much, such as the record type of the [`channel`](crate::channel) it goes into.
-    /// More than 65535 does not compile.
+    /// The type says how much, such as the record type of the [`channel`](crate::channel) it goes
+    /// into. More than 65535 does not compile.
     ///
     /// # Examples
     ///
@@ -417,8 +418,8 @@ impl<S: Copy, const TEXT: usize> Record<S, TEXT> {
         self.repeats
     }
 
-    /// Whether `other` is the same record logged again: the same severity, target, message, location
-    /// and fields, and neither has text.
+    /// Whether `other` is the same record logged again: the same severity, target, message,
+    /// location and fields, and neither has text.
     pub(crate) fn repeated_by(&self, other: &Self) -> bool
     where
         S: PartialEq,

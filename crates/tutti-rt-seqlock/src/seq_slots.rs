@@ -98,8 +98,8 @@ impl Generation {
 
     /// Returns `true` if this generation is `other` or later.
     ///
-    /// The numbers are compared as serial numbers, which is exact while the two are less than `2^31`
-    /// writes apart.
+    /// The numbers are compared as serial numbers, which is exact while the two are less than
+    /// `2^31` writes apart.
     ///
     /// # Examples
     ///
@@ -141,8 +141,8 @@ impl Epoch {
 
     /// Returns `true` if this epoch is earlier than `other`.
     ///
-    /// The numbers are compared as serial numbers, which is exact while the two are less than `2^31`
-    /// epochs apart.
+    /// The numbers are compared as serial numbers, which is exact while the two are less than
+    /// `2^31` epochs apart.
     ///
     /// # Examples
     ///
@@ -235,11 +235,11 @@ pub fn seq_slots<T: Pod>(len: usize) -> (SeqSlotsWriter<T>, SeqSlotsReader<T>) {
 ///
 /// # Memory ordering of `new_epoch`
 ///
-/// A thread that sees anything you do after [`new_epoch`](Self::new_epoch) returns also sees the new
-/// epoch. So an old value is never passed on after the update that made it stale.
+/// A thread that sees anything you do after [`new_epoch`](Self::new_epoch) returns also sees the
+/// new epoch. So an old value is never passed on after the update that made it stale.
 ///
-/// Precisely: `new_epoch` ends with a `SeqCst` fence, and the reader has the matching `SeqCst` fence
-/// between its slot reads and its epoch load. This is fence-to-fence ordering for a relaxed
+/// Precisely: `new_epoch` ends with a `SeqCst` fence, and the reader has the matching `SeqCst`
+/// fence between its slot reads and its epoch load. This is fence-to-fence ordering for a relaxed
 /// observation, not a store-then-load pair.
 // How a drain finds what changed.
 //
@@ -366,9 +366,9 @@ pub struct WriteGuards(Arc<AtomicU32>);
 impl WriteGuards {
     /// Starts a guard, which lasts until the returned [`WriteGuard`] is dropped.
     ///
-    /// Call it before the writes it covers, and order the writer after it (under a lock, say). A drain
-    /// that passes on any of those writes then sees the guard: the count is changed with a release
-    /// operation. See [`WriteGuards`] for an example.
+    /// Call it before the writes it covers, and order the writer after it (under a lock, say). A
+    /// drain that passes on any of those writes then sees the guard: the count is changed with a
+    /// release operation. See [`WriteGuards`] for an example.
     pub fn begin(&self) -> WriteGuard {
         self.0.fetch_add(1, Ordering::AcqRel);
         WriteGuard(Arc::clone(&self.0))
@@ -414,11 +414,11 @@ impl<T: Pod> SeqSlotsReader<T> {
     /// Calls `apply` with the index and latest value of each slot written since the last drain.
     ///
     /// It skips values that [`new_epoch`](SeqSlotsWriter::new_epoch) made stale. It reads each slot
-    /// once and never retries: a slot a write overlaps is read on the next drain. It does not allocate,
-    /// lock or wait.
+    /// once and never retries: a slot a write overlaps is read on the next drain. It does not
+    /// allocate, lock or wait.
     ///
-    /// The third argument is the epoch that each value was checked against. Keep it with a value you use
-    /// later, and compare it with [`epoch`](Self::epoch).
+    /// The third argument is the epoch that each value was checked against. Keep it with a value
+    /// you use later, and compare it with [`epoch`](Self::epoch).
     ///
     /// # Examples
     ///
@@ -438,8 +438,8 @@ impl<T: Pod> SeqSlotsReader<T> {
 
     /// Drains as [`drain`](Self::drain) does, then returns `true` if a guard of `guards` is active.
     ///
-    /// The check is made after the slots are read. A write that was made after a guard began, and that
-    /// this drain passes on, finds the guard still counted here unless it has ended. See
+    /// The check is made after the slots are read. A write that was made after a guard began, and
+    /// that this drain passes on, finds the guard still counted here unless it has ended. See
     /// [`WriteGuards`] for an example.
     pub fn drain_guarded(
         &mut self,
@@ -450,10 +450,12 @@ impl<T: Pod> SeqSlotsReader<T> {
         guards.in_force()
     }
 
-    /// Returns how far the drains have got: the [`Generation`] of the last drain no write overlapped.
+    /// Returns how far the drains have got: the [`Generation`] of the last drain no write
+    /// overlapped.
     ///
-    /// Once it [has reached](Generation::has_reached) a [`SeqSlotsWriter::written`], each slot's latest
-    /// write up to that one has been passed to a drain's closure, or dropped as stale by a new epoch.
+    /// Once it [has reached](Generation::has_reached) a [`SeqSlotsWriter::written`], each slot's
+    /// latest write up to that one has been passed to a drain's closure, or dropped as stale by a
+    /// new epoch.
     ///
     /// # Examples
     ///
@@ -472,7 +474,8 @@ impl<T: Pod> SeqSlotsReader<T> {
         Generation(self.generation)
     }
 
-    /// Returns the current epoch: how many times [`new_epoch`](SeqSlotsWriter::new_epoch) was called.
+    /// Returns the current epoch: how many times [`new_epoch`](SeqSlotsWriter::new_epoch) was
+    /// called.
     ///
     /// # Examples
     ///

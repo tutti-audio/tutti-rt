@@ -1,11 +1,11 @@
 //! Wake an `async` task from the audio callback.
 //!
 //! The *audio thread* is the thread a sound driver calls to fill each buffer. If it waits, you hear
-//! a click. Waking a task the normal way, with [`Waker::wake`], runs your executor's code, which may
-//! lock or allocate.
+//! a click. Waking a task the normal way, with [`Waker::wake`], runs your executor's code, which
+//! may lock or allocate.
 //!
-//! Here the audio thread only raises a flag with [`Notifier::notify`], which does not allocate, lock
-//! or wait. A thread of your own, running a [`Tick`], sees the flag and calls the `Waker`. The
+//! Here the audio thread only raises a flag with [`Notifier::notify`], which does not allocate,
+//! lock or wait. A thread of your own, running a [`Tick`], sees the flag and calls the `Waker`. The
 //! waiting side is a future on a [`Listener`].
 //!
 //! A notifier is a flag, not a queue: two notifications before the future completes complete it
@@ -75,17 +75,17 @@
 //!
 //! # Shutting down
 //!
-//! Dropping the [`Notifiers`] wakes the futures waiting on raised notifiers and releases the others.
-//! Only a notification that happens before the drop is sure to be delivered. So drop every
+//! Dropping the [`Notifiers`] wakes the futures waiting on raised notifiers and releases the
+//! others. Only a notification that happens before the drop is sure to be delivered. So drop every
 //! [`Notifier`], or stop the thread that notifies, before you drop the [`Notifiers`].
 //!
-//! Drop a [`Notifier`] on a control thread (any thread but the audio thread). The last clone to drop
-//! frees memory, and a debug build panics if that happens in a `RealtimeScope`.
+//! Drop a [`Notifier`] on a control thread (any thread but the audio thread). The last clone to
+//! drop frees memory, and a debug build panics if that happens in a `RealtimeScope`.
 //!
 //! # Platform-specific behavior
 //!
-//! On Linux, Android, Windows and Apple targets a notification takes no lock. On the Unix targets where
-//! std parks a thread with a mutex, such as illumos and Solaris, it takes that mutex.
+//! On Linux, Android, Windows and Apple targets a notification takes no lock. On the Unix targets
+//! where std parks a thread with a mutex, such as illumos and Solaris, it takes that mutex.
 
 // How a notification reaches its waiter.
 //
@@ -287,8 +287,8 @@ impl Shared {
 
 /// A set of notifiers that share one tick.
 ///
-/// Make notifiers with [`Notifiers::notifier`]. Dropping the set ends the tick: the [`Tick`], or the
-/// drop itself where there is none, runs the last pass, and [`Tick::run`] returns.
+/// Make notifiers with [`Notifiers::notifier`]. Dropping the set ends the tick: the [`Tick`], or
+/// the drop itself where there is none, runs the last pass, and [`Tick::run`] returns.
 ///
 /// # Examples
 ///
@@ -324,9 +324,10 @@ impl Shared {
 ///
 /// # Shutting down
 ///
-/// A notifier raised before the drop wakes its waiting future. A future still waiting on an unraised
-/// notifier is never woken again, and its waker is released. After the drop a poll stores no waker.
-/// Only a notification that happens before the drop is delivered, so drop what notifies first.
+/// A notifier raised before the drop wakes its waiting future. A future still waiting on an
+/// unraised notifier is never woken again, and its waker is released. After the drop a poll stores
+/// no waker. Only a notification that happens before the drop is delivered, so drop what notifies
+/// first.
 #[must_use]
 pub struct Notifiers {
     shared: Arc<Shared>,
@@ -341,8 +342,8 @@ impl Notifiers {
         })
     }
 
-    /// Creates a notifier: the [`Notifier`] for the audio thread and the [`Listener`] that a control
-    /// thread's future waits on.
+    /// Creates a notifier: the [`Notifier`] for the audio thread and the [`Listener`] that a
+    /// control thread's future waits on.
     ///
     /// # Examples
     ///
@@ -359,8 +360,8 @@ impl Notifiers {
 
     /// Returns a handle that makes notifiers in this set without owning it.
     ///
-    /// Give one to code that only needs to open notifiers. The set stays with the code that decides when
-    /// to shut it down.
+    /// Give one to code that only needs to open notifiers. The set stays with the code that decides
+    /// when to shut it down.
     ///
     /// # Examples
     ///
@@ -380,8 +381,8 @@ impl Notifiers {
 
     /// Wakes the waiting future of every raised notifier, on the calling thread.
     ///
-    /// Call it where [`Notifiers::new`] returned no [`Tick`] (`wasm32`), for example once per frame.
-    /// Where a `Tick` runs it does nothing, so you can call it anywhere.
+    /// Call it where [`Notifiers::new`] returned no [`Tick`] (`wasm32`), for example once per
+    /// frame. Where a `Tick` runs it does nothing, so you can call it anywhere.
     ///
     /// # Examples
     ///
@@ -407,8 +408,8 @@ impl Notifiers {
 /// A handle that makes notifiers in a [`Notifiers`] it does not own. Made by
 /// [`Notifiers::handle`].
 ///
-/// It does not keep the set running. Once the [`Notifiers`] is dropped, a notifier it makes is never
-/// woken, and a future waiting on its listener stays pending.
+/// It does not keep the set running. Once the [`Notifiers`] is dropped, a notifier it makes is
+/// never woken, and a future waiting on its listener stays pending.
 ///
 /// # Examples
 ///
@@ -435,8 +436,8 @@ pub struct NotifiersHandle {
 impl NotifiersHandle {
     /// Creates a notifier in the set, as [`Notifiers::notifier`] does.
     ///
-    /// It first forgets the notifiers whose [`Notifier`] and [`Listener`] have both been dropped, so the
-    /// set's size follows the number of live notifiers.
+    /// It first forgets the notifiers whose [`Notifier`] and [`Listener`] have both been dropped,
+    /// so the set's size follows the number of live notifiers.
     ///
     /// # Examples
     ///
@@ -537,8 +538,8 @@ pub struct Notifier {
 impl Notifier {
     /// Notifies the listener. It does not allocate, lock or wait, and never touches a `Waker`.
     ///
-    /// When a future is waiting it also wakes the tick thread, which is one system call that does not
-    /// block (a futex wake on Linux). See
+    /// When a future is waiting it also wakes the tick thread, which is one system call that does
+    /// not block (a futex wake on Linux). See
     /// [what `unpark` costs](crate#what-unpark-costs-on-the-audio-thread) for other targets.
     ///
     /// # Examples
@@ -590,8 +591,8 @@ pub struct Listener {
 impl Listener {
     /// Returns a future that completes once the notifier has been notified.
     ///
-    /// Completing clears the flag, so two notifications before it complete it once. A notification made
-    /// before you call this is not lost.
+    /// Completing clears the flag, so two notifications before it complete it once. A notification
+    /// made before you call this is not lost.
     ///
     /// # Examples
     ///

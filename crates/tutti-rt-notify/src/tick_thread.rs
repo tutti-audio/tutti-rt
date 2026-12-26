@@ -18,9 +18,9 @@ pub struct Tick {
 impl Tick {
     /// Runs the tick on this thread until the [`Notifiers`] is dropped.
     ///
-    /// It parks until a future is waiting on a raised notifier, then wakes it. When the set is dropped
-    /// it runs the last pass, which wakes the futures on raised notifiers and releases the others, and
-    /// returns. It blocks between passes, so run it on a thread that may wait.
+    /// It parks until a future is waiting on a raised notifier, then wakes it. When the set is
+    /// dropped it runs the last pass, which wakes the futures on raised notifiers and releases the
+    /// others, and returns. It blocks between passes, so run it on a thread that may wait.
     ///
     /// # Examples
     ///
@@ -46,9 +46,9 @@ impl std::fmt::Debug for Tick {
 impl Notifiers {
     /// Creates an empty set and its [`Tick`].
     ///
-    /// The tick is `Some` here: run it with [`Tick::run`] on a thread of your own. On a target where no
-    /// thread can start (`wasm32`) it is `None`, and you call [`Notifiers::tick`] instead. Drop the set
-    /// to end the tick, then join its thread.
+    /// The tick is `Some` here: run it with [`Tick::run`] on a thread of your own. On a target
+    /// where no thread can start (`wasm32`) it is `None`, and you call [`Notifiers::tick`] instead.
+    /// Drop the set to end the tick, then join its thread.
     ///
     /// # Examples
     ///
