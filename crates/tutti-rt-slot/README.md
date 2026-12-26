@@ -22,17 +22,19 @@ Send a value, use it in one callback, replace it, and get the old one back:
 ```rust
 use tutti_rt_slot::{Returned, slot};
 
-let (mut sender, mut receiver) = slot::<String>();
-sender.send("old".to_owned()).unwrap();
+fn main() {
+    let (mut sender, mut receiver) = slot::<String>();
+    sender.send("old".to_owned()).unwrap();
 
-// In the audio callback, once per call.
-receiver.receive(|_| {}, |_, _| {});
+    // In the audio callback, once per call.
+    receiver.receive(|_| {}, |_, _| {});
 
-// From any other thread, later.
-sender.send("new".to_owned()).unwrap();
-let current = receiver.receive(|_| {}, |_, _| {}).unwrap();
-assert_eq!(current, "new");
-assert_eq!(sender.take_back(), Some(Returned::Replaced("old".to_owned())));
+    // From any other thread, later.
+    sender.send("new".to_owned()).unwrap();
+    let current = receiver.receive(|_| {}, |_, _| {}).unwrap();
+    assert_eq!(current, "new");
+    assert_eq!(sender.take_back(), Some(Returned::Replaced("old".to_owned())));
+}
 ```
 
 The [documentation of the crate](https://github.com/tutti-audio/tutti-rt/blob/main/crates/tutti-rt-slot/src/lib.rs) has the full API and its guarantees. Build it with `cargo doc --open -p tutti-rt-slot`.
