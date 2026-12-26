@@ -21,13 +21,15 @@ use tutti_rt_request_flags::{AtomicRequestFlags, RequestFlag};
 
 const RESTART: RequestFlag = RequestFlag::new(0).unwrap();
 
-let flags = AtomicRequestFlags::new();
-flags.raise(RESTART); // in the callback
-flags.raise(RESTART); // asking again changes nothing
+fn main() {
+    let flags = AtomicRequestFlags::new();
+    flags.raise(RESTART); // in the callback
+    flags.raise(RESTART); // asking again changes nothing
 
-let taken = flags.take(); // on your own thread
-assert!(taken.contains(RESTART));
-assert!(flags.take().is_empty());
+    let taken = flags.take(); // on your own thread
+    assert!(taken.contains(RESTART));
+    assert!(flags.take().is_empty());
+}
 ```
 
 The [documentation of the crate](https://github.com/tutti-audio/tutti-rt/blob/main/crates/tutti-rt-request-flags/src/lib.rs) has the full API and its guarantees. Build it with `cargo doc --open -p tutti-rt-request-flags`.

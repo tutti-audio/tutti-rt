@@ -107,6 +107,8 @@ impl RequestFlag {
     }
 
     /// Returns the flag's number.
+    ///
+    /// See [`new`](Self::new) for an example.
     #[inline]
     #[must_use]
     pub const fn get(self) -> u8 {
