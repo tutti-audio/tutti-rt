@@ -116,7 +116,16 @@ impl<T> Mutex<T> {
         lock
     }
 
-    /// Returns the value, even if a holder panicked.
+    /// Consumes the lock and returns the value, even if a holder panicked.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_lock::Mutex;
+    ///
+    /// let lock = Mutex::new(440);
+    /// assert_eq!(lock.into_inner(), 440);
+    /// ```
     pub fn into_inner(self) -> T {
         self.0.into_inner().unwrap_or_else(PoisonError::into_inner)
     }

@@ -146,7 +146,7 @@ impl SeqCount {
     /// Returns the state of the block. Call it before you copy the data.
     ///
     /// It loads with `Acquire`, so once it returns [`Published`](SeqState::Published), the data stored
-    /// before that `write_end` is visible.
+    /// before that `write_end` is visible. See [`SeqCount`] for an example of each state.
     #[inline]
     pub fn read_begin(&self) -> SeqState {
         match self.0.load(Ordering::Acquire) {

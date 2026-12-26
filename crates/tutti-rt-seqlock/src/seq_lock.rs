@@ -157,6 +157,20 @@ impl<T: NoUninit + AnyBitPattern> SeqLockWriter<T> {
     /// Overwrites the value. It does not allocate, free, lock or wait.
     ///
     /// A reader on the writer's own thread gets `value` on its first copy after this returns.
+    ///
+    /// # Examples
+    ///
+    /// Only the latest write is kept:
+    ///
+    /// ```
+    /// use tutti_rt_seqlock::SeqLockWriter;
+    ///
+    /// let mut writer = SeqLockWriter::<f32>::new();
+    /// let reader = writer.reader();
+    /// writer.write(220.0);
+    /// writer.write(440.0);
+    /// assert_eq!(reader.read(), Some(440.0));
+    /// ```
     pub fn write(&mut self, value: T) {
         self.cell.seq.write_begin();
         for (word, chunk) in self

@@ -303,12 +303,17 @@ impl<S: Copy, const TEXT: usize> Record<S, TEXT> {
     ///
     /// # Examples
     ///
-    /// A two-byte character that does not fit is left out whole:
+    /// This method cuts, and `try_send_text` refuses:
     ///
     /// ```
-    /// use tutti_rt_log::{Level, Record};
+    /// use tutti_rt_log::{Level, Record, channel};
     ///
-    /// let record: Record<Level, 2> = Record::new_sized(Level::INFO, "app", "cut");
+    /// let (sender, _receiver) = channel::<Level, 2>(4);
+    /// let record = Record::new_sized(Level::INFO, "app", "cut");
+    /// assert_eq!(record.with_text("abc").text(), Some("ab"));
+    /// assert!(sender.try_send_text(record, "abc").is_err());
+    ///
+    /// // A two-byte character that does not fit is left out whole.
     /// assert_eq!(record.with_text("aé").text(), Some("a"));
     /// ```
     #[must_use]

@@ -365,7 +365,7 @@ impl WriteGuards {
     ///
     /// Call it before the writes it covers, and order the writer after it (under a lock, say). A drain
     /// that passes on any of those writes then sees the guard: the count is changed with a release
-    /// operation.
+    /// operation. See [`WriteGuards`] for an example.
     pub fn begin(&self) -> WriteGuard {
         self.0.fetch_add(1, Ordering::AcqRel);
         WriteGuard(Arc::clone(&self.0))
@@ -451,6 +451,19 @@ impl<T: Pod> SeqSlotsReader<T> {
     ///
     /// Once it [has reached](Generation::has_reached) a [`SeqSlotsWriter::written`], each slot's latest
     /// write up to that one has been passed to a drain's closure, or dropped as stale by a new epoch.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_seqlock::seq_slots;
+    ///
+    /// let (mut writer, mut reader) = seq_slots::<u32>(1);
+    /// writer.write(0, 1);
+    /// let asked = writer.written();
+    /// assert!(!reader.swept().has_reached(asked)); // not drained yet
+    /// reader.drain(|_, _, _| {});
+    /// assert!(reader.swept().has_reached(asked));
+    /// ```
     #[must_use]
     pub const fn swept(&self) -> Generation {
         Generation(self.generation)

@@ -55,6 +55,20 @@
 //!   [`Counter`].
 //! - A total that several threads add to: [`SharedCounter`].
 //!
+//! A gauge replaces and a counter adds:
+//!
+//! ```
+//! use tutti_rt_metrics::{counter, gauge};
+//!
+//! let (mut latest, gauge) = gauge(0_u64);
+//! let (mut total, counter) = counter::<u64>();
+//! for frames in [256, 128] {
+//!     latest.set(frames);
+//!     total.add(frames);
+//! }
+//! assert_eq!((gauge.get(), counter.get()), (128, 384));
+//! ```
+//!
 //! A gauge's value is any small type with [`NoUninit`]; see [what a gauge can
 //! hold](gauge()#what-a-gauge-can-hold). A counter's is a [`Count`], such as `u64`.
 //!

@@ -100,7 +100,7 @@ impl<U: Count> SharedCounter<U> {
         }
     }
 
-    /// Returns the total so far.
+    /// Returns the total so far. See [`SharedCounter`] for an example.
     ///
     /// It is wait-free: one load per word. It is exact once every adding thread has finished. One that
     /// overlaps an add may read one word from before it and the next from after it.
