@@ -345,7 +345,7 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for RwLock<T> {
 ///
 /// let pair = Arc::new((Mutex::new(false), Condvar::new()));
 /// let other = Arc::clone(&pair);
-/// std::thread::spawn(move || {
+/// let setter = std::thread::spawn(move || {
 ///     let (ready, signal) = &*other;
 ///     *ready.lock() = true;
 ///     signal.notify_one();
@@ -354,6 +354,8 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for RwLock<T> {
 /// let (ready, signal) = &*pair;
 /// let guard = signal.wait_while(ready.lock(), |ready| !*ready);
 /// assert!(*guard);
+/// drop(guard);
+/// setter.join().unwrap();
 /// ```
 #[derive(Default)]
 pub struct Condvar(sync::Condvar);
@@ -373,6 +375,31 @@ impl Condvar {
     /// # Panics
     ///
     /// In a debug build, inside a [`RealtimeScope`].
+    ///
+    /// # Examples
+    ///
+    /// Waiting in a loop for another thread's flag:
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use tutti_rt_lock::{Condvar, Mutex};
+    ///
+    /// let pair = Arc::new((Mutex::new(false), Condvar::new()));
+    /// let other = Arc::clone(&pair);
+    /// let setter = std::thread::spawn(move || {
+    ///     *other.0.lock() = true;
+    ///     other.1.notify_one();
+    /// });
+    ///
+    /// let (ready, signal) = &*pair;
+    /// let mut guard = ready.lock();
+    /// while !*guard {
+    ///     guard = signal.wait(guard); // the lock is free while it sleeps
+    /// }
+    /// assert!(*guard);
+    /// drop(guard);
+    /// setter.join().unwrap();
+    /// ```
     pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
         check_not_blocking("Condvar::wait");
         self.0.wait(guard).unwrap_or_else(PoisonError::into_inner)
@@ -407,11 +434,33 @@ impl Condvar {
 
     /// Waits, as [`wait`](Self::wait) does, for at most `timeout`.
     ///
-    /// The returned [`WaitTimeoutResult`] says whether the time ran out.
+    /// The returned [`WaitTimeoutResult`] says whether the time ran out. It may also wake early with no
+    /// notification, so [`wait_timeout_while`](Self::wait_timeout_while) is usually what you want.
     ///
     /// # Panics
     ///
     /// In a debug build, inside a [`RealtimeScope`].
+    ///
+    /// # Examples
+    ///
+    /// A wait that nobody ends runs its time out:
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use tutti_rt_lock::{Condvar, Mutex};
+    ///
+    /// let lock = Mutex::new(());
+    /// let signal = Condvar::new();
+    /// let mut guard = lock.lock();
+    /// loop {
+    ///     let (next, result) = signal.wait_timeout(guard, Duration::from_millis(1));
+    ///     guard = next;
+    ///     if result.timed_out() {
+    ///         break;
+    ///     }
+    /// }
+    /// drop(guard);
+    /// ```
     pub fn wait_timeout<'a, T>(
         &self,
         guard: MutexGuard<'a, T>,
@@ -433,14 +482,22 @@ impl Condvar {
     ///
     /// # Examples
     ///
+    /// A condition that is already false, then one that never becomes false:
+    ///
     /// ```
     /// use std::time::Duration;
     /// use tutti_rt_lock::{Condvar, Mutex};
     ///
     /// let done = Mutex::new(true);
+    /// let signal = Condvar::new();
     /// let (guard, result) =
-    ///     Condvar::new().wait_timeout_while(done.lock(), Duration::from_secs(1), |done| !*done);
-    /// assert!(*guard && !result.timed_out());
+    ///     signal.wait_timeout_while(done.lock(), Duration::from_millis(1), |done| !*done);
+    /// assert!(!result.timed_out());
+    /// drop(guard);
+    ///
+    /// let (_guard, result) =
+    ///     signal.wait_timeout_while(done.lock(), Duration::from_millis(1), |done| *done);
+    /// assert!(result.timed_out());
     /// ```
     pub fn wait_timeout_while<'a, T, F>(
         &self,
@@ -457,12 +514,35 @@ impl Condvar {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Wakes one waiting thread, if there is one.
+    /// Wakes one waiting thread, if there is one. See [`Condvar`] for an example.
     pub fn notify_one(&self) {
         self.0.notify_one();
     }
 
     /// Wakes every waiting thread.
+    ///
+    /// # Examples
+    ///
+    /// Both waiters wake, where [`notify_one`](Self::notify_one) would wake only one:
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use tutti_rt_lock::{Condvar, Mutex};
+    ///
+    /// let pair = Arc::new((Mutex::new(false), Condvar::new()));
+    /// let waiters: Vec<_> = (0..2)
+    ///     .map(|_| {
+    ///         let pair = Arc::clone(&pair);
+    ///         std::thread::spawn(move || drop(pair.1.wait_while(pair.0.lock(), |go| !*go)))
+    ///     })
+    ///     .collect();
+    ///
+    /// *pair.0.lock() = true;
+    /// pair.1.notify_all();
+    /// for waiter in waiters {
+    ///     waiter.join().unwrap();
+    /// }
+    /// ```
     pub fn notify_all(&self) {
         self.0.notify_all();
     }

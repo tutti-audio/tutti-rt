@@ -173,7 +173,7 @@ impl RealtimeScope {
     ///
     /// # Examples
     ///
-    /// Outside a block it returns:
+    /// A value that returns quietly outside a block and panics inside one:
     ///
     /// ```
     /// use tutti_rt_scope::RealtimeScope;
@@ -186,7 +186,12 @@ impl RealtimeScope {
     ///     }
     /// }
     ///
-    /// drop(Sample(vec![0.0; 64]));
+    /// drop(Sample(vec![0.0; 64])); // no block: fine
+    ///
+    /// let sample = Sample(vec![0.0; 64]);
+    /// let _block = RealtimeScope::enter();
+    /// let dropped = std::panic::catch_unwind(move || drop(sample));
+    /// assert_eq!(dropped.is_err(), cfg!(debug_assertions));
     /// ```
     pub fn assert_outside(what: &str) {
         Self::forbid(
