@@ -19,10 +19,12 @@ tutti-rt-panic = { git = "https://github.com/tutti-audio/tutti-rt" }
 ```rust
 use tutti_rt_panic::{Fuse, Fused};
 
-let fuse = Fuse::new();
-assert!(matches!(fuse.run(|| 1), Fused::Ran(1)));
-assert!(matches!(fuse.run(|| -> i32 { panic!("the plugin failed") }), Fused::Panicked(_)));
-assert!(matches!(fuse.run(|| 2), Fused::Skipped)); // not called again
+fn main() {
+    let fuse = Fuse::new();
+    assert!(matches!(fuse.run(|| 1), Fused::Ran(1)));
+    assert!(matches!(fuse.run(|| -> i32 { panic!("the plugin failed") }), Fused::Panicked(_)));
+    assert!(matches!(fuse.run(|| 2), Fused::Skipped)); // not called again
+}
 ```
 
 The [documentation of the crate](https://github.com/tutti-audio/tutti-rt/blob/main/crates/tutti-rt-panic/src/lib.rs) has the full API and its guarantees. Build it with `cargo doc --open -p tutti-rt-panic`.
