@@ -1,16 +1,58 @@
-//! [`Mutex`], [`RwLock`] and [`Condvar`] over std's, for code that shares a lock
-//! with the audio thread's neighbours and must never take one on the audio thread.
+//! [`Mutex`], [`RwLock`] and [`Condvar`] that catch a lock taken on the audio thread.
 //!
-//! Each wraps std's and asserts, in a debug build, that it is not called inside
-//! a [`RealtimeScope`] before it waits, so a block that takes a lock fails every test
-//! that reaches it. A poisoned lock answers its guard: the caller keeps the
-//! locked state valid wherever a holder can panic, and the guard does not
-//! repair state a panic left half-written.
+//! The *audio thread* is the thread a sound driver calls to fill each buffer. If it waits for a
+//! lock that another thread has, the buffer can be late and you hear a click.
 //!
-//! The wrapped types are std's under every cfg: a loom model that needs loom's
-//! `Mutex` names it itself.
+//! These are std's locks with two changes. In a debug build, every call that can wait panics inside
+//! a [`RealtimeScope`], which marks the audio callback. And a poisoned lock is recovered, so no call
+//! returns a poison error.
+//!
+//! # Examples
+//!
+//! ```
+//! use tutti_rt_lock::Mutex;
+//!
+//! let counter = Mutex::new(0);
+//! *counter.lock() += 1;
+//! assert_eq!(counter.into_inner(), 1);
+//! ```
+//!
+//! On the audio thread, only try:
+//!
+//! ```
+//! use tutti_rt_lock::Mutex;
+//! use tutti_rt_scope::RealtimeScope;
+//!
+//! let level = Mutex::new(0.5_f32);
+//! let _block = RealtimeScope::enter();
+//! assert_eq!(level.try_lock().map(|level| *level), Some(0.5));
+//! ```
+//!
+//! # Which lock to use
+//!
+//! - One thread at a time: [`Mutex`].
+//! - Many readers or one writer: [`RwLock`].
+//! - Sleeping until another thread changes something: [`Condvar`].
+//!
+//! The `try_lock`, `try_read` and `try_write` calls never wait, so the audio thread may use them.
+//! To move data to or from the audio thread without any lock, see the other `tutti-rt` crates.
+//!
+//! # Poisoned locks
+//!
+//! std marks a lock *poisoned* when a thread panics while it has it. These locks hand out the guard
+//! anyway. So keep the value inside valid at every point where a panic can happen: the guard does
+//! not repair a half-written state.
+//!
+//! # Crate features
+//!
+//! - `rtsan`: turns on the feature of that name in `tutti-rt-scope`.
+//!
+//! The crate needs `std`. It has no `unsafe` code.
 
 #![forbid(unsafe_code)]
+
+// The wrapped types are std's under every cfg: a loom model that needs loom's `Mutex` names it
+// itself.
 
 use std::fmt;
 use std::sync::{
@@ -20,18 +62,11 @@ use std::time::Duration;
 
 use tutti_rt_scope::RealtimeScope;
 
-/// A mutual-exclusion lock whose [`lock`](Self::lock) refuses to wait inside an
-/// audio block.
+/// A mutual-exclusion lock that panics, in a debug build, if you wait for it in an audio callback.
 ///
-/// Wraps [`std::sync::Mutex`] and hands out its [`MutexGuard`], so
-/// [`std::sync::Condvar`] works with it. Unlike std's, `lock` never answers a
-/// poison error: it returns the guard of a lock whose holder panicked.
-///
-/// # Panics
-///
-/// [`lock`](Self::lock) panics, in a debug build, inside an
-/// [`RealtimeScope`]. [`try_lock`](Self::try_lock) never waits and
-/// never panics for that reason.
+/// It wraps [`std::sync::Mutex`] and hands out its [`MutexGuard`], so [`std::sync::Condvar`] works
+/// with it too. Unlike std's, [`lock`](Self::lock) returns the guard even if an earlier holder
+/// panicked.
 ///
 /// # Examples
 ///
@@ -46,25 +81,24 @@ use tutti_rt_scope::RealtimeScope;
 pub struct Mutex<T: ?Sized>(sync::Mutex<T>);
 
 impl<T> Mutex<T> {
-    /// A lock holding `value`.
+    /// Creates an unlocked lock around `value`.
     #[must_use]
     pub const fn new(value: T) -> Self {
         Self(sync::Mutex::new(value))
     }
 
-    /// A lock holding `value` that has been locked and unlocked once, so no later
-    /// [`lock`](Self::lock) allocates.
+    /// Creates a lock and locks it once, so that no later [`lock`](Self::lock) allocates.
     ///
-    /// On some targets std's `Mutex` allocates the first time it is locked: on
-    /// macOS it is a `pthread_mutex_t` boxed on the heap at that point. A lock
-    /// that a thread which must not allocate takes (an audio callback, an input
-    /// delivery thread) is made with this constructor on the control side, so
-    /// the first lock that thread takes finds the lock already set up. Where
-    /// std's mutex needs no heap, this is [`new`](Self::new) plus one
-    /// uncontended lock.
+    /// On some targets std's `Mutex` allocates the first time it is locked: on macOS it boxes a
+    /// `pthread_mutex_t` then. Use this constructor, on a control thread, for a lock that a thread
+    /// which must not allocate will take, such as an audio callback or an input delivery thread.
     ///
-    /// Not `const`, and it takes the lock: call it on a thread that may wait
-    /// and allocate, never inside a [`RealtimeScope`].
+    /// Where std's mutex needs no heap, this is [`new`](Self::new) plus one uncontended lock. It is not
+    /// `const`, and it takes the lock.
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, inside a [`RealtimeScope`].
     ///
     /// # Examples
     ///
@@ -82,28 +116,55 @@ impl<T> Mutex<T> {
         lock
     }
 
-    /// Consumes the lock and returns its value, whether or not a holder
-    /// panicked.
+    /// Returns the value, even if a holder panicked.
     pub fn into_inner(self) -> T {
         self.0.into_inner().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl<T: ?Sized> Mutex<T> {
-    /// Waits until the lock is free and returns its guard; a poisoned lock
-    /// answers its guard as an unpoisoned one does.
+    /// Waits until the lock is free and returns its guard.
+    ///
+    /// A poisoned lock returns its guard like any other.
     ///
     /// # Panics
     ///
-    /// In a debug build, inside a [`RealtimeScope`].
+    /// In a debug build, inside a [`RealtimeScope`]. It may also panic or deadlock if this thread
+    /// already has the lock, as std's `Mutex` does.
+    ///
+    /// # Examples
+    ///
+    /// Inside an audio block it panics in a debug build:
+    ///
+    /// ```
+    /// use tutti_rt_lock::Mutex;
+    /// use tutti_rt_scope::RealtimeScope;
+    ///
+    /// let lock = Mutex::new(0);
+    /// let _block = RealtimeScope::enter();
+    /// let waited = std::panic::catch_unwind(|| drop(lock.lock()));
+    /// assert_eq!(waited.is_err(), cfg!(debug_assertions));
+    /// ```
     pub fn lock(&self) -> MutexGuard<'_, T> {
         check_not_blocking("Mutex::lock");
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The guard if the lock is free now, `None` if another thread holds it.
-    /// Never waits, so an audio block may call it; a poisoned lock answers its
-    /// guard.
+    /// Returns the guard if the lock is free now, or `None` if another thread has it.
+    ///
+    /// It never waits, so an audio callback may call it. A poisoned lock returns its guard.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_lock::Mutex;
+    ///
+    /// let lock = Mutex::new(1);
+    /// let guard = lock.try_lock().expect("free");
+    /// assert!(lock.try_lock().is_none());
+    /// drop(guard);
+    /// assert_eq!(lock.try_lock().as_deref(), Some(&1));
+    /// ```
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
         match self.0.try_lock() {
             Ok(guard) => Some(guard),
@@ -112,8 +173,17 @@ impl<T: ?Sized> Mutex<T> {
         }
     }
 
-    /// The value, borrowed through the exclusive borrow of the lock: no lock is
-    /// taken.
+    /// Returns the value through `&mut self`, without locking.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_lock::Mutex;
+    ///
+    /// let mut lock = Mutex::new(1);
+    /// *lock.get_mut() = 2;
+    /// assert_eq!(*lock.lock(), 2);
+    /// ```
     pub fn get_mut(&mut self) -> &mut T {
         self.0.get_mut().unwrap_or_else(PoisonError::into_inner)
     }
@@ -131,17 +201,11 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for Mutex<T> {
     }
 }
 
-/// A reader-writer lock whose [`read`](Self::read) and [`write`](Self::write)
-/// refuse to wait inside an audio block.
+/// A reader-writer lock that panics, in a debug build, if you wait for it in an audio callback.
 ///
-/// Wraps [`std::sync::RwLock`] and hands out its guards. Unlike std's, neither
-/// call answers a poison error: each returns the guard of a lock whose holder
-/// panicked.
-///
-/// # Panics
-///
-/// [`read`](Self::read) and [`write`](Self::write) panic, in a debug build,
-/// inside a [`RealtimeScope`].
+/// Many readers, or one writer, can have it at once. It wraps [`std::sync::RwLock`] and hands out
+/// its guards. Unlike std's, [`read`](Self::read) and [`write`](Self::write) return the guard even
+/// if an earlier holder panicked.
 ///
 /// # Examples
 ///
@@ -155,7 +219,7 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for Mutex<T> {
 pub struct RwLock<T: ?Sized>(sync::RwLock<T>);
 
 impl<T> RwLock<T> {
-    /// A lock holding `value`.
+    /// Creates an unlocked lock around `value`.
     #[must_use]
     pub const fn new(value: T) -> Self {
         Self(sync::RwLock::new(value))
@@ -163,19 +227,44 @@ impl<T> RwLock<T> {
 }
 
 impl<T: ?Sized> RwLock<T> {
-    /// Waits until no writer holds the lock and returns a shared guard; a
-    /// poisoned lock answers its guard as an unpoisoned one does.
+    /// Waits until no writer has the lock and returns a shared guard.
+    ///
+    /// A poisoned lock returns its guard like any other.
     ///
     /// # Panics
     ///
-    /// In a debug build, inside a [`RealtimeScope`].
+    /// In a debug build, inside a [`RealtimeScope`]. It may also panic if this thread already has the
+    /// lock, as std's `RwLock` does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_lock::RwLock;
+    ///
+    /// let lock = RwLock::new(3);
+    /// let (a, b) = (lock.read(), lock.read());
+    /// assert_eq!(*a + *b, 6);
+    /// ```
     pub fn read(&self) -> RwLockReadGuard<'_, T> {
         check_not_blocking("RwLock::read");
         self.0.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A shared guard if no writer holds the lock now, `None` otherwise. Never
-    /// waits, so an audio block may call it; a poisoned lock answers its guard.
+    /// Returns a shared guard if no writer has the lock now, or `None`.
+    ///
+    /// It never waits, so an audio callback may call it. A poisoned lock returns its guard.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_lock::RwLock;
+    ///
+    /// let lock = RwLock::new(3);
+    /// let writer = lock.write();
+    /// assert!(lock.try_read().is_none());
+    /// drop(writer);
+    /// assert!(lock.try_read().is_some());
+    /// ```
     pub fn try_read(&self) -> Option<RwLockReadGuard<'_, T>> {
         match self.0.try_read() {
             Ok(guard) => Some(guard),
@@ -184,9 +273,21 @@ impl<T: ?Sized> RwLock<T> {
         }
     }
 
-    /// The exclusive guard if no one holds the lock now, `None` otherwise.
-    /// Never waits, so an audio block may call it; a poisoned lock answers its
-    /// guard.
+    /// Returns the exclusive guard if no one has the lock now, or `None`.
+    ///
+    /// It never waits, so an audio callback may call it. A poisoned lock returns its guard.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_lock::RwLock;
+    ///
+    /// let lock = RwLock::new(3);
+    /// let reader = lock.read();
+    /// assert!(lock.try_write().is_none());
+    /// drop(reader);
+    /// assert!(lock.try_write().is_some());
+    /// ```
     pub fn try_write(&self) -> Option<RwLockWriteGuard<'_, T>> {
         match self.0.try_write() {
             Ok(guard) => Some(guard),
@@ -195,12 +296,24 @@ impl<T: ?Sized> RwLock<T> {
         }
     }
 
-    /// Waits until no one holds the lock and returns the exclusive guard; a
-    /// poisoned lock answers its guard as an unpoisoned one does.
+    /// Waits until no one has the lock and returns the exclusive guard.
+    ///
+    /// A poisoned lock returns its guard like any other.
     ///
     /// # Panics
     ///
-    /// In a debug build, inside a [`RealtimeScope`].
+    /// In a debug build, inside a [`RealtimeScope`]. It may also panic if this thread already has the
+    /// lock, as std's `RwLock` does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_lock::RwLock;
+    ///
+    /// let lock = RwLock::new(3);
+    /// *lock.write() += 1;
+    /// assert_eq!(*lock.read(), 4);
+    /// ```
     pub fn write(&self) -> RwLockWriteGuard<'_, T> {
         check_not_blocking("RwLock::write");
         self.0.write().unwrap_or_else(PoisonError::into_inner)
@@ -213,25 +326,32 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for RwLock<T> {
     }
 }
 
-/// A condition variable whose waits refuse to run inside an audio block.
+/// A condition variable: a thread sleeps on it until another says something changed.
 ///
-/// Wraps [`std::sync::Condvar`] over a [`Mutex`]'s guard. Each wait first
-/// checks that it is outside a [`RealtimeScope`], and returns the
-/// guard of a lock whose holder panicked as it does any other. Notifying never
-/// waits and is allowed anywhere.
+/// It wraps [`std::sync::Condvar`] and takes a [`Mutex`]'s guard. Each wait panics, in a debug
+/// build, inside a [`RealtimeScope`], and returns the guard even if a holder panicked. Notifying
+/// never waits and is allowed anywhere.
 ///
-/// # Panics
-///
-/// Every `wait` method panics, in a debug build, inside an
-/// [`RealtimeScope`].
+/// Every `wait` method may also panic if you use one `Condvar` with two different mutexes, as std's
+/// does.
 ///
 /// # Examples
 ///
+/// One thread waits until another sets a flag:
+///
 /// ```
+/// use std::sync::Arc;
 /// use tutti_rt_lock::{Condvar, Mutex};
 ///
-/// let ready = Mutex::new(true);
-/// let signal = Condvar::new();
+/// let pair = Arc::new((Mutex::new(false), Condvar::new()));
+/// let other = Arc::clone(&pair);
+/// std::thread::spawn(move || {
+///     let (ready, signal) = &*other;
+///     *ready.lock() = true;
+///     signal.notify_one();
+/// });
+///
+/// let (ready, signal) = &*pair;
 /// let guard = signal.wait_while(ready.lock(), |ready| !*ready);
 /// assert!(*guard);
 /// ```
@@ -239,20 +359,42 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for RwLock<T> {
 pub struct Condvar(sync::Condvar);
 
 impl Condvar {
-    /// A condition variable no thread waits on.
+    /// Creates a condition variable.
     #[must_use]
     pub const fn new() -> Self {
         Self(sync::Condvar::new())
     }
 
-    /// Releases `guard`'s lock, waits for a notification, and returns the
-    /// guard of the relocked mutex. May wake without one.
+    /// Releases the lock, sleeps until notified, and returns the guard of the relocked mutex.
+    ///
+    /// It may wake without a notification, so check your condition in a loop, or use
+    /// [`wait_while`](Self::wait_while).
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, inside a [`RealtimeScope`].
     pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
         check_not_blocking("Condvar::wait");
         self.0.wait(guard).unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits, as [`wait`](Self::wait), until `condition` is false.
+    /// Waits, as [`wait`](Self::wait) does, for as long as `condition` returns `true`.
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, inside a [`RealtimeScope`].
+    ///
+    /// # Examples
+    ///
+    /// A condition that is already false does not wait:
+    ///
+    /// ```
+    /// use tutti_rt_lock::{Condvar, Mutex};
+    ///
+    /// let ready = Mutex::new(true);
+    /// let guard = Condvar::new().wait_while(ready.lock(), |ready| !*ready);
+    /// assert!(*guard);
+    /// ```
     pub fn wait_while<'a, T, F>(&self, guard: MutexGuard<'a, T>, condition: F) -> MutexGuard<'a, T>
     where
         F: FnMut(&mut T) -> bool,
@@ -263,8 +405,13 @@ impl Condvar {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits, as [`wait`](Self::wait), for at most `timeout`; the result says
-    /// whether it elapsed.
+    /// Waits, as [`wait`](Self::wait) does, for at most `timeout`.
+    ///
+    /// The returned [`WaitTimeoutResult`] says whether the time ran out.
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, inside a [`RealtimeScope`].
     pub fn wait_timeout<'a, T>(
         &self,
         guard: MutexGuard<'a, T>,
@@ -276,8 +423,25 @@ impl Condvar {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits, as [`wait_while`](Self::wait_while), for at most `timeout`; the
-    /// result says whether it elapsed with `condition` still true.
+    /// Waits, as [`wait_while`](Self::wait_while) does, for at most `timeout`.
+    ///
+    /// The returned [`WaitTimeoutResult`] says whether the time ran out with `condition` still `true`.
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, inside a [`RealtimeScope`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use tutti_rt_lock::{Condvar, Mutex};
+    ///
+    /// let done = Mutex::new(true);
+    /// let (guard, result) =
+    ///     Condvar::new().wait_timeout_while(done.lock(), Duration::from_secs(1), |done| !*done);
+    /// assert!(*guard && !result.timed_out());
+    /// ```
     pub fn wait_timeout_while<'a, T, F>(
         &self,
         guard: MutexGuard<'a, T>,
@@ -293,7 +457,7 @@ impl Condvar {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Wakes one waiting thread, if any.
+    /// Wakes one waiting thread, if there is one.
     pub fn notify_one(&self) {
         self.0.notify_one();
     }

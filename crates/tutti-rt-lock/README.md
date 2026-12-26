@@ -1,18 +1,20 @@
 # tutti-rt-lock
 
-[![crates.io](https://img.shields.io/crates/v/tutti-rt-lock.svg)](https://crates.io/crates/tutti-rt-lock)
-[![docs.rs](https://docs.rs/tutti-rt-lock/badge.svg)](https://docs.rs/tutti-rt-lock)
-[![license](https://img.shields.io/crates/l/tutti-rt-lock.svg)](#license)
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-rt/blob/main/Cargo.toml)
 
-`Mutex`, `RwLock` and `Condvar` over std's, for code that shares a lock between a control thread and code that must never wait on one.
+Locks that tell you when your audio callback waits on one, which can cause clicks.
 
-Reach for it in place of std's locks when a panicking holder should not poison the lock for everyone else, and when a test run should catch a lock taken on the audio thread.
-
-- `lock`, `read` and `write` answer the guard directly: a poisoned lock is recovered, never an error. `try_lock`, `try_read` and `try_write` answer an `Option`.
-- In a debug build, every call that can wait panics inside a `tutti_rt_scope::RealtimeScope`, naming the call. The `try_*` calls never wait and never panic for that reason.
-- The guards are std's, so `std::sync::Condvar`-style code reads the same.
+- `Mutex`, `RwLock` and `Condvar` that work like the standard library's.
+- A debug build panics when an audio callback would wait, so tests find the mistake.
+- A panic in one thread does not leave the lock unusable for the others.
 
 ## Example
+
+```toml
+[dependencies]
+tutti-rt-lock = { git = "https://github.com/tutti-audio/tutti-rt" }
+```
 
 ```rust
 use tutti_rt_lock::Mutex;
@@ -22,16 +24,12 @@ let counter = Mutex::new(0);
 assert_eq!(counter.into_inner(), 1);
 ```
 
-See the [documentation](https://docs.rs/tutti-rt-lock) for the full API and its guarantees.
+The [documentation of the crate](https://github.com/tutti-audio/tutti-rt/blob/main/crates/tutti-rt-lock/src/lib.rs) has the full API and its guarantees. Build it with `cargo doc --open -p tutti-rt-lock`.
 
-Part of [tutti-rt](https://github.com/tutti-audio/tutti-rt): small crates for code that runs
-on an audio thread.
+The crate needs `std`. Mark your audio callback with [`tutti-rt-scope`](https://github.com/tutti-audio/tutti-rt/tree/main/crates/tutti-rt-scope) for the check to apply. It needs Rust 1.100 or later; that minimum is raised only in a minor release.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
 
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion
-in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
-without any additional terms or conditions.
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
