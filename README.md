@@ -25,19 +25,21 @@ Read a level and a count of dropped buffers:
 ```rust
 use tutti_rt_metrics::{counter, gauge};
 
-let (mut peak_writer, peak) = gauge(0.0_f32);
-let (mut dropped_writer, dropped) = counter::<u64>();
+fn main() {
+    let (mut peak_writer, peak) = gauge(0.0_f32);
+    let (mut dropped_writer, dropped) = counter::<u64>();
 
-// The audio thread writes.
-let audio = std::thread::spawn(move || {
-    peak_writer.set(0.5);
-    dropped_writer.add(2);
-    (peak_writer, dropped_writer)
-});
+    // The audio thread writes.
+    let audio = std::thread::spawn(move || {
+        peak_writer.set(0.5);
+        dropped_writer.add(2);
+        (peak_writer, dropped_writer)
+    });
 
-// Drop the writers on your own thread, not on the audio thread.
-drop(audio.join().unwrap());
-assert_eq!((peak.get(), dropped.get()), (0.5, 2));
+    // Drop the writers on your own thread, not on the audio thread.
+    drop(audio.join().unwrap());
+    assert_eq!((peak.get(), dropped.get()), (0.5, 2));
+}
 ```
 
 ## The crates
