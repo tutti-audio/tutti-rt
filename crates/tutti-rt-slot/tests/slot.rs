@@ -407,6 +407,26 @@ fn a_panic_in_keep_leaves_the_new_value_and_returns_the_old_one() {
     assert!(sender.send(Counted(Arc::default())).is_ok());
 }
 
+/// An `on_recall` that panics still sends the value back and clears the recall.
+#[test]
+fn a_panic_in_on_recall_still_returns_the_value() {
+    let drops = Arc::default();
+    let (mut sender, mut receiver) = slot::<Counted>();
+    sender.send(Counted(Arc::clone(&drops))).ok().unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    assert!(sender.recall(()).is_none());
+
+    receive_panicking(&mut receiver, |_| panic!("on_recall"), |_, _| {});
+
+    assert!(receiver.get_mut().is_none());
+    let Some(Returned::Recalled(back)) = sender.take_back() else {
+        panic!("the value comes back");
+    };
+    assert_eq!(drops.load(Ordering::Relaxed), 0);
+    drop(back);
+    assert!(sender.send(Counted(Arc::default())).is_ok());
+}
+
 /// The receiver is control-side state: a debug build panics when it drops inside
 /// an audio block.
 #[cfg(debug_assertions)]

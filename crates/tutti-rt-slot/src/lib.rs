@@ -665,6 +665,23 @@ impl<T, W: Copy> Drop for Replacing<'_, T, W> {
     }
 }
 
+/// The second half of a recall, done as it is dropped, so an `on_recall` that unwinds does it
+/// too: the value goes back, and the recall is cleared.
+struct Recalling<'a, T, W: Copy> {
+    shared: &'a Shared<T, W>,
+    value: Option<T>,
+}
+
+impl<T, W: Copy> Drop for Recalling<'_, T, W> {
+    fn drop(&mut self) {
+        if let Some(value) = self.value.take() {
+            self.shared.give_back(Returned::Recalled(value));
+        }
+        // After the return: `send` reads this flag before `to_sender`.
+        self.shared.recall.store(false, Ordering::Release);
+    }
+}
+
 impl<T, W: Copy> SlotReceiver<T, W> {
     /// Takes what has arrived and returns the value now here. Call it once per block.
     ///
@@ -681,9 +698,14 @@ impl<T, W: Copy> SlotReceiver<T, W> {
     ///
     /// # Panics
     ///
-    /// It does not panic itself. A panic in `keep` goes on to the caller, with the new value here
-    /// and the old one going back as [`Returned::Replaced`], each as far as `keep` got with it. If
-    /// `on_recall` panics, the value is dropped on this thread and nothing returns.
+    /// It does not panic itself. A panic in `keep` or `on_recall` goes on to the caller, and the
+    /// values are where a return would have left them, so neither is dropped on this thread and
+    /// the slot takes the next send:
+    ///
+    /// - after a panic in `keep`, the new value is here and the old one goes back as
+    ///   [`Returned::Replaced`], each as far as `keep` got with it;
+    /// - after a panic in `on_recall`, the value goes back as [`Returned::Recalled`] and the
+    ///   recall is cleared.
     ///
     /// # Examples
     ///
@@ -718,12 +740,13 @@ impl<T, W: Copy> SlotReceiver<T, W> {
             }
         }
         if shared.recall.load(Ordering::Acquire) {
-            if let Some(mut value) = self.value.take() {
-                on_recall(&mut value);
-                shared.give_back(Returned::Recalled(value));
+            let mut recalling = Recalling {
+                shared,
+                value: self.value.take(),
+            };
+            if let Some(value) = recalling.value.as_mut() {
+                on_recall(value);
             }
-            // After the return: `send` reads this flag before `to_sender`.
-            shared.recall.store(false, Ordering::Release);
         }
         self.value.as_mut()
     }
