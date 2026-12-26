@@ -349,7 +349,9 @@ impl<S: Copy, const TEXT: usize> Record<S, TEXT> {
 
     /// Returns the record with `time`: when it was logged, on the sender's clock and in its unit.
     ///
-    /// A repeat keeps the time and source of the first record. See [`with_source`](Self::with_source).
+    /// A repeat keeps the time and source of the first record.
+    ///
+    /// See [`with_source`](Self::with_source) for an example.
     #[must_use]
     pub const fn with_time(mut self, time: u64) -> Self {
         self.time = time;

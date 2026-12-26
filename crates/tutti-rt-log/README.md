@@ -20,18 +20,20 @@ tutti-rt-log = { git = "https://github.com/tutti-audio/tutti-rt" }
 ```rust
 use tutti_rt_log::{LevelFilter, MaxLevel};
 
-// Made before the audio starts: the level, and a ring of 256 records.
-let max_level = MaxLevel::new(LevelFilter::WARN);
-let (sender, receiver) = tutti_rt_log::channel(256);
+fn main() {
+    // Made before the audio starts: the level, and a ring of 256 records.
+    let max_level = MaxLevel::new(LevelFilter::WARN);
+    let (sender, receiver) = tutti_rt_log::channel(256);
 
-// In the audio callback: read the level, log, then pass the records on.
-tutti_rt_log::set_max_level(max_level.get());
-tutti_rt_log::warn!(channel = 1u32, "a sample was not finite");
-sender.flush(7, 1024); // who logged, and when
+    // In the audio callback: read the level, log, then pass the records on.
+    tutti_rt_log::set_max_level(max_level.get());
+    tutti_rt_log::warn!(channel = 1u32, "a sample was not finite");
+    sender.flush(7, 1024); // who logged, and when
 
-// On your own thread.
-for record in receiver.try_iter() {
-    assert_eq!(record.to_string(), "a sample was not finite channel=1");
+    // On your own thread.
+    for record in receiver.try_iter() {
+        assert_eq!(record.to_string(), "a sample was not finite channel=1");
+    }
 }
 ```
 
