@@ -1,27 +1,37 @@
-//! [`Record`], one line of the log, and what it carries.
+//! [`Record`], one line of the log, and what it keeps.
 
 use core::fmt;
 use tracing_core::Level;
 use tutti_rt_panic::PanicSite;
 
-/// The most named values a record holds.
+/// The most named values a record keeps.
 pub const MAX_FIELDS: usize = 3;
 
-/// The most bytes of text a record holds unless its type says otherwise: as many as a
+/// The most bytes of text a record keeps unless its type says otherwise: as many as a
 /// [`PanicSite`] keeps of a message.
 pub const TEXT_CAPACITY: usize = PanicSite::MESSAGE_CAPACITY;
 
-/// A value a record carries under a name.
+/// A value a record keeps under a name. It converts from every primitive integer, float and `bool`.
 ///
-/// Two floats are equal when their bits are, so a NaN equals itself and `0.0` differs from `-0.0`:
-/// a record that repeats a value is the same record.
+/// Two floats are equal when their bits are. So a NaN equals itself, `0.0` differs from `-0.0`, and
+/// a record logged again with the same values counts as a repeat.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_rt_log::Value;
+///
+/// assert_eq!(Value::from(-3i8), Value::I64(-3));
+/// assert_eq!(Value::from(f32::NAN), Value::from(f32::NAN));
+/// assert_ne!(Value::from(0.0f32), Value::from(-0.0f32));
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub enum Value {
     /// A signed integer.
     I64(i64),
     /// An unsigned integer.
     U64(u64),
-    /// A single-precision float, kept as it was given so it displays as written.
+    /// A single-precision float, kept as given so that it displays as written.
     F32(f32),
     /// A double-precision float.
     F64(f64),
@@ -97,27 +107,37 @@ pub struct Location {
 }
 
 impl Location {
-    /// The location of the caller of the function this is called in, as
-    /// [`core::panic::Location::caller`] gives it.
+    /// Returns the place where the calling function was called, as
+    /// [`core::panic::Location::caller`] does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_log::Location;
+    ///
+    /// let here = Location::caller();
+    /// assert_eq!(here.file(), file!());
+    /// assert_eq!(here.line(), line!() - 2);
+    /// ```
     #[must_use]
     #[track_caller]
     pub fn caller() -> Self {
         Self::from(core::panic::Location::caller())
     }
 
-    /// The source file.
+    /// Returns the source file.
     #[must_use]
     pub const fn file(&self) -> &'static str {
         self.file
     }
 
-    /// The line, counted from 1.
+    /// Returns the line, counted from 1.
     #[must_use]
     pub const fn line(&self) -> u32 {
         self.line
     }
 
-    /// The column, counted from 1.
+    /// Returns the column, counted from 1.
     #[must_use]
     pub const fn column(&self) -> u32 {
         self.column
@@ -142,15 +162,21 @@ impl fmt::Display for Location {
 
 /// One line of the log: fixed-size and `Copy`, so making, moving and reading one never allocates.
 ///
-/// A record holds a severity, a target and a message (`&'static str`s, written where the record is
-/// made, never formatted), the [`Location`] it was made at, up to [`MAX_FIELDS`] named [`Value`]s,
-/// up to `TEXT` bytes of copied text ([`TEXT_CAPACITY`] unless the type says otherwise), a source and a time (two numbers the sender
-/// chooses, such as who logged it and when on its clock) and how many more times it was logged in
-/// the same thread between two flushes. It holds no pointer but its `&'static str`s and `S`'s.
+/// A record keeps:
 ///
-/// The severity `S` is the producer's own type. The macros make a [`Level`]; a source whose
-/// severities say something else, such as a plug-in format with a "fatal" or a "host is
-/// misbehaving", carries its own enum, so nothing is folded into `Level`.
+/// - a severity, a target and a message (`&'static str`s written where it is made, never formatted);
+/// - the [`Location`] it was made at;
+/// - up to [`MAX_FIELDS`] named [`Value`]s and up to `TEXT` bytes of copied text;
+/// - a source and a time, two numbers the sender chooses;
+/// - how many more times it was logged on its thread between two flushes.
+///
+/// It has no pointer but its `&'static str`s and `S`'s own.
+///
+/// The severity `S` is your own type. The macros make a [`Level`]. A source whose severities say
+/// something else, such as a plugin format with a "fatal", keeps its own enum, so nothing is folded
+/// into `Level`.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_rt_log::{Level, Record, Value};
@@ -160,6 +186,7 @@ impl fmt::Display for Location {
 ///     .with_time(480);
 /// assert_eq!(record.fields()[0], ("channel", Value::U64(1)));
 /// assert_eq!(record.location().file(), file!());
+/// assert_eq!(record.to_string(), "a sample was not finite channel=1 gain=0.5");
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record<S = Level, const TEXT: usize = TEXT_CAPACITY> {
@@ -178,9 +205,19 @@ pub struct Record<S = Level, const TEXT: usize = TEXT_CAPACITY> {
 }
 
 impl<S: Copy> Record<S> {
-    /// A record of `severity` for `target` with `message`, made at the caller's location, with no
-    /// fields and no text, a source and time of 0 and room for [`TEXT_CAPACITY`] bytes of text.
+    /// Creates a record made at the caller's location.
+    ///
+    /// It has no fields or text, a source and time of 0, and room for [`TEXT_CAPACITY`] bytes of text.
     /// [`new_sized`](Self::new_sized) makes one with another room.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_log::{Level, Record};
+    ///
+    /// let record = Record::new(Level::INFO, "app", "started");
+    /// assert_eq!((record.source(), record.time(), record.text()), (0, 0, None));
+    /// ```
     #[must_use]
     #[track_caller]
     pub fn new(severity: S, target: &'static str, message: &'static str) -> Self {
@@ -189,9 +226,19 @@ impl<S: Copy> Record<S> {
 }
 
 impl<S: Copy, const TEXT: usize> Record<S, TEXT> {
-    /// [`new`](Record::new) with room for `TEXT` bytes of text, where the type says, such as the
-    /// record type of the [`channel`](crate::channel) it goes into. More than 65535 does not
-    /// build.
+    /// Creates a record as [`new`](Record::new) does, with room for `TEXT` bytes of text.
+    ///
+    /// The type says how much, such as the record type of the [`channel`](crate::channel) it goes into.
+    /// More than 65535 does not compile.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_log::{Level, Record};
+    ///
+    /// let record: Record<Level, 4> = Record::new_sized(Level::INFO, "app", "short");
+    /// assert_eq!(record.with_text("abcdef").text(), Some("abcd"));
+    /// ```
     #[must_use]
     #[track_caller]
     pub fn new_sized(severity: S, target: &'static str, message: &'static str) -> Self {
@@ -216,14 +263,25 @@ impl<S: Copy, const TEXT: usize> Record<S, TEXT> {
         }
     }
 
-    /// This record with `fields` as its named values, in order, in place of any it had. More than
-    /// [`MAX_FIELDS`] does not build (the check runs when the code is built, not in `cargo check`).
+    /// Returns the record with `fields` as its named values, in order, in place of any it had.
+    ///
+    /// More than [`MAX_FIELDS`] does not compile. The check runs when the code is built, not in
+    /// `cargo check`:
     ///
     /// ```compile_fail,E0080
     /// # use tutti_rt_log::{Level, Record, Value};
     /// let one = Value::from(1u8);
     /// let _ = Record::new(Level::INFO, "app", "four")
     ///     .with_fields([("a", one), ("b", one), ("c", one), ("d", one)]);
+    /// ```
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_log::{Level, Record, Value};
+    ///
+    /// let record = Record::new(Level::INFO, "app", "note on").with_fields([("key", Value::from(69u8))]);
+    /// assert_eq!(record.to_string(), "note on key=69");
     /// ```
     #[must_use]
     pub fn with_fields<const N: usize>(mut self, fields: [(&'static str, Value); N]) -> Self {
@@ -238,9 +296,21 @@ impl<S: Copy, const TEXT: usize> Record<S, TEXT> {
         self
     }
 
-    /// This record with a copy of `text`, cut at the last `char` boundary within
-    /// `TEXT` bytes. A record with text is never counted as a repeat of another.
-    /// [`Sender::try_send_text`](crate::Sender::try_send_text) refuses a long text instead.
+    /// Returns the record with a copy of `text`, cut to `TEXT` bytes at a `char` boundary.
+    ///
+    /// A record with text is never counted as a repeat of another. To refuse a long text instead of
+    /// cutting it, use [`Sender::try_send_text`](crate::Sender::try_send_text).
+    ///
+    /// # Examples
+    ///
+    /// A two-byte character that does not fit is left out whole:
+    ///
+    /// ```
+    /// use tutti_rt_log::{Level, Record};
+    ///
+    /// let record: Record<Level, 2> = Record::new_sized(Level::INFO, "app", "cut");
+    /// assert_eq!(record.with_text("aé").text(), Some("a"));
+    /// ```
     #[must_use]
     pub fn with_text(mut self, text: &str) -> Self {
         let mut end = text.len().min(TEXT);
@@ -254,52 +324,65 @@ impl<S: Copy, const TEXT: usize> Record<S, TEXT> {
         self
     }
 
-    /// This record with `source`: who logged it, as the sender numbers its sources.
+    /// Returns the record with `source`: who logged it, numbered as the sender likes.
+    ///
+    /// [`Sender::flush`](crate::Sender::flush) replaces it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_log::{Level, Record};
+    ///
+    /// let record = Record::new(Level::INFO, "app", "x").with_source(3).with_time(480);
+    /// assert_eq!((record.source(), record.time()), (3, 480));
+    /// ```
     #[must_use]
     pub const fn with_source(mut self, source: u64) -> Self {
         self.source = source;
         self
     }
 
-    /// This record with `time`: when it was logged, on the sender's clock and in its unit.
+    /// Returns the record with `time`: when it was logged, on the sender's clock and in its unit.
+    ///
+    /// A repeat keeps the time and source of the first record. See [`with_source`](Self::with_source).
     #[must_use]
     pub const fn with_time(mut self, time: u64) -> Self {
         self.time = time;
         self
     }
 
-    /// How severe its producer says it is.
+    /// Returns the severity its producer gave it.
     #[must_use]
     pub const fn severity(&self) -> S {
         self.severity
     }
 
-    /// What it is about: a module path by default, as a `tracing` target is.
+    /// Returns what it is about: by default a module path, as a `tracing` target is.
     #[must_use]
     pub const fn target(&self) -> &'static str {
         self.target
     }
 
-    /// The message it was made with.
+    /// Returns the message it was made with.
     #[must_use]
     pub const fn message(&self) -> &'static str {
         self.message
     }
 
-    /// Where it was made: the caller of [`new`](Self::new), or the panic of
-    /// [`from_panic`](Self::from_panic).
+    /// Returns where it was made: the caller of [`new`](Self::new), or the place of the panic for
+    /// [`from_panic`](Record::from_panic).
     #[must_use]
     pub const fn location(&self) -> Location {
         self.location
     }
 
-    /// The named values, in order.
+    /// Returns the named values, in order.
     #[must_use]
     pub fn fields(&self) -> &[(&'static str, Value)] {
         &self.fields[..usize::from(self.fields_len)]
     }
 
-    /// The copied text, or `None` for a record with none.
+    /// Returns the copied text, or `None` if there is none.
     #[must_use]
     pub fn text(&self) -> Option<&str> {
         let len = usize::from(self.text_len?);
@@ -307,19 +390,21 @@ impl<S: Copy, const TEXT: usize> Record<S, TEXT> {
         core::str::from_utf8(&self.text[..len]).ok()
     }
 
-    /// Who logged it, as the sender numbers its sources.
+    /// Returns who logged it.
     #[must_use]
     pub const fn source(&self) -> u64 {
         self.source
     }
 
-    /// When it was logged, on the sender's clock.
+    /// Returns when it was logged, on the sender's clock.
     #[must_use]
     pub const fn time(&self) -> u64 {
         self.time
     }
 
-    /// How many more times the same record was logged on its thread between two flushes.
+    /// Returns how many more times the same record was logged on its thread between two flushes.
+    ///
+    /// The same record has the same severity, target, message, location and values, and no text.
     #[must_use]
     pub const fn repeats(&self) -> u32 {
         self.repeats
@@ -347,8 +432,23 @@ impl<S: Copy, const TEXT: usize> Record<S, TEXT> {
 }
 
 impl Record {
-    /// An error record of a caught panic for `target`: its message is `"panicked"`, its location
-    /// the panic's, and its text the start of the panic's message.
+    /// Creates an error record for a caught panic.
+    ///
+    /// Its message is `"panicked"`, its location is the panic's, and its text is the start of the
+    /// panic's message.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_log::{Level, Record};
+    /// use tutti_rt_panic::{catch, install_hook};
+    ///
+    /// install_hook(); // the app's choice, once
+    /// let payload = catch(|| panic!("lost the device")).unwrap_err();
+    /// let record = Record::from_panic("app", &payload.site().unwrap());
+    /// assert_eq!(record.severity(), Level::ERROR);
+    /// assert_eq!(record.text(), Some("lost the device"));
+    /// ```
     #[must_use]
     pub fn from_panic(target: &'static str, site: &PanicSite) -> Self {
         let mut record = Self::new(Level::ERROR, target, "panicked").with_text(site.message());

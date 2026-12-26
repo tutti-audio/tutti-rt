@@ -4,14 +4,14 @@ use crate::record::Record;
 use core::cell::Cell;
 use tracing_core::{Level, LevelFilter};
 
-/// The most distinct records a thread holds between two flushes.
+/// The most different records a thread keeps between two flushes.
 pub const BATCH_CAPACITY: usize = 4;
 
 /// The records one thread logs between two flushes.
 ///
-/// It holds [`BATCH_CAPACITY`] distinct records: a record [repeated](Record::repeats) adds to the
-/// count of the one it repeats, and a distinct record past the capacity is counted lost. Every call
-/// takes a bounded number of steps and allocates nothing.
+/// It keeps [`BATCH_CAPACITY`] different records: a record [repeated](Record::repeats) adds to the
+/// count of the one it repeats, and another past the capacity counts as lost. Every call takes a
+/// bounded number of steps and allocates nothing.
 #[derive(Debug)]
 pub(crate) struct Batch {
     records: [Cell<Option<Record>>; BATCH_CAPACITY],
@@ -77,31 +77,68 @@ pub(crate) fn with_batch<R>(default: R, f: impl FnOnce(&Batch) -> R) -> R {
     BATCH.try_with(f).unwrap_or(default)
 }
 
-/// Logs `record` on this thread, as the level macros do: it is held until a
-/// [`Sender::flush`](crate::Sender::flush) on this thread moves it into a ring. Records a thread
-/// never flushes, and the count of those it lost, end with the thread. A record above this
-/// thread's [maximum level](max_level) is dropped, uncounted.
+/// Logs `record` on this thread, as the level macros do.
 ///
-/// Never allocates, locks or waits.
+/// The thread keeps it until a [`Sender::flush`](crate::Sender::flush) on the same thread moves it
+/// into a ring. Records a thread never flushes, and its count of lost ones, end with the thread. A
+/// record above this thread's [maximum level](max_level) is dropped and not counted. It never
+/// allocates, locks or waits.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_rt_log::{Level, LevelFilter, Record, channel, set_max_level};
+///
+/// let (sender, receiver) = channel(8);
+/// set_max_level(LevelFilter::WARN);
+/// tutti_rt_log::log(Record::new(Level::ERROR, "app", "kept"));
+/// tutti_rt_log::log(Record::new(Level::INFO, "app", "above the level"));
+/// sender.flush(0, 0);
+/// assert_eq!(receiver.try_iter().map(|r| r.message()).collect::<Vec<_>>(), ["kept"]);
+/// ```
 pub fn log(record: Record) {
     with_batch((), |batch| batch.push(record));
 }
 
-/// Whether a record of `level` would be logged on this thread: check it before making a value
-/// that costs something to make, as `tracing::enabled!` is used.
+/// Returns `true` if a record of `level` would be logged on this thread.
+///
+/// Check it before you make a value that costs something to make, as with `tracing::enabled!`.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_rt_log::{Level, LevelFilter, enabled, set_max_level};
+///
+/// set_max_level(LevelFilter::WARN);
+/// assert!(enabled(Level::ERROR) && enabled(Level::WARN));
+/// assert!(!enabled(Level::INFO));
+/// ```
 #[must_use]
 pub fn enabled(level: Level) -> bool {
     level <= max_level()
 }
 
 /// Sets the most verbose level this thread logs at, as `log::set_max_level` does for a process.
-/// A thread starts at [`LevelFilter::OFF`]: on a thread whose level was never set, nothing is
-/// logged. Read a [`MaxLevel`](crate::MaxLevel) once per block and pass it here.
+///
+/// A thread starts at [`LevelFilter::OFF`], so a thread that never set one logs nothing. To share
+/// one level, read a [`MaxLevel`](crate::MaxLevel) once per block and pass it here.
+///
+/// # Examples
+///
+/// A new thread logs nothing:
+///
+/// ```
+/// use tutti_rt_log::{LevelFilter, max_level, set_max_level};
+///
+/// assert_eq!(max_level(), LevelFilter::OFF);
+/// set_max_level(LevelFilter::DEBUG);
+/// assert_eq!(max_level(), LevelFilter::DEBUG);
+/// ```
 pub fn set_max_level(max_level: LevelFilter) {
     with_batch((), |batch| batch.max_level.set(max_level));
 }
 
-/// The most verbose level this thread logs at.
+/// Returns the most verbose level this thread logs at. See [`set_max_level`] for an example.
 #[must_use]
 pub fn max_level() -> LevelFilter {
     with_batch(LevelFilter::OFF, |batch| batch.max_level.get())

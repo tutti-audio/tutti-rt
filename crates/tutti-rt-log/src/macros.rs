@@ -1,31 +1,21 @@
 //! The logging macros: `tracing`'s syntax, with a literal message and no formatting.
 
-/// Logs a record at a level on this thread: `event!(Level::WARN, name = value, .., "message")`, or
-/// with `target: "target",` first. Without one, the target is the calling module's path. The
-/// location is the macro's call site.
+/// Logs a record at a level on this thread.
 ///
-/// The message is a string literal, never formatted. Each value is `name = expression`, where the
-/// name is an identifier and the expression converts into a [`Value`](crate::Value) (a primitive
-/// integer, float or `bool`); `tracing`'s dotted names, `?` and `%` sigils and shorthand `x` are
-/// not taken. At most [`MAX_FIELDS`](crate::MAX_FIELDS) values build; the check runs when the code
-/// is built, not in `cargo check`.
+/// Write `event!(Level::WARN, name = value, .., "message")`, or put `target: "target",` first.
+/// Without a target, it is the calling module's path. The location is where the macro is called.
 ///
-/// The level is evaluated once, and nothing else when it is above this thread's
-/// [maximum](crate::max_level). Never allocates, locks or waits. Call the macros by path
-/// (`tutti_rt_log::warn!`) in a module that also imports `log` or `tracing`.
+/// The message is a string literal, never formatted. Each value is `name = expression`: the name is
+/// an identifier and the expression converts into a [`Value`](crate::Value) (a primitive integer,
+/// float or `bool`). `tracing`'s dotted names, `?` and `%` and the shorthand `x` are not taken. At
+/// most [`MAX_FIELDS`](crate::MAX_FIELDS) values compile; the check runs when the code is built,
+/// not in `cargo check`.
 ///
-/// A message that is not a string literal does not build, and says what the macros take:
+/// The level is evaluated once, and nothing else is when it is above this thread's
+/// [maximum](crate::max_level). It never allocates, locks or waits. In a module that also imports
+/// `log` or `tracing`, call the macros by path (`tutti_rt_log::warn!`).
 ///
-/// ```compile_fail
-/// let message = "not a literal";
-/// tutti_rt_log::warn!(message);
-/// ```
-///
-/// More values than [`MAX_FIELDS`](crate::MAX_FIELDS) do not build:
-///
-/// ```compile_fail,E0080
-/// tutti_rt_log::warn!(a = 1u8, b = 2u8, c = 3u8, d = 4u8, "four");
-/// ```
+/// # Examples
 ///
 /// ```
 /// use tutti_rt_log::{Level, LevelFilter};
@@ -33,6 +23,19 @@
 /// tutti_rt_log::set_max_level(LevelFilter::WARN);
 /// tutti_rt_log::event!(Level::WARN, channel = 2u32, "a sample was not finite");
 /// tutti_rt_log::event!(target: "my_synth::voice", Level::ERROR, "voice stolen");
+/// ```
+///
+/// A message that is not a string literal does not compile:
+///
+/// ```compile_fail
+/// let message = "not a literal";
+/// tutti_rt_log::warn!(message);
+/// ```
+///
+/// Nor do more values than [`MAX_FIELDS`](crate::MAX_FIELDS):
+///
+/// ```compile_fail,E0080
+/// tutti_rt_log::warn!(a = 1u8, b = 2u8, c = 3u8, d = 4u8, "four");
 /// ```
 #[macro_export]
 macro_rules! event {

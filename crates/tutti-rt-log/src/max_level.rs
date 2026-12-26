@@ -5,15 +5,27 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use tracing_core::{Level, LevelFilter};
 use tutti_rt_scope::ControlDrop;
 
-/// The most verbose level a log takes, as one atomic byte: the control side
-/// [sets](Self::set) it and the audio thread [reads](Self::get) it, once per block, into each
-/// thread, through [`set_max_level`](crate::set_max_level). A clone shares the level.
+/// The most verbose level a log takes, shared between threads.
 ///
-/// Reading and setting never allocate, lock or wait. A read is `Relaxed`: a level set on one
-/// thread reaches another at its next read or soon after, with no other order.
+/// A control thread [sets](Self::set) it and the audio thread [reads](Self::get) it once per block,
+/// then passes it to [`set_max_level`](crate::set_max_level). Clones share the level.
 ///
-/// Dropping the last clone frees the level, so drop every clone on the control side: in a debug
+/// Reading and setting never allocate, lock or wait. A read is `Relaxed`: a level set on one thread
+/// reaches another at its next read or soon after, with no other ordering.
+///
+/// Dropping the last clone frees the level. So drop every clone on a thread that may free: in a debug
 /// build, dropping one inside a [`RealtimeScope`](tutti_rt_scope::RealtimeScope) panics.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_rt_log::{LevelFilter, MaxLevel};
+///
+/// let shared = MaxLevel::new(LevelFilter::WARN);
+/// let audio_side = shared.clone();
+/// shared.set(LevelFilter::DEBUG); // turned up from the UI
+/// assert_eq!(audio_side.get(), LevelFilter::DEBUG);
+/// ```
 #[derive(Debug)]
 pub struct MaxLevel {
     level: Arc<AtomicU8>,
@@ -30,7 +42,15 @@ impl Clone for MaxLevel {
 }
 
 impl MaxLevel {
-    /// A shared level at `max_level`. Allocates.
+    /// Creates a shared level. It allocates, so call it on a control thread.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_log::{LevelFilter, MaxLevel};
+    ///
+    /// assert_eq!(MaxLevel::new(LevelFilter::OFF).get(), LevelFilter::OFF);
+    /// ```
     #[must_use]
     pub fn new(max_level: LevelFilter) -> Self {
         Self {
@@ -39,12 +59,12 @@ impl MaxLevel {
         }
     }
 
-    /// Sets the most verbose level the log takes.
+    /// Sets the most verbose level the log takes. See [`MaxLevel`] for an example.
     pub fn set(&self, max_level: LevelFilter) {
         self.level.store(to_byte(max_level), Ordering::Relaxed);
     }
 
-    /// The most verbose level the log takes.
+    /// Returns the most verbose level the log takes.
     #[must_use]
     pub fn get(&self) -> LevelFilter {
         from_byte(self.level.load(Ordering::Relaxed))

@@ -1,4 +1,4 @@
-//! [`channel`]: the ring any number of threads write records into and one reads them from.
+//! [`channel`]: the ring any number of threads write records into and one reads from.
 
 use crate::batch::with_batch;
 use crate::record::{Record, TEXT_CAPACITY};
@@ -12,22 +12,34 @@ use tracing_core::Level;
 use tutti_rt_metrics::{Count, Gauge, GaugeWriter, SharedCounter, gauge};
 use tutti_rt_scope::ControlDrop;
 
-/// The records a log could not carry, counted since its channel was made.
+/// How many records the ring and the threads could not keep, counted since the channel was made.
 ///
-/// A record counts once however many [repeats](Record::repeats) it carries. Each total only grows
-/// and is exact when read, but they are read one after another, so totals read while a sender
-/// counts may come from different moments.
+/// Each total only grows. They are read one after another, so totals read while a sender counts may
+/// come from different moments. A record counts once, however many
+/// [repeats](Record::repeats) it carries, when the ring or the text refuses it.
 ///
-/// Adding two sums them field by field, saturating, so an app that reads several logs can total
-/// them with [`sum`](Iterator::sum).
+/// Adding two sums them field by field, so you can total several logs with
+/// [`sum`](Iterator::sum).
+///
+/// # Examples
+///
+/// ```
+/// use tutti_rt_log::Lost;
+///
+/// let first = Lost { ring_full: 2, ..Lost::default() };
+/// let second = Lost { too_long: 1, ..Lost::default() };
+/// let total: Lost = [first, second].iter().sum();
+/// assert_eq!(total, Lost { batch_full: 0, ring_full: 2, too_long: 1 });
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Lost {
-    /// Distinct records a thread logged past [`BATCH_CAPACITY`](crate::BATCH_CAPACITY) between two
-    /// flushes.
+    /// Log calls that found their thread's [`BATCH_CAPACITY`](crate::BATCH_CAPACITY) places taken by
+    /// other records. Each such call counts, and they are added here at the next
+    /// [`flush`](Sender::flush).
     pub batch_full: u64,
     /// Records the ring had no room for.
     pub ring_full: u64,
-    /// Texts longer than a record holds: those [`Sender::try_send_text`] refused and those
+    /// Texts longer than a record keeps: those [`Sender::try_send_text`] refused and those
     /// [`Sender::count_too_long`] counted.
     pub too_long: u64,
 }
@@ -124,27 +136,32 @@ struct Senders<S, const TEXT: usize> {
     _open: GaugeWriter<u8>,
 }
 
-/// A ring of `capacity` records: the [`Sender`] for the threads that log and the [`Receiver`] for
-/// the thread that reads. Allocates the ring, every slot of it; the two ends then never allocate.
+/// Creates a ring of `capacity` records, and returns its [`Sender`] and [`Receiver`].
 ///
-/// `S` is the severity a record carries and `TEXT` the most bytes of text it holds. Both default,
-/// where the ends' types are named or follow from use, to what the macros make: a [`Level`] and
-/// [`TEXT_CAPACITY`] bytes. A source with its own severities or longer messages names them:
+/// It allocates every place in the ring; the two ends then never allocate. A ring of 0 records
+/// refuses every send.
+///
+/// `S` is the severity a record carries and `TEXT` the most bytes of text it keeps. Both default to
+/// what the macros make: a [`Level`] and [`TEXT_CAPACITY`] bytes. A source with its own severities
+/// or longer messages names them.
+///
+/// A record is `TEXT` bytes and about two hundred more, so 256 records of 1024 bytes use about
+/// 300 KiB.
+///
+/// # Examples
+///
+/// A ring of one record refuses the second send and gives it back:
 ///
 /// ```
-/// use tutti_rt_log::{Record, channel};
+/// use std::sync::mpsc::TrySendError;
+/// use tutti_rt_log::{Level, Record, channel};
 ///
-/// #[derive(Clone, Copy, Debug, PartialEq)]
-/// enum Severity {
-///     Info,
-///     Fatal,
-/// }
-///
-/// let (sender, receiver) = channel::<Severity, 1024>(64);
-/// let record = Record::new_sized(Severity::Fatal, "my_host::plugin", "plugin log");
-/// sender.try_send_text(record, "out of memory").unwrap();
-/// let got = receiver.try_recv().unwrap();
-/// assert_eq!((got.severity(), got.text()), (Severity::Fatal, Some("out of memory")));
+/// let (sender, receiver) = channel(1);
+/// let first = Record::new(Level::INFO, "app", "first");
+/// let second = Record::new(Level::INFO, "app", "second");
+/// assert!(sender.try_send(first).is_ok());
+/// assert_eq!(sender.try_send(second), Err(TrySendError::Full(second)));
+/// assert_eq!(receiver.try_recv(), Ok(first));
 /// ```
 #[must_use]
 pub fn channel<S: Copy + Send, const TEXT: usize>(
@@ -173,13 +190,14 @@ pub fn channel<S: Copy + Send, const TEXT: usize>(
     )
 }
 
-/// The end of a [`channel`] threads log into. A clone sends into the same ring, and any number of
-/// threads may send through one `Sender` or its clones at once. It never allocates or locks, and
-/// never waits for room: a record it has no room for is counted in [`Lost::ring_full`] and given
-/// back.
+/// The end of a [`channel`] that threads send into.
 ///
-/// Dropping a sender may free the ring, so drop every one on the control side: in a debug build,
-/// dropping one inside a [`RealtimeScope`](tutti_rt_scope::RealtimeScope) panics.
+/// Any number of threads may send through one `Sender` or its clones at once. It never allocates or
+/// locks, and never waits for room: a record with no room is counted in [`Lost::ring_full`] and
+/// given back.
+///
+/// Dropping the last sender may free the ring. So drop every one on a thread that may free: in a
+/// debug build, dropping one inside a [`RealtimeScope`](tutti_rt_scope::RealtimeScope) panics.
 #[derive(Debug)]
 pub struct Sender<S = Level, const TEXT: usize = TEXT_CAPACITY> {
     shared: Arc<Senders<S, TEXT>>,
@@ -196,14 +214,27 @@ impl<S, const TEXT: usize> Clone for Sender<S, TEXT> {
 }
 
 impl<S: Copy, const TEXT: usize> Sender<S, TEXT> {
-    /// Sends `record` to the receiver.
+    /// Sends `record` to the receiver without waiting.
     ///
     /// # Errors
     ///
-    /// [`TrySendError::Full`] with the record when the ring has no room, counted in
-    /// [`Lost::ring_full`] when it is refused (a record sent again and refused again counts again),
-    /// and [`TrySendError::Disconnected`] with the record when the receiver is gone, which nothing
-    /// counts: no one is left to read a count.
+    /// - [`TrySendError::Full`] with the record, if the ring has no room. It is counted in
+    ///   [`Lost::ring_full`], again each time a resend is refused.
+    /// - [`TrySendError::Disconnected`] with the record, if the receiver is gone. Nothing counts it,
+    ///   since no one is left to read a count.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::mpsc::TrySendError;
+    /// use tutti_rt_log::{Level, Record, channel};
+    ///
+    /// let (sender, receiver) = channel(4);
+    /// let record = Record::new(Level::WARN, "app", "buffer late");
+    /// assert!(sender.try_send(record).is_ok());
+    /// drop(receiver);
+    /// assert_eq!(sender.try_send(record), Err(TrySendError::Disconnected(record)));
+    /// ```
     #[expect(
         clippy::result_large_err,
         reason = "the refused record comes back by value: boxing it would allocate on the audio thread"
@@ -221,15 +252,36 @@ impl<S: Copy, const TEXT: usize> Sender<S, TEXT> {
         })
     }
 
-    /// Sends `record` carrying all of `text`, or nothing: a text of more than `TEXT` bytes is
-    /// refused whole, never cut. For text whose length the caller does not choose, such as a
-    /// foreign callback's message.
+    /// Sends `record` with all of `text`, or nothing.
+    ///
+    /// A text of more than `TEXT` bytes is refused whole, never cut. Use it for text whose length you do
+    /// not choose, such as a foreign callback's message. To cut instead, use
+    /// [`Record::with_text`].
     ///
     /// # Errors
     ///
-    /// [`TrySendTextError::TooLong`] with the record as given when `text` does not fit, counted in
-    /// [`Lost::too_long`], and [`TrySendTextError::Send`] as [`try_send`](Self::try_send) errs,
-    /// with the record and its text.
+    /// - [`TrySendTextError::TooLong`] with the record as given, if `text` does not fit. It is counted
+    ///   in [`Lost::too_long`].
+    /// - [`TrySendTextError::Send`] with the record and its text, when [`try_send`](Self::try_send)
+    ///   would fail.
+    ///
+    /// # Examples
+    ///
+    /// Exactly `TEXT` bytes fit, and one more does not:
+    ///
+    /// ```
+    /// use tutti_rt_log::{Level, Record, TrySendTextError, channel};
+    ///
+    /// let (sender, receiver) = channel::<Level, 4>(8);
+    /// let record = Record::new_sized(Level::INFO, "app", "text");
+    /// assert!(sender.try_send_text(record, "four").is_ok());
+    /// assert!(matches!(
+    ///     sender.try_send_text(record, "five!"),
+    ///     Err(TrySendTextError::TooLong(_))
+    /// ));
+    /// assert_eq!(receiver.try_recv().unwrap().text(), Some("four"));
+    /// assert_eq!(receiver.lost().too_long, 1);
+    /// ```
     #[expect(
         clippy::result_large_err,
         reason = "the refused record comes back by value: boxing it would allocate on the audio thread"
@@ -247,9 +299,20 @@ impl<S: Copy, const TEXT: usize> Sender<S, TEXT> {
             .map_err(TrySendTextError::Send)
     }
 
-    /// Counts one text in [`Lost::too_long`] that the caller found longer than `TEXT` bytes and
-    /// so never had as a `str` to send: a C string scanned only so far, whose cut end need not be
-    /// UTF-8. Never allocates, locks or waits.
+    /// Adds one to [`Lost::too_long`] for a text you found too long yourself.
+    ///
+    /// Use it when you never had the text as a `str`, such as a C string that you scanned only so far,
+    /// whose cut end need not be UTF-8. It never allocates, locks or waits.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_log::{Level, channel};
+    ///
+    /// let (sender, receiver) = channel::<Level, 4>(8);
+    /// sender.count_too_long();
+    /// assert_eq!(receiver.lost().too_long, 1);
+    /// ```
     pub fn count_too_long(&self) {
         self.shared.ring.lost.add(Lost {
             too_long: 1,
@@ -257,7 +320,18 @@ impl<S: Copy, const TEXT: usize> Sender<S, TEXT> {
         });
     }
 
-    /// Whether the receiver is gone.
+    /// Returns `true` if the receiver is gone.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_log::{Level, channel};
+    ///
+    /// let (sender, receiver) = channel::<Level, 4>(8);
+    /// assert!(!sender.is_disconnected());
+    /// drop(receiver);
+    /// assert!(sender.is_disconnected());
+    /// ```
     #[must_use]
     pub fn is_disconnected(&self) -> bool {
         self.shared.receiver.is_closed()
@@ -265,16 +339,36 @@ impl<S: Copy, const TEXT: usize> Sender<S, TEXT> {
 }
 
 impl Sender {
-    /// Moves every record this thread has logged since its last flush into the ring, in the order
-    /// they were first logged, each with `source` and with `time` added to its own time
-    /// (saturating). A record the ring has no room for is counted in [`Lost::ring_full`], and the
-    /// records past [`BATCH_CAPACITY`](crate::BATCH_CAPACITY) in [`Lost::batch_full`]. Takes at most
-    /// `BATCH_CAPACITY` sends; the thread's records are taken whether or not the receiver is still
-    /// there to read them.
+    /// Moves this thread's records into the ring, naming who logged them and when.
     ///
-    /// Flush after every call whose records one source owns, on the thread that made the call:
-    /// records logged before are sent with this source. Only the records the macros and
-    /// [`log`](crate::log) hold are flushed, so this is on the sender of their type.
+    /// The records go in the order they were first logged, each with `source`, and with `time` added to
+    /// its own time (stopping at `u64::MAX`). A record the ring has no room for counts in
+    /// [`Lost::ring_full`], and calls past [`BATCH_CAPACITY`](crate::BATCH_CAPACITY) in
+    /// [`Lost::batch_full`]. It makes at most `BATCH_CAPACITY` sends, and empties the thread's records
+    /// even if the receiver is gone.
+    ///
+    /// Flush after every call whose records one source owns, on the thread that made the call: records
+    /// logged before are sent with this source. Only the records of the macros and [`log`](crate::log)
+    /// are flushed, so this method is on the sender of their type.
+    ///
+    /// # Examples
+    ///
+    /// One flush per block, at the block's first frame:
+    ///
+    /// ```
+    /// use tutti_rt_log::{LevelFilter, channel, set_max_level};
+    ///
+    /// let (sender, receiver) = channel(8);
+    /// set_max_level(LevelFilter::INFO);
+    /// tutti_rt_log::info!("a voice started");
+    /// sender.flush(1, 48_000); // source 1, one second in at 48 kHz
+    ///
+    /// let record = receiver.try_recv().unwrap();
+    /// assert_eq!((record.source(), record.time()), (1, 48_000));
+    ///
+    /// sender.flush(1, 48_480); // nothing new was logged
+    /// assert!(receiver.try_recv().is_err());
+    /// ```
     pub fn flush(&self, source: u64, time: u64) {
         let ring = &self.shared.ring;
         let mut ring_full = 0;
@@ -301,9 +395,9 @@ impl Sender {
 /// Why [`Sender::try_send_text`] sent nothing, with the record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrySendTextError<S = Level, const TEXT: usize = TEXT_CAPACITY> {
-    /// The text is longer than a record holds. The record is as it was given, without the text.
+    /// The text is longer than a record keeps. The record is as given, without the text.
     TooLong(Record<S, TEXT>),
-    /// The ring did not take the record, which carries the text.
+    /// The ring did not take the record, which has the text.
     Send(TrySendError<Record<S, TEXT>>),
 }
 
@@ -319,8 +413,9 @@ impl<S, const TEXT: usize> fmt::Display for TrySendTextError<S, TEXT> {
 
 impl<S: fmt::Debug, const TEXT: usize> std::error::Error for TrySendTextError<S, TEXT> {}
 
-/// The end of a [`channel`] the control side reads. Records of one thread come in the order it
-/// sent them.
+/// The end of a [`channel`] that reads records.
+///
+/// Records of one thread come in the order that thread sent them.
 #[derive(Debug)]
 pub struct Receiver<S = Level, const TEXT: usize = TEXT_CAPACITY> {
     ring: Arc<Ring<S, TEXT>>,
@@ -330,12 +425,26 @@ pub struct Receiver<S = Level, const TEXT: usize = TEXT_CAPACITY> {
 }
 
 impl<S: Copy, const TEXT: usize> Receiver<S, TEXT> {
-    /// The oldest record, if there is one.
+    /// Returns the oldest record, without waiting.
     ///
     /// # Errors
     ///
-    /// [`TryRecvError::Empty`] when the ring holds no record, and [`TryRecvError::Disconnected`]
-    /// when it holds none and every sender is gone, so none will come.
+    /// - [`TryRecvError::Empty`] if the ring has no record.
+    /// - [`TryRecvError::Disconnected`] if it has none and every sender is gone, so none will come.
+    ///
+    /// # Examples
+    ///
+    /// An empty ring, then a ring whose senders are gone:
+    ///
+    /// ```
+    /// use std::sync::mpsc::TryRecvError;
+    /// use tutti_rt_log::{Level, channel};
+    ///
+    /// let (sender, receiver) = channel::<Level, 4>(8);
+    /// assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
+    /// drop(sender);
+    /// assert_eq!(receiver.try_recv(), Err(TryRecvError::Disconnected));
+    /// ```
     pub fn try_recv(&self) -> Result<Record<S, TEXT>, TryRecvError> {
         if let Some(record) = self.ring.pop() {
             return Ok(record);
@@ -348,21 +457,46 @@ impl<S: Copy, const TEXT: usize> Receiver<S, TEXT> {
         self.ring.pop().ok_or(TryRecvError::Disconnected)
     }
 
-    /// An iterator over the records the ring holds, oldest first. It ends when the ring is
-    /// empty, whether or not the senders are gone: [`try_recv`](Self::try_recv) tells the two
-    /// apart.
+    /// Returns an iterator over the records in the ring, oldest first.
+    ///
+    /// It ends when the ring is empty, whether or not the senders are gone; [`try_recv`](Self::try_recv)
+    /// tells the two apart.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_log::{Level, Record, channel};
+    ///
+    /// let (sender, receiver) = channel(8);
+    /// for message in ["one", "two"] {
+    ///     sender.try_send(Record::new(Level::INFO, "app", message)).unwrap();
+    /// }
+    /// let messages: Vec<_> = receiver.try_iter().map(|r| r.message()).collect();
+    /// assert_eq!(messages, ["one", "two"]);
+    /// ```
     pub fn try_iter(&self) -> TryIter<'_, S, TEXT> {
         TryIter { receiver: self }
     }
 
-    /// The records the log could not carry, so far.
+    /// Returns the counts of what was lost so far. Reading does not reset them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_log::{Level, Record, channel};
+    ///
+    /// let (sender, receiver) = channel(0); // no room at all
+    /// assert!(sender.try_send(Record::new(Level::INFO, "app", "lost")).is_err());
+    /// assert_eq!(receiver.lost().ring_full, 1);
+    /// assert_eq!(receiver.lost().ring_full, 1);
+    /// ```
     #[must_use]
     pub fn lost(&self) -> Lost {
         self.ring.lost.get()
     }
 }
 
-/// The iterator of [`Receiver::try_iter`].
+/// The iterator that [`Receiver::try_iter`] returns.
 #[derive(Debug)]
 pub struct TryIter<'a, S = Level, const TEXT: usize = TEXT_CAPACITY> {
     receiver: &'a Receiver<S, TEXT>,
