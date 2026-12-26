@@ -54,7 +54,8 @@
 //!   [`Gauge`].
 //! - A total that only grows, written by one thread: [`counter()`], giving a [`CounterWriter`] and
 //!   a [`Counter`].
-//! - A total that several threads add to: [`SharedCounter`].
+//! - A total that several threads add to: [`shared_counter()`], giving a [`SharedCounterWriter`]
+//!   and a [`SharedCounter`].
 //!
 //! A gauge replaces and a counter adds:
 //!
@@ -132,7 +133,7 @@ mod sync;
 pub use bytemuck;
 pub use bytemuck::NoUninit;
 pub use count::{Count, Words};
-pub use shared_counter::SharedCounter;
+pub use shared_counter::{SharedCounter, SharedCounterWriter, shared_counter};
 
 use alloc::boxed::Box;
 use atomic::Atomic;
@@ -167,7 +168,7 @@ use tutti_rt_scope::ControlDrop;
 ///
 /// ```compile_fail,E0080
 /// use tutti_rt_metrics::Count;
-/// use tutti_rt_metrics::SharedCounter;
+/// use tutti_rt_metrics::shared_counter;
 ///
 /// #[derive(Clone, Copy)]
 /// struct ZeroCount;
@@ -182,10 +183,26 @@ use tutti_rt_scope::ControlDrop;
 ///     }
 /// }
 ///
-/// let _ = SharedCounter::<ZeroCount>::new();
+/// let _ = shared_counter::<ZeroCount>();
 /// ```
 #[cfg(doctest)]
 struct NoTotals;
+
+/// How much each total of `now` is past `seen`, which becomes `now`.
+#[inline]
+fn since<U: Count>(now: U, seen: &mut U) -> U {
+    let now = now.to_words();
+    let mut since = now;
+    for (d, s) in since
+        .as_mut_slice()
+        .iter_mut()
+        .zip(seen.to_words().as_slice())
+    {
+        *d = d.saturating_sub(*s);
+    }
+    *seen = U::from_words(now);
+    U::from_words(since)
+}
 
 /// The flag that says the writer is gone, in both kinds of cell.
 #[derive(Debug)]
@@ -563,17 +580,7 @@ impl<U: Count> Counter<U> {
     /// ```
     #[inline]
     pub fn take_since(&self, seen: &mut U) -> U {
-        let now = self.get().to_words();
-        let mut since = now;
-        for (d, s) in since
-            .as_mut_slice()
-            .iter_mut()
-            .zip(seen.to_words().as_slice())
-        {
-            *d = d.saturating_sub(*s);
-        }
-        *seen = U::from_words(now);
-        U::from_words(since)
+        since(self.get(), seen)
     }
 
     /// Returns `true` if there is no writer, so the total is final until a

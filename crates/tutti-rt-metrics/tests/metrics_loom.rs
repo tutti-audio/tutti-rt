@@ -1,4 +1,4 @@
-//! A `loom` model of [`Gauge`], [`Counter`] and [`SharedCounter`]: the shipped code, whose
+//! A `loom` model of [`Gauge`], [`Counter`] and [`shared_counter()`]: the shipped code, whose
 //! atomics are loom's under the loom cfg (see the crate's `sync` module).
 //!
 //! ```text
@@ -23,7 +23,7 @@
 #![cfg(loom)]
 
 use loom::thread;
-use tutti_rt_metrics::{Count, NoUninit, SharedCounter, counter, gauge};
+use tutti_rt_metrics::{Count, NoUninit, counter, gauge, shared_counter};
 
 /// Two halves of one word: a torn read would pair halves of two stores.
 #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
@@ -215,8 +215,8 @@ fn of_two_concurrent_reopens_exactly_one_wins() {
 #[test]
 fn a_two_writer_shared_counter_never_goes_back_and_is_exact_once_joined() {
     loom::model(|| {
-        let total = SharedCounter::<u64>::new();
-        let (a, b) = (total.clone(), total.clone());
+        let (writer, total) = shared_counter::<u64>();
+        let (a, b) = (writer.clone(), writer);
         let observer = {
             let total = total.clone();
             thread::spawn(move || {
@@ -238,8 +238,8 @@ fn a_two_writer_shared_counter_never_goes_back_and_is_exact_once_joined() {
 #[test]
 fn a_two_word_shared_counter_reads_prefix_totals_and_is_exact_once_joined() {
     loom::model(|| {
-        let total = SharedCounter::<Two>::new();
-        let (a, b) = (total.clone(), total.clone());
+        let (writer, total) = shared_counter::<Two>();
+        let (a, b) = (writer.clone(), writer);
         let observer = {
             let total = total.clone();
             thread::spawn(move || {

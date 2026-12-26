@@ -11,11 +11,11 @@
 //! A panic is caught and counted, and the callback can run again:
 //!
 //! ```
-//! use tutti_rt_panic::tutti_rt_metrics::SharedCounter;
+//! use tutti_rt_panic::tutti_rt_metrics::shared_counter;
 //! use tutti_rt_panic::PanicCounter;
 //!
-//! let panics = SharedCounter::<u64>::new();
-//! let guard = PanicCounter::new(panics.clone());
+//! let (writer, panics) = shared_counter::<u64>();
+//! let guard = PanicCounter::new(writer);
 //! assert_eq!(guard.run(|| 7).ok(), Some(7));
 //!
 //! let payload = guard.run(|| -> i32 { panic!("a plugin callback went wrong") }).unwrap_err();
@@ -94,7 +94,8 @@
 //! `std::panic::set_hook` replaces it, so call it last, or wrap it. A site's message is cut to
 //! [`PanicSite::MESSAGE_CAPACITY`] bytes.
 //!
-//! [`tutti_rt_metrics`] is re-exported for the [`SharedCounter`] that a [`PanicCounter`] counts in.
+//! [`tutti_rt_metrics`] is re-exported for the [`SharedCounterWriter`] that a [`PanicCounter`] counts
+//! with.
 //!
 //! The crate needs `std` and native 64-bit atomics, and does not build without them. It has no
 //! `unsafe` code.
@@ -120,11 +121,11 @@ use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tutti_rt_metrics::Count;
-use tutti_rt_metrics::SharedCounter;
+use tutti_rt_metrics::SharedCounterWriter;
 use tutti_rt_scope::ControlDrop;
 
 pub use payload_bin::PayloadBin;
-/// Its `SharedCounter` and `Count` are what a [`PanicCounter`] counts in.
+/// Its `shared_counter` and `Count` are what a [`PanicCounter`] counts with.
 pub use tutti_rt_metrics;
 
 thread_local! {
@@ -320,13 +321,13 @@ pub fn catch<R>(body: impl FnOnce() -> R) -> Result<R, Payload> {
 /// A guard for a callback that may be called again after a panic: it counts each one.
 ///
 /// `C` is a [`Count`] with one total, such as `u64`. Each caught panic adds one to the
-/// [`SharedCounter`]. Clones share the count. For a callback that must stop after one panic, use a
-/// [`Fuse`].
+/// [`SharedCounterWriter`]'s total. Clones share the count. For a callback that must stop after one
+/// panic, use a [`Fuse`].
 ///
 /// The panic hook runs before the guard sees the panic, and the default one writes to standard
 /// error.
 pub struct PanicCounter<C: Count<Words = [u64; 1]>> {
-    panics: SharedCounter<C>,
+    panics: SharedCounterWriter<C>,
 }
 
 impl<C: Count<Words = [u64; 1]>> Clone for PanicCounter<C> {
@@ -348,19 +349,21 @@ impl<C: Count<Words = [u64; 1]>> std::fmt::Debug for PanicCounter<C> {
 impl<C: Count<Words = [u64; 1]>> PanicCounter<C> {
     /// Creates a guard that counts into `panics`.
     ///
+    /// Keep the reader that came with it to read the count.
+    ///
     /// # Examples
     ///
     /// ```
-    /// use tutti_rt_metrics::SharedCounter;
+    /// use tutti_rt_metrics::shared_counter;
     /// use tutti_rt_panic::PanicCounter;
     ///
-    /// let panics = SharedCounter::<u64>::new();
-    /// let guard = PanicCounter::new(panics.clone());
+    /// let (writer, panics) = shared_counter::<u64>();
+    /// let guard = PanicCounter::new(writer);
     /// assert!(guard.run(|| 1).is_ok());
     /// assert_eq!(panics.get(), 0); // nothing panicked
     /// ```
     #[must_use]
-    pub fn new(panics: SharedCounter<C>) -> Self {
+    pub fn new(panics: SharedCounterWriter<C>) -> Self {
         Self { panics }
     }
 
@@ -374,11 +377,11 @@ impl<C: Count<Words = [u64; 1]>> PanicCounter<C> {
     /// # Examples
     ///
     /// ```
-    /// use tutti_rt_metrics::SharedCounter;
+    /// use tutti_rt_metrics::shared_counter;
     /// use tutti_rt_panic::PanicCounter;
     ///
-    /// let panics = SharedCounter::<u64>::new();
-    /// let guard = PanicCounter::new(panics.clone());
+    /// let (writer, panics) = shared_counter::<u64>();
+    /// let guard = PanicCounter::new(writer);
     /// assert_eq!(guard.run(|| 5).ok(), Some(5));
     /// let payload = guard.run(|| -> i32 { panic!("callback failed") }).unwrap_err();
     /// assert_eq!(payload.message(), "callback failed");

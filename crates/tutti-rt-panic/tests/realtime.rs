@@ -5,7 +5,7 @@
 #![cfg(not(loom))]
 
 use tutti_rt_metrics::Count;
-use tutti_rt_metrics::SharedCounter;
+use tutti_rt_metrics::shared_counter;
 use tutti_rt_panic::{Fuse, Fused, PanicCounter};
 use tutti_rt_scope::RealtimeScope;
 
@@ -27,8 +27,8 @@ impl Count for Panics {
 /// nothing.
 #[test]
 fn a_returning_body_runs_inside_a_scope() {
-    let panics = SharedCounter::<Panics>::new();
-    let guard = PanicCounter::new(panics.clone());
+    let (writer, panics) = shared_counter::<Panics>();
+    let guard = PanicCounter::new(writer);
     let fuse = Fuse::new();
     {
         let _block = RealtimeScope::enter();

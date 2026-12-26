@@ -1,7 +1,7 @@
 use super::*;
 use std::panic::AssertUnwindSafe;
 use tutti_rt_metrics::Count;
-use tutti_rt_metrics::SharedCounter;
+use tutti_rt_metrics::shared_counter;
 
 /// A count of calls, as an owner would name one.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,8 +47,8 @@ fn only_a_body_that_returned_is_ran() {
 /// does not unwind out of `run`, and the message reads back.
 #[test]
 fn a_panicking_body_returns_its_payload_and_counts_one() {
-    let panics = SharedCounter::<Calls>::new();
-    let guard = PanicCounter::new(panics.clone());
+    let (writer, panics) = shared_counter::<Calls>();
+    let guard = PanicCounter::new(writer);
     let payload = guard
         .run(|| -> i32 { panic!("a callback body") })
         .unwrap_err();
@@ -60,8 +60,8 @@ fn a_panicking_body_returns_its_payload_and_counts_one() {
 /// again after a contained panic.
 #[test]
 fn a_returning_body_keeps_its_value_and_counts_nothing() {
-    let panics = SharedCounter::<Calls>::new();
-    let guard = PanicCounter::new(panics.clone());
+    let (writer, panics) = shared_counter::<Calls>();
+    let guard = PanicCounter::new(writer);
     assert_eq!(guard.run(|| 41 + 1).ok(), Some(42));
     assert_eq!(panics.get(), Calls::new(0));
     drop(guard.run(|| panic!("once")).unwrap_err());
@@ -73,8 +73,8 @@ fn a_returning_body_keeps_its_value_and_counts_nothing() {
 /// keeps it.
 #[test]
 fn the_shared_counter_counts_once_per_panic() {
-    let panics = SharedCounter::<Calls>::new();
-    let guard = PanicCounter::new(panics.clone());
+    let (writer, panics) = shared_counter::<Calls>();
+    let guard = PanicCounter::new(writer);
     let kept = guard.run(|| panic!("first")).unwrap_err();
     assert_eq!(panics.get(), Calls::new(1));
     drop(guard.run(|| panic!("second")).unwrap_err());
@@ -171,7 +171,7 @@ fn a_payload_whose_drop_panics_is_dropped_without_unwinding() {
             std::panic::panic_any(Aftermath);
         }
     }
-    let guard = PanicCounter::new(SharedCounter::<Calls>::new());
+    let guard = PanicCounter::new(shared_counter::<Calls>().0);
     let payload = guard
         .run(|| -> i32 { std::panic::panic_any(Bomb) })
         .unwrap_err();
@@ -205,7 +205,7 @@ fn a_payload_whose_drop_panics_is_dropped_without_unwinding() {
 fn the_guards_leave_the_free_to_the_caller() {
     use std::sync::Arc;
     let marker = Arc::new(());
-    let guard = PanicCounter::new(SharedCounter::<Calls>::new());
+    let guard = PanicCounter::new(shared_counter::<Calls>().0);
     let sent = Arc::clone(&marker);
     let payload = guard
         .run(move || -> i32 { std::panic::panic_any(sent) })
@@ -226,7 +226,7 @@ fn dropping_a_payload_inside_a_block_panics_in_a_debug_build() {
     use std::sync::Arc;
     let marker = Arc::new(());
     let sent = Arc::clone(&marker);
-    let payload = PanicCounter::new(SharedCounter::<Calls>::new())
+    let payload = PanicCounter::new(shared_counter::<Calls>().0)
         .run(move || -> i32 { std::panic::panic_any(sent) })
         .unwrap_err();
     let dropped = {
@@ -244,7 +244,7 @@ fn dropping_a_payload_inside_a_block_panics_in_a_debug_build() {
 /// **A message is the payload text or names a non-string.**
 #[test]
 fn a_message_is_the_payload_text_or_names_a_non_string() {
-    let guard = PanicCounter::new(SharedCounter::<Calls>::new());
+    let guard = PanicCounter::new(shared_counter::<Calls>().0);
     let literal = guard.run(|| -> () { panic!("static text") }).unwrap_err();
     let owned = guard
         .run(|| -> () { panic!("{} text", "owned") })

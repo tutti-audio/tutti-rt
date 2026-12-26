@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use super::{Count, Counter, CounterWriter, Gauge, GaugeWriter, SharedCounter, counter, gauge};
+use super::{Count, Counter, CounterWriter, Gauge, GaugeWriter, counter, gauge, shared_counter};
 use crate::NoUninit;
 
 /// A count of dropped events, as an owner would name one.
@@ -285,10 +285,10 @@ fn a_reader_of_a_two_total_counter_never_sees_a_total_go_back() {
 
 #[test]
 fn two_shared_counter_writers_add_to_one_exact_total() {
-    let total = SharedCounter::<u64>::new();
+    let (first, total) = shared_counter::<u64>();
     let handles: Vec<_> = (0..2)
         .map(|_| {
-            let writer = total.clone();
+            let writer = first.clone();
             std::thread::spawn(move || {
                 for _ in 0..50_000 {
                     writer.add(1);
@@ -304,8 +304,7 @@ fn two_shared_counter_writers_add_to_one_exact_total() {
 
 #[test]
 fn a_shared_counter_adds_each_total_of_a_two_total_count() {
-    let total = SharedCounter::<Two>::new();
-    let a = total.clone();
+    let (a, total) = shared_counter::<Two>();
     let b = a.clone();
     a.add(Two { lost: 1, late: 10 });
     b.add(Two { lost: 2, late: 0 });
@@ -314,8 +313,8 @@ fn a_shared_counter_adds_each_total_of_a_two_total_count() {
 
 #[test]
 fn a_shared_counter_reader_never_sees_a_total_go_back() {
-    let total = SharedCounter::<Two>::new();
-    let writers = [total.clone(), total.clone()];
+    let (writer, total) = shared_counter::<Two>();
+    let writers = [writer.clone(), writer];
     let reader = std::thread::spawn({
         let total = total.clone();
         move || {
@@ -344,33 +343,66 @@ fn a_shared_counter_reader_never_sees_a_total_go_back() {
 
 #[test]
 fn a_shared_counter_outlives_every_clone_but_one_and_keeps_its_total() {
-    let total = SharedCounter::<u64>::new();
-    let first = total.clone();
+    let (writer, total) = shared_counter::<u64>();
+    let first = writer.clone();
     first.add(2);
     drop(first);
-    total.clone().add(3);
+    writer.clone().add(3);
     assert_eq!(total.get(), 5);
 }
 
 #[test]
 fn a_shared_counter_clone_reads_and_adds_to_the_same_cell() {
-    let lost = SharedCounter::<u64>::new();
-    lost.add(4);
+    let (writer, lost) = shared_counter::<u64>();
+    writer.add(4);
     let report = lost.clone();
-    lost.add(3);
+    writer.clone().add(3);
     assert_eq!(lost.get(), 7);
     assert_eq!(report.get(), 7, "a clone reads the same cell");
+    assert_eq!(writer.reader().get(), 7, "the writer's reader reads it too");
+}
+
+#[test]
+fn a_shared_counter_reader_keeps_what_writers_on_two_threads_added() {
+    let (writer, total) = shared_counter::<u64>();
+    let threads = [writer.clone(), writer]
+        .into_iter()
+        .zip([2, 3])
+        .map(|(writer, by)| std::thread::spawn(move || writer.add(by)))
+        .collect::<Vec<_>>();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    // Both writers are gone with their threads.
+    assert_eq!(total.get(), 5);
+}
+
+#[test]
+fn a_shared_counter_reader_takes_each_total_grown_since_its_own_last_call() {
+    let (writer, total) = shared_counter::<Two>();
+    let mut seen = Two { lost: 0, late: 0 };
+    writer.add(Two { lost: 2, late: 7 });
+    assert_eq!(total.take_since(&mut seen), Two { lost: 2, late: 7 });
+    writer.add(Two { lost: 3, late: 0 });
+    assert_eq!(total.take_since(&mut seen), Two { lost: 3, late: 0 });
+    assert_eq!(total.take_since(&mut seen), Two { lost: 0, late: 0 });
+    assert_eq!(total.get(), Two { lost: 5, late: 7 }, "the total is reset");
+
+    // A `seen` ahead of the total, such as another counter's, gives 0 rather than wrapping.
+    let mut ahead = Two { lost: 9, late: 1 };
+    assert_eq!(total.take_since(&mut ahead), Two { lost: 0, late: 6 });
+    assert_eq!(ahead, Two { lost: 5, late: 7 });
 }
 
 #[test]
 fn a_shared_counter_saturates_each_word_without_carrying_into_the_next() {
-    let total = SharedCounter::<Two>::new();
-    total.add(Two {
+    let (writer, total) = shared_counter::<Two>();
+    writer.add(Two {
         lost: u64::MAX - 1,
         late: 4,
     });
-    total.add(Two { lost: 5, late: 1 });
-    total.add(Two { lost: 1, late: 1 });
+    writer.add(Two { lost: 5, late: 1 });
+    writer.add(Two { lost: 1, late: 1 });
     assert_eq!(
         total.get(),
         Two {

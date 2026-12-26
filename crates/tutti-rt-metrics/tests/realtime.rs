@@ -5,7 +5,7 @@
 // The writers' scope check, and `tutti_rt_scope` with it, comes with `std`.
 #![cfg(all(feature = "std", not(loom)))]
 
-use tutti_rt_metrics::{NoUninit, SharedCounter, counter, gauge};
+use tutti_rt_metrics::{NoUninit, counter, gauge, shared_counter};
 use tutti_rt_scope::RealtimeScope;
 
 #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
@@ -21,13 +21,13 @@ enum Level {
 fn a_gauge_counter_and_shared_counter_write_inside_a_scope() {
     let (mut level, reading) = gauge(Level::Quiet);
     let (mut lost, total) = counter::<u64>();
-    let dropped = SharedCounter::<u64>::new();
+    let (drops, dropped) = shared_counter::<u64>();
     {
         let _block = RealtimeScope::enter();
         level.set(Level::Loud);
         lost.add(2);
         lost.add(3);
-        dropped.add(4);
+        drops.add(4);
         assert_eq!(dropped.get(), 4);
     }
     assert_eq!(reading.get(), Level::Loud);

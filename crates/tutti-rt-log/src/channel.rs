@@ -9,7 +9,7 @@ use crossbeam_queue::ArrayQueue;
 use std::sync::Arc;
 use std::sync::mpsc::{TryRecvError, TrySendError};
 use tracing_core::Level;
-use tutti_rt_metrics::{Count, Gauge, GaugeWriter, SharedCounter, gauge};
+use tutti_rt_metrics::{Count, Gauge, GaugeWriter, SharedCounterWriter, gauge, shared_counter};
 use tutti_rt_scope::ControlDrop;
 
 /// How many records the ring and the threads could not keep, counted since the channel was made.
@@ -106,7 +106,7 @@ impl Count for Lost {
 struct Ring<S, const TEXT: usize> {
     /// `None` for a ring of no records, which `ArrayQueue` cannot be.
     queue: Option<ArrayQueue<Record<S, TEXT>>>,
-    lost: SharedCounter<Lost>,
+    lost: SharedCounterWriter<Lost>,
 }
 
 impl<S, const TEXT: usize> Ring<S, TEXT> {
@@ -169,7 +169,7 @@ pub fn channel<S: Copy + Send, const TEXT: usize>(
 ) -> (Sender<S, TEXT>, Receiver<S, TEXT>) {
     let ring = Arc::new(Ring {
         queue: (capacity > 0).then(|| ArrayQueue::new(capacity)),
-        lost: SharedCounter::new(),
+        lost: shared_counter().0,
     });
     let (senders_open, senders) = gauge(0u8);
     let (receiver_open, receiver) = gauge(0u8);
@@ -492,7 +492,7 @@ impl<S: Copy, const TEXT: usize> Receiver<S, TEXT> {
     /// ```
     #[must_use]
     pub fn lost(&self) -> Lost {
-        self.ring.lost.get()
+        self.ring.lost.reader().get()
     }
 }
 

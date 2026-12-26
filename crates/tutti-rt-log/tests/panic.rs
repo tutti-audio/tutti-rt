@@ -3,13 +3,13 @@
 #![cfg(not(loom))]
 
 use tutti_rt_log::{Level, Record};
-use tutti_rt_metrics::SharedCounter;
+use tutti_rt_metrics::shared_counter;
 use tutti_rt_panic::{PanicCounter, install_hook};
 
 #[test]
 fn a_caught_panic_becomes_an_error_record_at_its_location_with_its_message() {
     install_hook();
-    let guard = PanicCounter::new(SharedCounter::<u64>::new());
+    let guard = PanicCounter::new(shared_counter::<u64>().0);
     let line = line!() + 1;
     let payload = guard.run(|| -> () { panic!("a node failed") }).unwrap_err();
     let site = payload.site().expect("the hook is installed");

@@ -10,7 +10,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use tutti_rt_metrics::SharedCounter;
+use tutti_rt_metrics::shared_counter;
 use tutti_rt_panic::{Fuse, Fused, PanicCounter, PayloadBin, catch, install_hook};
 use tutti_rt_scope::{RealtimeScope, permit};
 
@@ -69,7 +69,7 @@ fn inside_a_scope<R>(call: impl FnOnce() -> R) -> (R, usize, usize) {
 #[test]
 fn a_guarded_panic_in_a_scope_leaves_the_payload_allocated_until_it_is_dropped() {
     install_hook();
-    let guard = PanicCounter::new(SharedCounter::<u64>::new());
+    let guard = PanicCounter::new(shared_counter::<u64>().0);
     let fuse = Fuse::new();
 
     // A first panic and a first thread-local use may allocate once; measure the second.
@@ -106,7 +106,7 @@ fn a_guarded_panic_in_a_scope_leaves_the_payload_allocated_until_it_is_dropped()
 #[test]
 fn dropping_the_payload_inside_a_scope_is_the_only_free_of_its_box() {
     install_hook();
-    let guard = PanicCounter::new(SharedCounter::<u64>::new());
+    let guard = PanicCounter::new(shared_counter::<u64>().0);
     let _ = guard.run(|| -> () { panic!("warm up") });
     let payload = guard.run(|| -> () { panic!("literal") }).unwrap_err();
 

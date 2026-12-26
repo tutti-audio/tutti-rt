@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::sync::Once;
 
-use tutti_rt_metrics::SharedCounter;
+use tutti_rt_metrics::shared_counter;
 use tutti_rt_panic::{Fuse, Fused, PanicCounter, PanicSite, catch, install_hook};
 
 thread_local! {
@@ -29,7 +29,7 @@ fn setup() {
 }
 
 fn guard() -> PanicCounter<u64> {
-    PanicCounter::new(SharedCounter::<u64>::new())
+    PanicCounter::new(shared_counter::<u64>().0)
 }
 
 /// A guarded panic does not reach the previous hook, and an unguarded one reaches it once.
