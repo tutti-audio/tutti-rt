@@ -268,7 +268,7 @@ impl Shared {
     /// The pass at shutdown: take the waker of every live notifier, waking a raised
     /// notifier's and dropping an unraised one's unwoken, so no stored waker
     /// outlives the set. Call it after `shut` is set; the fence pairs with a
-    /// wait poll's (see "Shutdown" in the crate docs' implementation notes). Wakes and drops
+    /// wait poll's (see "Shutdown" at the top of the file). Wakes and drops
     /// outside every lock.
     fn last_pass(&self) {
         fence(Ordering::SeqCst);
@@ -612,7 +612,7 @@ impl Listener {
         std::future::poll_fn(|cx| self.poll_raised(cx))
     }
 
-    /// The wait poll of the protocol in the crate docs.
+    /// The wait poll of the protocol at the top of the file.
     fn poll_raised(&self, cx: &mut Context<'_>) -> Poll<()> {
         let state = &*self.state;
         if state.raised.swap(false, Ordering::Acquire) {
