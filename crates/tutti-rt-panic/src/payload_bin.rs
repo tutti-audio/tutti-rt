@@ -4,12 +4,10 @@ use tutti_rt_lock::Mutex;
 
 use crate::Payload;
 
-/// Keeps the payloads of panics caught where nothing may be freed, until another
-/// thread frees them.
+/// A place to keep panic payloads until a thread that may free memory drops them.
 ///
-/// The thread that caught the panic, such as the audio thread, calls
-/// [`put`](Self::put); a thread that may free calls [`clear`](Self::clear) now and
-/// then. A `put` never waits, allocates or frees.
+/// The thread that caught the panic, such as the audio thread, calls [`put`](Self::put). A thread
+/// that may free calls [`clear`](Self::clear) now and then. A `put` never waits, allocates or frees.
 ///
 /// # Examples
 ///
@@ -19,12 +17,12 @@ use crate::Payload;
 ///
 /// let bin = PayloadBin::new();
 /// {
-///     let _block = RealtimeScope::enter();
+///     let _block = RealtimeScope::enter(); // the audio callback
 ///     if let Err(payload) = catch(|| panic!("a callback went wrong")) {
 ///         bin.put(payload);
 ///     }
 /// }
-/// // Later, on a thread that may free:
+/// // Later, on a thread that may free.
 /// bin.clear();
 /// ```
 #[derive(Debug)]
@@ -44,8 +42,23 @@ impl PayloadBin {
         }
     }
 
-    /// Keeps `payload` until the next [`clear`](Self::clear). A payload that finds
-    /// no room is leaked, because this thread may not free it.
+    /// Keeps `payload` until the next [`clear`](Self::clear).
+    ///
+    /// A payload that finds no room is leaked, because this thread may not free it.
+    ///
+    /// # Examples
+    ///
+    /// A fifth payload has no place, and is leaked:
+    ///
+    /// ```
+    /// use tutti_rt_panic::{PayloadBin, catch};
+    ///
+    /// let bin = PayloadBin::new();
+    /// for _ in 0..PayloadBin::CAPACITY + 1 {
+    ///     bin.put(catch(|| panic!("boom")).unwrap_err());
+    /// }
+    /// bin.clear(); // frees four
+    /// ```
     pub fn put(&self, payload: Payload) {
         for slot in &self.slots {
             if let Some(mut slot) = slot.try_lock()
@@ -58,7 +71,8 @@ impl PayloadBin {
         mem::forget(payload);
     }
 
-    /// Frees every payload in the bin. Call it on a thread that may free.
+    /// Frees every payload in the bin. Call it on a thread that may free. See [`PayloadBin`] for an
+    /// example.
     ///
     /// # Panics
     ///
