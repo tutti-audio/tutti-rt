@@ -73,7 +73,8 @@
 //! - Rust allocates the payload's box and the unwinder its exception object: two allocations even
 //!   for a literal message. The exception object is freed when the guard catches. Only dropping the
 //!   [`Payload`] frees the box.
-//! - A formatted message (`panic!("{x}")`) is built into a `String` before the hook runs.
+//! - A formatted message (`panic!("{x}")`) is built into a `String` before the hook runs; a
+//!   literal message costs nothing extra.
 //! - The panic hook runs before the guard sees the panic. The default one prints to standard error
 //!   and may capture a backtrace.
 //! - The unwinder's table lookup may take a lock. With glibc 2.35 and libgcc 12, or later, it uses

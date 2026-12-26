@@ -497,7 +497,7 @@ impl<U: Count> Clone for Counter<U> {
 }
 
 impl<U: Count> Counter<U> {
-    /// Returns the total so far. It does not allocate, lock or wait.
+    /// Returns the total so far. It does not allocate, lock or wait: it is one load per word.
     ///
     /// No total is ever less than an earlier `get` returned.
     ///

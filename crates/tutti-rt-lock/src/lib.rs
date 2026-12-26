@@ -4,7 +4,7 @@
 //! lock that another thread has, the buffer can be late and you hear a click.
 //!
 //! These are std's locks with two changes. In a debug build, every call that can wait panics inside
-//! a [`RealtimeScope`], which marks the audio callback. And a poisoned lock is recovered, so no call
+//! a [`RealtimeScope`] (which marks the audio callback), and the message names the call. And a poisoned lock is recovered, so no call
 //! returns a poison error.
 //!
 //! # Examples

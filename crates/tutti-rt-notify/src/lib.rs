@@ -93,7 +93,7 @@
 //! **tick pass**: for each notifier with `raised` set and a waker stored, take the waker and wake
 //! it. A pass never clears `raised`; only the waiting side does. The tick thread parks until the set
 //! is shut or some notifier is raised and has a stored waker. So a raised notifier with nobody
-//! waiting does not make it spin.
+//! waiting does not make it spin, and a pass that took a waker leaves nothing pending.
 //!
 //! **wait poll** (control side):
 //!
