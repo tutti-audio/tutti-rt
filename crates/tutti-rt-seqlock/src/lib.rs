@@ -39,10 +39,10 @@
 //! # Which type should you use?
 //!
 //! - One value, read by any number of threads: [`SeqLockWriter`] and [`SeqLockReader`].
-//! - An array of values, read by one thread that wants only what changed: [`seq_slots`].
+//! - An array of values, read by one thread that wants only what changed: [`seq_slots()`].
 //! - A block of memory you lay out yourself, such as memory shared between processes: [`SeqCount`].
 //!
-//! [`seq_slots`] can also make old values stale, with an [`Epoch`], and say how far its reader has
+//! [`seq_slots()`] can also make old values stale, with an [`Epoch`], and say how far its reader has
 //! got, with a [`Generation`]. Both are 32-bit values that a `tutti_rt_metrics::Gauge` can carry to
 //! any thread.
 //!

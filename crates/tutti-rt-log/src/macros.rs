@@ -12,7 +12,7 @@
 /// not in `cargo check`.
 ///
 /// The level is evaluated once, and nothing else is when it is above this thread's
-/// [maximum](crate::max_level). It never allocates, locks or waits. In a module that also imports
+/// [maximum](crate::max_level()). It never allocates, locks or waits. In a module that also imports
 /// `log` or `tracing`, call the macros by path (`tutti_rt_log::warn!`).
 ///
 /// # Examples

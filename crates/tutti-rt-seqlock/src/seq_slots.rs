@@ -169,7 +169,7 @@ impl Epoch {
 ///
 /// Use it for many settings or readings where only the current value matters. After this call,
 /// neither side allocates, locks or waits, so either can be on the audio thread. `T` must be
-/// [`Pod`](crate::Pod): plain data with no padding and any bit pattern valid.
+/// [`Pod`]: plain data with no padding and any bit pattern valid.
 ///
 /// # Examples
 ///

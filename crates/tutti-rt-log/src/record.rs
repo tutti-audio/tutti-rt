@@ -229,7 +229,7 @@ impl<S: Copy> Record<S> {
 impl<S: Copy, const TEXT: usize> Record<S, TEXT> {
     /// Creates a record as [`new`](Record::new) does, with room for `TEXT` bytes of text.
     ///
-    /// The type says how much, such as the record type of the [`channel`](crate::channel) it goes
+    /// The type says how much, such as the record type of the [`channel`](crate::channel()) it goes
     /// into. More than 65535 does not compile.
     ///
     /// # Examples
