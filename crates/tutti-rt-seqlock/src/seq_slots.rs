@@ -431,9 +431,16 @@ impl<T: Pod> SeqSlotsReader<T> {
     /// reader.drain(|_, value, epoch| got = Some((value, epoch.get())));
     /// assert_eq!(got, Some((4, 0)));
     /// ```
+    ///
+    /// # Panics
+    ///
+    /// It does not panic itself. A panic in `apply` goes on to the caller: the value it was given
+    /// counts as passed on, and the slots not yet given to it come at the next drain, with
+    /// [`swept`](Self::swept) where it was until they have.
     pub fn drain(&mut self, apply: impl FnMut(usize, T, Epoch)) {
+        let before = self.generation;
         self.collect();
-        self.finish(apply);
+        self.finish(before, apply);
     }
 
     /// Drains as [`drain`](Self::drain) does, then returns `true` if a guard of `guards` is active.
@@ -553,8 +560,9 @@ impl<T: Pod> SeqSlotsReader<T> {
     }
 
     /// Phases two and three: loads the epoch once, after every read, and applies
-    /// the collected cells it does not make stale.
-    fn finish(&mut self, mut apply: impl FnMut(usize, T, Epoch)) {
+    /// the collected cells it does not make stale. `before` is the generation
+    /// from before they were collected.
+    fn finish(&mut self, before: u32, mut apply: impl FnMut(usize, T, Epoch)) {
         if self.scratch.is_empty() {
             return;
         }
@@ -562,11 +570,39 @@ impl<T: Pod> SeqSlotsReader<T> {
         // ordered before the epoch load.
         fence(Ordering::SeqCst);
         let epoch = self.epoch.get();
-        for (slot, stamped) in self.scratch.drain(..) {
+        let mut unapplied = Unapplied {
+            cells: self.scratch.drain(..),
+            seen: &mut self.seen,
+            pending: &mut self.pending,
+            generation: &mut self.generation,
+            before,
+        };
+        for (slot, stamped) in unapplied.cells.by_ref() {
             let (value, written) = (stamped.value, Epoch(stamped.epoch));
             if !written.is_before(epoch) {
                 apply(slot, value, epoch);
             }
+        }
+    }
+}
+
+/// The collected cells not yet passed on. What is left of them when it drops, which is only
+/// when `apply` unwinds, is marked to be read again.
+struct Unapplied<'a, T: Pod> {
+    cells: std::vec::Drain<'a, (usize, Stamped<T>)>,
+    seen: &'a mut [u64],
+    pending: &'a mut [u64],
+    generation: &'a mut u32,
+    before: u32,
+}
+
+impl<T: Pod> Drop for Unapplied<'_, T> {
+    fn drop(&mut self) {
+        for (slot, _) in self.cells.by_ref() {
+            // No write has this sequence, so the slot's is new again.
+            self.seen[slot] = 0;
+            self.pending[slot / BITS] |= 1 << (slot % BITS);
+            *self.generation = self.before;
         }
     }
 }

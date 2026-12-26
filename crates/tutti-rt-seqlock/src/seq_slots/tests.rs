@@ -44,7 +44,7 @@ fn a_new_epoch_inside_a_drain_voids_what_it_had_read() {
     reader.collect();
     writer.new_epoch();
     let mut applied = Vec::new();
-    reader.finish(|slot, value, _| applied.push((slot, value)));
+    reader.finish(0, |slot, value, _| applied.push((slot, value)));
     assert!(applied.is_empty(), "{applied:?}");
 }
 
@@ -216,4 +216,38 @@ fn the_next_generation_wraps() {
         assert!(next.has_reached(Generation::new(raw)));
         assert!(!Generation::new(raw).has_reached(next));
     }
+}
+
+/// Drains with an `apply` that panics on `slot`, and takes the panic.
+fn drain_panicking_at(reader: &mut SeqSlotsReader<f64>, slot: usize) {
+    let call = std::panic::AssertUnwindSafe(|| {
+        reader.drain(|at, _, _| assert_ne!(at, slot, "apply"));
+    });
+    assert!(std::panic::catch_unwind(call).is_err(), "the panic goes on");
+}
+
+/// **A panic in `apply` loses only the value it panicked on**: the slots not yet passed on come
+/// at the next drain, and until then the drains have not got as far as their writes.
+#[test]
+fn slots_left_by_a_panic_come_at_the_next_drain() {
+    let (mut writer, mut reader) = seq_slots::<f64>(70);
+    for slot in [0, 1, 65] {
+        writer.write(slot, slot as f64);
+    }
+    drain_panicking_at(&mut reader, 0);
+    assert!(!reader.swept().has_reached(writer.written()));
+    assert_eq!(drained(&mut reader), [(1, 1.0), (65, 65.0)]);
+    assert!(reader.swept().has_reached(writer.written()));
+    assert!(drained(&mut reader).is_empty());
+}
+
+/// **A panic on the last slot leaves nothing to come again.**
+#[test]
+fn a_panic_on_the_last_slot_leaves_nothing() {
+    let (mut writer, mut reader) = seq_slots::<f64>(2);
+    writer.write(0, 1.0);
+    writer.write(1, 2.0);
+    drain_panicking_at(&mut reader, 1);
+    assert!(reader.swept().has_reached(writer.written()));
+    assert!(drained(&mut reader).is_empty());
 }
