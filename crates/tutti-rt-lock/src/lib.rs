@@ -28,7 +28,7 @@
 //! assert_eq!(level.try_lock().map(|level| *level), Some(0.5));
 //! ```
 //!
-//! # Which lock to use
+//! # Which lock should you use?
 //!
 //! - One thread at a time: [`Mutex`].
 //! - Many readers or one writer: [`RwLock`].
@@ -82,6 +82,8 @@ pub struct Mutex<T: ?Sized>(sync::Mutex<T>);
 
 impl<T> Mutex<T> {
     /// Creates an unlocked lock around `value`.
+    ///
+    /// See [`Mutex`](Self#examples) for an example.
     #[must_use]
     pub const fn new(value: T) -> Self {
         Self(sync::Mutex::new(value))
@@ -229,6 +231,8 @@ pub struct RwLock<T: ?Sized>(sync::RwLock<T>);
 
 impl<T> RwLock<T> {
     /// Creates an unlocked lock around `value`.
+    ///
+    /// See [`RwLock`](Self#examples) for an example.
     #[must_use]
     pub const fn new(value: T) -> Self {
         Self(sync::RwLock::new(value))

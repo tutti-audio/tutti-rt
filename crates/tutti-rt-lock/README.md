@@ -19,9 +19,11 @@ tutti-rt-lock = { git = "https://github.com/tutti-audio/tutti-rt" }
 ```rust
 use tutti_rt_lock::Mutex;
 
-let counter = Mutex::new(0);
-*counter.lock() += 1;
-assert_eq!(counter.into_inner(), 1);
+fn main() {
+    let counter = Mutex::new(0);
+    *counter.lock() += 1;
+    assert_eq!(counter.into_inner(), 1);
+}
 ```
 
 The [documentation of the crate](https://github.com/tutti-audio/tutti-rt/blob/main/crates/tutti-rt-lock/src/lib.rs) has the full API and its guarantees. Build it with `cargo doc --open -p tutti-rt-lock`.
