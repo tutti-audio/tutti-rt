@@ -1,18 +1,22 @@
 # tutti-rt-scope
 
-[![crates.io](https://img.shields.io/crates/v/tutti-rt-scope.svg)](https://crates.io/crates/tutti-rt-scope)
-[![docs.rs](https://docs.rs/tutti-rt-scope/badge.svg)](https://docs.rs/tutti-rt-scope)
-[![license](https://img.shields.io/crates/l/tutti-rt-scope.svg)](#license)
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-rt/blob/main/Cargo.toml)
 
-A per-thread marker for "this code is inside an audio callback". A destructor, an allocator or a lock can ask whether it is about to run inside one, and a debug build panics when it should not.
+Catch code that frees memory or locks inside your audio callback, where it can cause clicks.
 
-Reach for it when a value must never be freed on the audio thread, or when a checking allocator needs to know whether the current thread is inside a block.
-
-- `RealtimeScope::enter` marks the thread for as long as the returned scope lives; it allocates nothing and scopes nest.
-- `ControlDrop` is a field that panics, in a debug build, when its owner is dropped inside a block.
-- The optional `rtsan` feature (Linux and macOS) also opens LLVM's RealtimeSanitizer region, so a stray `malloc` or lock inside the scope aborts with its stack.
+- Mark the callback, and let a value panic in a debug build if it is freed there.
+- Ask from anywhere, a memory allocator too, whether the current thread is in the callback.
+- Turn on LLVM's RealtimeSanitizer to catch a stray `malloc` or lock (Linux and macOS).
 
 ## Example
+
+```toml
+[dependencies]
+tutti-rt-scope = { git = "https://github.com/tutti-audio/tutti-rt" }
+```
+
+A check that fails inside the callback:
 
 ```rust
 use tutti_rt_scope::{ControlDrop, RealtimeScope};
@@ -37,16 +41,12 @@ drop(block);
 assert!(!RealtimeScope::is_inside());
 ```
 
-See the [documentation](https://docs.rs/tutti-rt-scope) for the full API and its guarantees.
+The [documentation of the crate](https://github.com/tutti-audio/tutti-rt/blob/main/crates/tutti-rt-scope/src/lib.rs) has the full API and its guarantees. Build it with `cargo doc --open -p tutti-rt-scope`.
 
-Part of [tutti-rt](https://github.com/tutti-audio/tutti-rt): small crates for code that runs
-on an audio thread.
+The crate needs `std`. The optional `rtsan` feature works on Linux and macOS. It needs Rust 1.100 or later; that minimum is raised only in a minor release.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
 
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion
-in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
-without any additional terms or conditions.
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

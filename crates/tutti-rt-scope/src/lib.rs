@@ -1,30 +1,16 @@
-//! Tells code whether the current thread is inside the audio callback.
+//! Tells code whether it is running inside the audio callback.
 //!
-//! The **audio thread** is the thread a sound driver calls to fill each buffer.
-//! It has a deadline of a few milliseconds, so code that runs on it must not
-//! allocate, free memory, take a lock or wait for another thread. A **block** is
-//! one call of the audio callback. A **control thread** is any other thread,
-//! where all of that is fine.
+//! The *audio thread* is the thread a sound driver calls to fill each buffer. It has a few
+//! milliseconds to do it, and if it waits for another thread or for the memory allocator and is
+//! late, you hear a click. So code there must not allocate, free, take a lock or wait.
 //!
-//! The audio callback wraps each block in [`RealtimeScope::enter`]; a destructor, a
-//! checking allocator or a lock can then ask [`RealtimeScope::is_inside`] and, in a
-//! debug build, panic instead of freeing memory on the audio thread. The scope
-//! marks the current thread for as long as it lives, rather than naming one
-//! thread as "the" audio thread, because some hosts (CoreAudio) move their
-//! callback between threads. It is cheap enough to enter every block: a
-//! `const`-initialized thread-local counter, so entering neither allocates nor
-//! registers a destructor.
-//!
-//! - [`RealtimeScope::assert_outside`] and [`ControlDrop`]: a value that must be freed
-//!   off the audio thread panics, in a debug build, when dropped inside a scope.
-//!   `ControlDrop` is a field that does this check for its owner.
-//! - [`RealtimeScope::is_inside`]: what a checking global allocator asks on every
-//!   allocation.
-//! - The `rtsan` feature (Linux and macOS): each scope also enables LLVM's
-//!   RealtimeSanitizer, and [`permit`] marks the system calls the audio
-//!   thread makes by design.
+//! This crate lets your own code notice when it is about to break that rule. Your callback marks
+//! the thread once per *block* (one call of the callback). A destructor, an allocator or a lock can
+//! then ask, and a debug build panics where it should not run.
 //!
 //! # Examples
+//!
+//! A value that must not be freed during a block:
 //!
 //! ```
 //! use tutti_rt_scope::{ControlDrop, RealtimeScope};
@@ -48,6 +34,27 @@
 //! drop(block);
 //! assert!(!RealtimeScope::is_inside());
 //! ```
+//!
+//! # What to use
+//!
+//! - To mark the audio callback, use [`RealtimeScope::enter`].
+//! - To check that a value is freed elsewhere, give it a [`ControlDrop`] field, or call
+//!   [`RealtimeScope::assert_outside`] from its `Drop`.
+//! - To check allocations in a global allocator, ask [`RealtimeScope::is_inside`].
+//! - To make a system call that you know is safe, under the sanitizer, wrap it in [`permit`].
+//!
+//! The thread that is not inside a block is called a *control thread* here. It may allocate, lock
+//! and wait.
+//!
+//! The mark belongs to the current thread, not to one chosen audio thread, because some hosts
+//! (CoreAudio) move their callback between threads.
+//!
+//! # Crate features
+//!
+//! - `rtsan` (Linux and macOS): each scope also turns on LLVM's RealtimeSanitizer, which aborts on
+//!   a `malloc`, a pthread lock or file I/O.
+//!
+//! The crate needs `std`. It has no `unsafe` code.
 
 #![forbid(unsafe_code)]
 
@@ -66,26 +73,18 @@ thread_local! {
     static DEPTH: Cell<u32> = const { Cell::new(0) };
 }
 
-/// A per-thread marker that says "this code is inside an audio callback".
+/// A mark on the current thread that says it is inside an audio callback.
 ///
-/// It records that the current thread is running a block, for as long as the
-/// value [`enter`](Self::enter) returns lives. What it answers is the question a
-/// destructor needs: "am I about to free memory inside a block?"
-/// [`assert_outside`](Self::assert_outside) is that question asked from a `Drop`
-/// impl. Code that may block and allocate (an offline render) does not enter a
-/// scope.
-///
-/// With the `rtsan` feature (a unix target) each scope also
-/// holds LLVM's RealtimeSanitizer region, so a C `malloc`, a pthread lock or file
-/// I/O inside the scope aborts with the interceptor's stack. Without it the scope
-/// is the counter alone.
+/// The thread stays marked for as long as the value from [`enter`](Self::enter) lives. Code that
+/// may block and allocate, such as an offline render, does not enter a scope.
 ///
 /// # Examples
+///
+/// A check that passes outside a block and panics, in a debug build, inside one:
 ///
 /// ```
 /// use tutti_rt_scope::RealtimeScope;
 ///
-/// // `assert_outside` panics, in a debug build, only inside a block.
 /// let outside = || std::panic::catch_unwind(|| RealtimeScope::assert_outside("a value")).is_ok();
 /// assert!(outside());
 /// {
@@ -94,6 +93,12 @@ thread_local! {
 /// }
 /// assert!(outside());
 /// ```
+///
+/// # The sanitizer
+///
+/// With the `rtsan` feature (a Unix target) each scope also holds a region of LLVM's
+/// RealtimeSanitizer. A C `malloc`, a pthread lock or file I/O inside it aborts, with the stack of
+/// the call. Without the feature the scope is a counter alone.
 #[must_use = "the thread is marked only while the scope lives"]
 #[derive(Debug)]
 pub struct RealtimeScope {
@@ -105,12 +110,28 @@ pub struct RealtimeScope {
 }
 
 impl RealtimeScope {
-    /// Marks the current thread as inside a block until the returned scope
-    /// drops. Scopes nest: the thread stays marked until the last one drops.
-    /// The scope is not `Send`, so it drops on the thread that made it.
+    /// Marks the current thread as inside a block until the returned scope is dropped.
     ///
-    /// Call it at the top of your audio callback, once per block (one call of
-    /// the callback). It does not allocate.
+    /// Call it at the top of your audio callback. It does not allocate: the mark is a counter in a
+    /// `const`-initialized thread local, with no destructor.
+    ///
+    /// Scopes nest, so the thread stays marked until the last one drops. The scope is not `Send`, so it
+    /// drops on the thread that made it.
+    ///
+    /// # Examples
+    ///
+    /// Two nested scopes:
+    ///
+    /// ```
+    /// use tutti_rt_scope::RealtimeScope;
+    ///
+    /// let outer = RealtimeScope::enter();
+    /// let inner = RealtimeScope::enter();
+    /// drop(inner);
+    /// assert!(RealtimeScope::is_inside());
+    /// drop(outer);
+    /// assert!(!RealtimeScope::is_inside());
+    /// ```
     pub fn enter() -> Self {
         DEPTH.with(|d| d.set(d.get() + 1));
         Self {
@@ -119,29 +140,54 @@ impl RealtimeScope {
         }
     }
 
-    /// Returns `true` if the current thread is inside an [`enter`](Self::enter)
-    /// scope.
+    /// Returns `true` if the current thread is inside an [`enter`](Self::enter) scope.
     ///
-    /// Allocation-free and never panics, so a global allocator may call it on
-    /// every `alloc` and `dealloc`, including during thread teardown, where it
-    /// answers `false`. A checking allocator refuses an allocation while it is
-    /// `true`.
+    /// It does not allocate and never panics, so a global allocator may call it on every `alloc` and
+    /// `dealloc`. During thread teardown it returns `false`.
+    ///
+    /// # Examples
+    ///
+    /// The mark is per thread:
+    ///
+    /// ```
+    /// use tutti_rt_scope::RealtimeScope;
+    ///
+    /// let _block = RealtimeScope::enter();
+    /// assert!(RealtimeScope::is_inside());
+    /// assert!(!std::thread::spawn(RealtimeScope::is_inside).join().unwrap());
+    /// ```
     #[must_use]
     pub fn is_inside() -> bool {
         DEPTH.try_with(|d| d.get() > 0).unwrap_or(false)
     }
 
-    /// In a debug build, panics if the current thread is inside an
-    /// [`RealtimeScope`]. Does nothing in a release build.
+    /// Panics, in a debug build, if the current thread is inside a [`RealtimeScope`].
     ///
-    /// Call it from `Drop` for a value that must be freed on a control thread.
-    /// `what` names the value in the message.
+    /// Call it from the `Drop` of a value that must be freed on a control thread. `what` names the
+    /// value in the message. In a release build it does nothing.
     ///
     /// # Panics
     ///
-    /// In debug builds, when called inside an [`enter`](Self::enter) scope,
-    /// unless the thread is already unwinding (so a first panic is not turned
-    /// into an abort).
+    /// In a debug build, when called inside an [`enter`](Self::enter) scope. It does not panic on a
+    /// thread that is already unwinding, so a first panic is not turned into an abort.
+    ///
+    /// # Examples
+    ///
+    /// Outside a block it returns:
+    ///
+    /// ```
+    /// use tutti_rt_scope::RealtimeScope;
+    ///
+    /// struct Sample(Vec<f32>);
+    ///
+    /// impl Drop for Sample {
+    ///     fn drop(&mut self) {
+    ///         RealtimeScope::assert_outside("a sample");
+    ///     }
+    /// }
+    ///
+    /// drop(Sample(vec![0.0; 64]));
+    /// ```
     pub fn assert_outside(what: &str) {
         Self::forbid(
             what,
@@ -161,14 +207,14 @@ impl RealtimeScope {
     }
 }
 
-/// Runs `call` with RealtimeSanitizer's reporting suspended.
+/// Runs `call` with the sanitizer's reports turned off.
 ///
-/// Use it around a system call that is safe on the audio thread although the
-/// sanitizer flags every system call: waking another thread (a futex wake, which
-/// returns at once) and `sched_yield` (which gives the core to a helper the work
-/// is waiting on and waits on no other thread). Without the `rtsan` feature it
-/// just calls `call`. Do not use it for anything that can block, sleep or
-/// allocate.
+/// The `rtsan` feature reports every system call inside a scope, and a few are safe on the audio
+/// thread. Waking another thread is one: a futex wake returns at once. `sched_yield` is another: it
+/// gives the core to a helper and waits on no thread.
+///
+/// Do not use it for anything that can block, sleep or allocate. Without the `rtsan` feature it
+/// just calls `call`.
 ///
 /// # Examples
 ///
@@ -192,12 +238,15 @@ impl Drop for RealtimeScope {
     }
 }
 
-/// A field whose drop asserts, in a debug build, that its owner is dropped
-/// outside an audio block: [`RealtimeScope::assert_outside`] named for `Owner`.
+/// A field that panics, in a debug build, if its owner is dropped inside an audio block.
 ///
-/// A value that must be freed on a control thread holds one instead of writing
-/// a `Drop` impl, so it can still be taken apart by a move. It is zero-sized,
-/// and `Send` and `Sync` whatever `Owner` is.
+/// Give one to a value that must be freed on a control thread. Unlike a `Drop` impl on the value,
+/// it still lets you take the value apart by a move.
+///
+/// It is zero-sized, and `Send` and `Sync` whatever `Owner` is. The panic is that of
+/// [`RealtimeScope::assert_outside`], naming the type `Owner`.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_rt_scope::{ControlDrop, RealtimeScope};
