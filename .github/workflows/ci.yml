@@ -17,6 +17,12 @@ jobs:
       - run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      - run: cargo doc --workspace --no-deps --all-features --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo doc --workspace --no-deps --all-features --document-private-items --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
   rtsan:
     runs-on: ubuntu-latest
     timeout-minutes: 20
