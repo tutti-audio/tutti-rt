@@ -440,7 +440,8 @@ impl<U: NoUninit> Drop for GaugeWriter<U> {
 /// `#[repr(C, align(8))]` pair of `u32`.
 ///
 /// Derive [`NoUninit`] on your own type. Without `bytemuck` in your dependencies, add
-/// `#[bytemuck(crate = "tutti_rt_metrics::bytemuck")]` to the type. `()` has no bytes and is not a gauge value.
+/// `#[bytemuck(crate = "tutti_rt_metrics::bytemuck")]` to the type. `()` has no bytes and is not a
+/// gauge value.
 ///
 /// Any other `U` would need one of the `atomic` crate's global spin locks, which the audio thread
 /// must never wait on. So it does not compile:
