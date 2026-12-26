@@ -1,46 +1,70 @@
-#![doc = include_str!("../README.md")]
+//! Make sure that a call which must run on the program's main thread does run there.
 //!
-//! # Making one
+//! Window toolkits, plugin formats and some operating system frameworks require some calls on the
+//! *main thread*: the thread the operating system started your program on. A [`MainThreadMarker`] is
+//! a small value that proves you are on it. A function that takes one cannot be called from any
+//! other thread.
 //!
-//! [`MainThreadMarker::new`] asks the OS whether the calling thread is the process's
-//! main thread and is `Some` only then:
+//! This matters for audio programs, because their *audio thread* (the one a sound driver calls to
+//! fill each buffer) must never wait or do the work a user interface does, or you hear a click.
 //!
-//! - macOS and the BSDs that have it (FreeBSD, DragonFly, OpenBSD): `pthread_main_np`.
-//! - Linux and Android: the thread id equals the process id (the main thread is
-//!   the thread group leader).
-//! - Windows: a CRT initializer, which the loader runs on the primary thread
-//!   before `main`, records that thread's id, and the query compares it with the
-//!   caller's.
-//! - Any other target: no thread is known to be the main one, so `new` is
-//!   always `None`.
+//! # Examples
 //!
-//! Create the token once in `main` and pass it down. Test code, which runs on
-//! threads the test harness started, can use the one `unsafe` constructor,
-//! [`MainThreadMarker::new_unchecked`]; a crate that forbids `unsafe` cannot
-//! make a token anywhere else.
+//! The marker is made on the main thread and passed to what needs it:
 //!
-//! # Keeping a value on the main thread
+//! ```
+//! use tutti_rt_main_thread::MainThreadMarker;
 //!
-//! A [`MainThreadCell`] holds a value that only one thread may touch, inside a
-//! structure that other threads share or drop: it lets that thread alone put the
-//! value in and take it out.
+//! fn open_window(_: MainThreadMarker) {}
 //!
-//! # Naming threads
+//! // A doctest's `main` runs on the process's main thread.
+//! let main = MainThreadMarker::new().expect("on the main thread");
+//! open_window(main);
+//! ```
 //!
-//! On Unix and Windows, `current_thread_id` gives a number for the calling thread
-//! without allocating, which fits an atomic and leaves its top bit for a flag.
+//! On any other thread there is no marker:
+//!
+//! ```
+//! use tutti_rt_main_thread::MainThreadMarker;
+//!
+//! let other = std::thread::spawn(|| MainThreadMarker::new().is_none());
+//! assert!(other.join().unwrap());
+//! ```
+//!
+//! # What to use
+//!
+//! - To require the main thread in your function: take a [`MainThreadMarker`].
+//! - To ask later, from a callback on an unknown thread, whether this is that thread:
+//!   [`MainThreadMarker::thread`] and [`MainThreadId::is_current`].
+//! - To keep a value that only the main thread may touch inside a shared structure:
+//!   [`MainThreadCell`].
+//! - To number the threads you meet: [`current_thread_id`].
+//!
+//! # Making a marker
+//!
+//! [`MainThreadMarker::new`] asks the operating system, and is `Some` only on the main thread:
+//!
+//! - macOS, FreeBSD, DragonFly and OpenBSD: `pthread_main_np`.
+//! - Linux and Android: the thread id equals the process id (the main thread leads the thread
+//!   group).
+//! - Windows: code that the loader runs on the primary thread before `main` records its id, and the
+//!   query compares it with the caller's.
+//! - Any other target, the web included: no thread is known to be the main one, so it is always
+//!   `None`.
+//!
+//! Make the marker once in `main` and pass it down. A test harness, whose tests run on its own
+//! threads, can use the `unsafe` constructor [`MainThreadMarker::new_unchecked`]. A crate that
+//! forbids `unsafe` cannot make a marker anywhere else.
 //!
 //! # Platform support
 //!
-//! `new` returns `None` on every thread on a target with no main-thread query,
-//! the web included. `current_thread_id` exists on Unix and Windows only.
+//! `current_thread_id` exists on Unix and Windows only. The crate is `no_std`.
 //!
 //! # Implementation notes
 //!
-//! The `unsafe` is the OS queries, one module per OS, each behind a safe function;
-//! `new_unchecked`, whose `# Safety` section names the caller's duty; and the
-//! `Send` and `Sync` implementations of `MainThreadCell`, which its thread check
-//! makes sound.
+//! The `unsafe` is of three kinds: the operating system queries, one module per system, each behind
+//! a safe function; `new_unchecked`, whose `# Safety` section names your duty; and the `Send` and
+//! `Sync` implementations of `MainThreadCell`, which its thread check makes sound.
 #![cfg_attr(not(test), no_std)]
 
 use core::cell::UnsafeCell;
@@ -84,20 +108,21 @@ fn this_thread() -> Option<usize> {
 
 /// Returns a number that names the calling thread.
 ///
-/// No two threads that are running at once get the same number, and a thread gets
-/// the same one every time. The OS may give the number of a thread that has ended
-/// to a new one. The number is never zero and its top bit is clear, so `0` in an
-/// atomic can mean "no thread" and a caller can shift the number left by one to
-/// keep a flag beside it.
+/// No two threads running at once get the same number, and a thread always gets the same one. The
+/// operating system may give a finished thread's number to a new one. The number is never zero and
+/// its top bit is clear, so `0` in an atomic can mean "no thread", and you can shift it left by one
+/// to keep a flag beside it.
 ///
-/// It allocates nothing, takes no lock and makes no system call, so a real-time
-/// thread may call it; `std::thread::current` allocates on some first calls.
+/// It allocates nothing, takes no lock and makes no system call, so the audio thread may call it.
+/// `std::thread::current` allocates on some first calls.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_rt_main_thread::current_thread_id;
 ///
 /// let here = current_thread_id();
-/// assert_eq!(here, current_thread_id());
+/// assert_eq!(here, current_thread_id()); // the same thread, the same number
 /// let there = std::thread::spawn(current_thread_id).join().unwrap();
 /// assert_ne!(here, there);
 /// ```
@@ -114,8 +139,12 @@ pub fn current_thread_id() -> core::num::NonZeroUsize {
 
 /// Proof that the holder is on the process's main thread.
 ///
-/// Because it is neither `Send` nor `Sync`, a copy cannot move to another
-/// thread, so `Copy` and `Clone` are safe. Made by [`MainThreadMarker::new`].
+/// Make one with [`MainThreadMarker::new`]. It is zero-sized and `Copy`, but neither `Send` nor
+/// `Sync`, so it cannot leave the thread that made it.
+///
+/// # Examples
+///
+/// It copies freely on its own thread:
 ///
 /// ```
 /// use tutti_rt_main_thread::MainThreadMarker;
@@ -126,8 +155,7 @@ pub fn current_thread_id() -> core::num::NonZeroUsize {
 /// let _ = (main, again);
 /// ```
 ///
-/// It cannot be sent to another thread, so a spawned thread cannot use a
-/// main-thread entry:
+/// It cannot be sent to another thread:
 ///
 /// ```compile_fail
 /// use tutti_rt_main_thread::MainThreadMarker;
@@ -138,7 +166,7 @@ pub fn current_thread_id() -> core::num::NonZeroUsize {
 /// });
 /// ```
 ///
-/// Nor shared by reference (`!Sync`):
+/// Nor shared by reference:
 ///
 /// ```compile_fail
 /// use tutti_rt_main_thread::MainThreadMarker;
@@ -152,8 +180,7 @@ pub fn current_thread_id() -> core::num::NonZeroUsize {
 /// });
 /// ```
 ///
-/// The unchecked constructor is `unsafe`, so a crate that forbids `unsafe`
-/// cannot make a token off the main thread:
+/// And the unchecked constructor needs `unsafe`:
 ///
 /// ```compile_fail
 /// use tutti_rt_main_thread::MainThreadMarker;
@@ -167,12 +194,10 @@ pub struct MainThreadMarker {
 }
 
 impl MainThreadMarker {
-    /// Returns the proof if the OS says the calling thread is the process's main
-    /// thread, and `None` on any other thread.
+    /// Returns the marker if the calling thread is the process's main thread, or `None`.
     ///
-    /// On Windows, inside a DLL loaded off the primary thread, the main thread
-    /// is the thread that loaded it; an embedder in that case makes its token
-    /// with [`new_unchecked`](Self::new_unchecked).
+    /// On Windows, in a DLL loaded from another thread than the primary one, the main thread is the one
+    /// that loaded it. An embedder in that case uses [`new_unchecked`](Self::new_unchecked).
     ///
     /// # Examples
     ///
@@ -180,10 +205,7 @@ impl MainThreadMarker {
     /// use tutti_rt_main_thread::MainThreadMarker;
     ///
     /// // A doctest's `main` runs on the process's main thread.
-    /// let Some(main) = MainThreadMarker::new() else {
-    ///     return; // not the main thread: do not call main-thread-only code
-    /// };
-    /// let _ = main;
+    /// assert!(MainThreadMarker::new().is_some());
     ///
     /// // Any other thread gets `None`.
     /// assert!(std::thread::spawn(|| MainThreadMarker::new().is_none()).join().unwrap());
@@ -195,20 +217,19 @@ impl MainThreadMarker {
         })
     }
 
-    /// Returns the proof without asking the OS.
+    /// Returns the marker without asking the operating system.
     ///
-    /// For a test harness, whose tests run on threads the harness spawned, and
-    /// for an embedder whose UI thread is not the OS's main thread (a plugin
-    /// running inside a host application).
+    /// It is for a test harness, whose tests run on threads the harness started, and for an embedder
+    /// whose user interface thread is not the operating system's main thread (a plugin in a host
+    /// application).
     ///
     /// # Safety
     ///
-    /// The caller must ensure that this thread acts as the program's main thread
-    /// for as long as the token exists: code that takes the token is only sound
-    /// on one thread (for example a UI toolkit call), so no other thread may
-    /// hold a token or call such code at the same time. If a [`MainThreadCell`]
-    /// is made for this thread, the thread must also run for as long as the cell
-    /// is used, because a later thread may be given its identity.
+    /// The caller must ensure that this thread acts as the program's main thread for as long as the
+    /// marker exists. Code that takes the marker is only sound on one thread (a UI toolkit call, for
+    /// example), so no other thread may hold a marker or call such code at the same time. If a
+    /// [`MainThreadCell`] is made for this thread, the thread must also run for as long as the cell is
+    /// used, because a later thread may be given its identity.
     ///
     /// # Examples
     ///
@@ -232,20 +253,18 @@ impl MainThreadMarker {
 }
 
 impl MainThreadMarker {
-    /// The identity of the thread this marker is on, which can cross threads: a
-    /// callback that runs on whatever thread a C library picks asks
-    /// [`MainThreadId::is_current`] whether it is on that thread.
+    /// Returns the identity of the marker's thread, which can be sent to other threads.
     ///
-    /// For a marker made with [`new_unchecked`](Self::new_unchecked), this is the
-    /// thread the embedder named as its main thread, not the OS's.
+    /// A callback that a C library runs on a thread of its own can then ask
+    /// [`MainThreadId::is_current`] whether it is on that thread. For a marker made with
+    /// [`new_unchecked`](Self::new_unchecked), it names the thread the embedder chose.
     ///
     /// # Examples
     ///
     /// ```
     /// use tutti_rt_main_thread::MainThreadMarker;
     ///
-    /// let main = MainThreadMarker::new().expect("on the main thread");
-    /// let id = main.thread();
+    /// let id = MainThreadMarker::new().expect("on the main thread").thread();
     /// assert!(id.is_current());
     /// assert!(!std::thread::spawn(move || id.is_current()).join().unwrap());
     /// ```
@@ -255,13 +274,11 @@ impl MainThreadMarker {
     }
 }
 
-/// The identity of the thread a [`MainThreadMarker`] was on, made by
-/// [`MainThreadMarker::thread`].
+/// The identity of a marker's thread, from [`MainThreadMarker::thread`].
 ///
-/// Unlike the marker it is `Send` and `Sync`: it proves nothing by being held,
-/// it only answers [`is_current`](Self::is_current). It names that thread while
-/// the thread runs; the OS may give its identity to a thread started after it
-/// ends.
+/// Unlike the marker it is `Send` and `Sync`: holding it proves nothing. It only answers
+/// [`is_current`](Self::is_current). It names the thread while that thread runs; the operating
+/// system may give the identity to a thread started after it ends.
 #[derive(Debug, Clone, Copy)]
 pub struct MainThreadId {
     /// The whole identity the OS gave, and `None` where the target cannot tell
@@ -270,21 +287,21 @@ pub struct MainThreadId {
 }
 
 impl MainThreadId {
-    /// Whether the calling thread is the one this id names.
+    /// Returns `true` if the calling thread is the one this id names.
     ///
-    /// It allocates nothing, takes no lock and makes no system call, so an audio
-    /// thread may ask it.
+    /// It allocates nothing, takes no lock and makes no system call, so the audio thread may ask.
     ///
-    /// On a target that is neither Unix nor Windows, it is `true` on a web target
-    /// without the `atomics` feature (which has one thread) and `false` elsewhere.
+    /// On a target that is neither Unix nor Windows, it is `true` on a web target without the `atomics`
+    /// feature (which has one thread) and `false` elsewhere.
     ///
     /// # Examples
+    ///
+    /// A callback on a thread of its own is not on the main thread:
     ///
     /// ```
     /// use tutti_rt_main_thread::MainThreadMarker;
     ///
     /// let id = MainThreadMarker::new().expect("on the main thread").thread();
-    /// // A C library calls back on a thread of its own.
     /// let on_main = std::thread::spawn(move || id.is_current()).join().unwrap();
     /// assert!(!on_main);
     /// ```
@@ -296,14 +313,13 @@ impl MainThreadId {
 
 /// A slot for a value that only the main thread may put in or take out.
 ///
-/// The cell is `Send` and `Sync` whatever `T` is, so it can sit inside a
-/// structure that other threads share and drop, while the value in it (an `Rc`, a
-/// UI handle, a pointer a C library ties to one thread) stays on the thread a
-/// [`MainThreadId`] names. Every call from another thread is refused.
+/// The cell is `Send` and `Sync` whatever `T` is. So it can sit in a structure that other threads
+/// share and drop, while its value (an `Rc`, a UI handle, a pointer a C library ties to one thread)
+/// stays on the thread a [`MainThreadId`] names. Every call from another thread is refused.
 ///
-/// The cell never drops its value. A value still in it when the cell is dropped
-/// is leaked: the cell may be dropped on any thread, and no thread but the main
-/// one may run the value's destructor. Take the value out first to drop it.
+/// # Examples
+///
+/// Another thread has the cell but cannot reach the value:
 ///
 /// ```
 /// use std::rc::Rc;
@@ -314,7 +330,6 @@ impl MainThreadId {
 /// let cell = Arc::new(MainThreadCell::new(main.thread()));
 /// assert!(cell.set(Rc::new(7)).is_ok());
 ///
-/// // Another thread can hold the cell, but cannot reach the value.
 /// let shared = Arc::clone(&cell);
 /// std::thread::spawn(move || assert!(shared.take().is_none()))
 ///     .join()
@@ -322,6 +337,11 @@ impl MainThreadId {
 ///
 /// assert_eq!(cell.take().as_deref(), Some(&7));
 /// ```
+///
+/// # The value is never dropped by the cell
+///
+/// A value still in the cell when the cell is dropped is leaked. The cell may be dropped on any
+/// thread, and only the main one may run the value's destructor. Take the value out first.
 pub struct MainThreadCell<T> {
     thread: MainThreadId,
     value: UnsafeCell<Option<ManuallyDrop<T>>>,
@@ -339,6 +359,16 @@ unsafe impl<T> Sync for MainThreadCell<T> {}
 
 impl<T> MainThreadCell<T> {
     /// Creates an empty cell for the thread `thread` names.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_main_thread::{MainThreadCell, MainThreadMarker};
+    ///
+    /// let main = MainThreadMarker::new().expect("on the main thread");
+    /// let cell = MainThreadCell::<u32>::new(main.thread());
+    /// assert_eq!(cell.take(), None);
+    /// ```
     #[must_use]
     pub const fn new(thread: MainThreadId) -> Self {
         Self {
@@ -351,8 +381,25 @@ impl<T> MainThreadCell<T> {
     ///
     /// # Errors
     ///
-    /// Returns `value` back, and leaves the cell as it was, when the calling
-    /// thread is not the cell's or the cell already holds a value.
+    /// Returns `value` back, and leaves the cell as it was, if the calling thread is not the cell's or
+    /// the cell already has a value.
+    ///
+    /// # Examples
+    ///
+    /// A full cell refuses, and so does another thread:
+    ///
+    /// ```
+    /// use tutti_rt_main_thread::{MainThreadCell, MainThreadMarker};
+    ///
+    /// let main = MainThreadMarker::new().expect("on the main thread");
+    /// let cell = MainThreadCell::new(main.thread());
+    /// assert_eq!(cell.set(1), Ok(()));
+    /// assert_eq!(cell.set(2), Err(2)); // already full
+    ///
+    /// std::thread::scope(|s| {
+    ///     s.spawn(|| assert_eq!(cell.set(3), Err(3))); // the wrong thread
+    /// });
+    /// ```
     pub fn set(&self, value: T) -> Result<(), T> {
         if !self.thread.is_current() {
             return Err(value);
@@ -369,8 +416,24 @@ impl<T> MainThreadCell<T> {
 
     /// Takes the value out, leaving the cell empty.
     ///
-    /// Returns `None` when the cell is empty, and on any thread but the cell's,
-    /// where the value stays in.
+    /// It returns `None` when the cell is empty, and on any thread but the cell's, where the value stays
+    /// in.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_main_thread::{MainThreadCell, MainThreadMarker};
+    ///
+    /// let main = MainThreadMarker::new().expect("on the main thread");
+    /// let cell = MainThreadCell::new(main.thread());
+    /// cell.set("window").unwrap();
+    ///
+    /// std::thread::scope(|s| {
+    ///     s.spawn(|| assert_eq!(cell.take(), None)); // not from here
+    /// });
+    /// assert_eq!(cell.take(), Some("window"));
+    /// assert_eq!(cell.take(), None); // empty now
+    /// ```
     #[must_use = "a value taken and ignored is dropped here"]
     pub fn take(&self) -> Option<T> {
         if !self.thread.is_current() {
@@ -390,6 +453,11 @@ impl<T> core::fmt::Debug for MainThreadCell<T> {
             .finish_non_exhaustive()
     }
 }
+
+// The README's examples are compiled as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
 
 #[cfg(test)]
 mod tests {

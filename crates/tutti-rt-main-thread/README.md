@@ -1,31 +1,35 @@
 # tutti-rt-main-thread
 
-[![crates.io](https://img.shields.io/crates/v/tutti-rt-main-thread.svg)](https://crates.io/crates/tutti-rt-main-thread)
-[![docs.rs](https://docs.rs/tutti-rt-main-thread/badge.svg)](https://docs.rs/tutti-rt-main-thread)
-[![license](https://img.shields.io/crates/l/tutti-rt-main-thread.svg)](#license)
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-rt/blob/main/Cargo.toml)
 
-`MainThreadMarker`: proof, in the type system, that the holder is on the process's main thread (the thread the OS started the program on). Plugin formats, windowing toolkits and OS frameworks require some calls to run there; an entry that takes a `MainThreadMarker` by value cannot be called from anywhere else.
+Make sure that code which must run on your program's main thread, such as opening a plugin window, does run there.
 
-- The marker is `Copy`, zero-sized, `!Send` and `!Sync`, so a value exists only on the thread that made it.
-- `MainThreadMarker::new` asks the OS (`pthread_main_np`, the thread group leader on Linux and Android, the primary thread's id on Windows) and is `None` on any other thread and on a target with no such query, the web included.
-- `unsafe fn new_unchecked` is for a test harness or an embedder whose UI thread is not the OS's main thread.
-- `marker.thread()` gives a `MainThreadId`, which is `Send` and `Sync`: a callback a C library runs on a thread of its own asks `id.is_current()` whether it is on the marker's thread, with no allocation, lock or system call.
-- `MainThreadCell<T>` is a `Send` and `Sync` slot whose value only that thread can put in or take out: every other thread is refused. It never drops its value, so one still in it when the cell is dropped is leaked.
-- `current_thread_id` (Unix and Windows) is a non-zero number naming the calling thread, with its top bit clear, read without allocating.
+- A marker value that only exists on the main thread, so a wrong call does not compile or returns nothing.
+- Check from a callback on any thread whether it is the main one, without allocating.
+- Keep a value in shared data that only the main thread can reach.
 
 ## Example
+
+```toml
+[dependencies]
+tutti-rt-main-thread = { git = "https://github.com/tutti-audio/tutti-rt" }
+```
 
 ```rust
 use tutti_rt_main_thread::MainThreadMarker;
 
+fn open_window(_: MainThreadMarker) {}
+
 // A doctest's `main` runs on the process's main thread.
 let main = MainThreadMarker::new().expect("on the main thread");
-fn needs_main_thread(_: MainThreadMarker) {}
-needs_main_thread(main);
+open_window(main);
+assert!(std::thread::spawn(|| MainThreadMarker::new().is_none()).join().unwrap());
 ```
 
-Part of [tutti-rt](https://github.com/tutti-audio/tutti-rt): small crates for code that runs
-on an audio thread.
+The [documentation of the crate](https://github.com/tutti-audio/tutti-rt/blob/main/crates/tutti-rt-main-thread/src/lib.rs) has the full API and its guarantees. Build it with `cargo doc --open -p tutti-rt-main-thread`.
+
+It works without the standard library (`no_std`). On the web and other targets with no way to ask, no thread counts as the main one. It needs Rust 1.100 or later; that minimum is raised only in a minor release.
 
 ## License
 

@@ -1,5 +1,4 @@
-//! Linux and Android: the main thread is the thread group leader, whose thread
-//! id is the process id.
+//! Linux and Android: the main thread leads the thread group, so its thread id is the process id.
 
 pub(super) fn is_main_thread() -> bool {
     // SAFETY: `SYS_gettid` takes no arguments, touches no memory and cannot
