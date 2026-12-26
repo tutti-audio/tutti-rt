@@ -129,6 +129,9 @@
 //! }
 //! ```
 //!
+//! [`tracing_core`] is re-exported for the levels of a record, and [`tutti_rt_panic`] for the
+//! `PanicSite` that [`Record::from_panic`] takes.
+//!
 //! The crate needs `std` and native 64-bit atomics, and does not build without them. It has no
 //! `unsafe` code.
 #![forbid(unsafe_code)]
@@ -150,6 +153,10 @@ pub use batch::{BATCH_CAPACITY, enabled, log, max_level, set_max_level};
 pub use channel::{Lost, Receiver, Sender, TryIter, TrySendTextError, channel};
 pub use max_level::MaxLevel;
 pub use record::{Location, MAX_FIELDS, Record, TEXT_CAPACITY, Value};
+/// Where [`Level`] and [`LevelFilter`] come from.
+pub use tracing_core;
+/// Its `PanicSite` is what [`Record::from_panic`] takes.
+pub use tutti_rt_panic;
 // A record's level and a thread's maximum are `tracing-core`'s types, which the macros name. They
 // are the ones `tracing` re-exports.
 pub use tracing_core::{Level, LevelFilter};

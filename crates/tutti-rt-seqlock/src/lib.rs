@@ -50,7 +50,12 @@
 //!
 //! A value is copied as its bytes, so its type needs [`NoUninit`] (no padding) and
 //! [`AnyBitPattern`] (any bytes make a value). Every [`Pod`] type has both. All three traits are
-//! re-exported from `bytemuck`.
+//! re-exported from `bytemuck`, which is itself re-exported as [`bytemuck`]. To derive one without
+//! a `bytemuck` line in your `Cargo.toml`, add `#[bytemuck(crate = "tutti_rt_seqlock::bytemuck")]`
+//! to the type.
+//!
+//! [`tutti_rt_metrics`] is re-exported for the `Gauge` that [`SeqSlotsReader::epoch_reader`]
+//! returns.
 //!
 //! # Safety of racing reads
 //!
@@ -84,12 +89,16 @@ mod seq_lock;
 mod seq_slots;
 mod sync;
 
+/// Its traits say which types can be copied between threads.
+pub use bytemuck;
 pub use bytemuck::{AnyBitPattern, NoUninit, Pod};
 pub use seq_count::{SeqCount, SeqState};
 pub use seq_lock::{Attempt, SeqLockReader, SeqLockWriter};
 pub use seq_slots::{
     Epoch, Generation, SeqSlotsReader, SeqSlotsWriter, WriteGuard, WriteGuards, seq_slots,
 };
+/// Its `Gauge` carries an [`Epoch`] or a [`Generation`] to another thread.
+pub use tutti_rt_metrics;
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

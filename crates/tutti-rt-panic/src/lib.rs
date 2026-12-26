@@ -11,7 +11,7 @@
 //! A panic is caught and counted, and the callback can run again:
 //!
 //! ```
-//! use tutti_rt_metrics::SharedCounter;
+//! use tutti_rt_panic::tutti_rt_metrics::SharedCounter;
 //! use tutti_rt_panic::PanicCounter;
 //!
 //! let panics = SharedCounter::<u64>::new();
@@ -94,6 +94,8 @@
 //! `std::panic::set_hook` replaces it, so call it last, or wrap it. A site's message is cut to
 //! [`PanicSite::MESSAGE_CAPACITY`] bytes.
 //!
+//! [`tutti_rt_metrics`] is re-exported for the [`SharedCounter`] that a [`PanicCounter`] counts in.
+//!
 //! The crate needs `std` and native 64-bit atomics, and does not build without them. It has no
 //! `unsafe` code.
 #![forbid(unsafe_code)]
@@ -122,6 +124,8 @@ use tutti_rt_metrics::SharedCounter;
 use tutti_rt_scope::ControlDrop;
 
 pub use payload_bin::PayloadBin;
+/// Its `SharedCounter` and `Count` are what a [`PanicCounter`] counts in.
+pub use tutti_rt_metrics;
 
 thread_local! {
     // How many guards are running a body on this thread. `const`-initialized with

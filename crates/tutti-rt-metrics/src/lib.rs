@@ -16,6 +16,7 @@
 //! use tutti_rt_metrics::{NoUninit, counter, gauge};
 //!
 //! #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
+//! #[bytemuck(crate = "tutti_rt_metrics::bytemuck")]
 //! #[repr(u8)]
 //! enum Level {
 //!     Quiet,
@@ -91,6 +92,12 @@
 //! value is freed with its last handle, and freeing is not allowed on the audio thread. With the
 //! `std` feature, a debug build panics if a writer is dropped inside a `RealtimeScope`.
 //!
+//! # Re-exports
+//!
+//! [`bytemuck`] is re-exported for its [`NoUninit`], the trait a gauge value has. To derive it
+//! without a `bytemuck` line in your `Cargo.toml`, add the `crate` attribute that the first example
+//! shows.
+//!
 //! # Crate features
 //!
 //! - `std` (on by default): the debug check on dropping a writer, from `tutti-rt-scope`.
@@ -121,6 +128,8 @@ use core::marker::PhantomData;
 mod count;
 mod shared_counter;
 mod sync;
+/// Its `NoUninit` is the trait a gauge value has.
+pub use bytemuck;
 pub use bytemuck::NoUninit;
 pub use count::{Count, Words};
 pub use shared_counter::SharedCounter;
@@ -413,8 +422,8 @@ impl<U: NoUninit> Drop for GaugeWriter<U> {
 /// a `#[repr(transparent)]` wrapper of a number, a `#[repr(u8)]` enum with no fields, or a
 /// `#[repr(C, align(8))]` pair of `u32`.
 ///
-/// Derive [`NoUninit`] on your own type. This needs the `bytemuck` crate, with its `derive`
-/// feature, in your dependencies. `()` has no bytes and is not a gauge value.
+/// Derive [`NoUninit`] on your own type. Without `bytemuck` in your dependencies, add
+/// `#[bytemuck(crate = "tutti_rt_metrics::bytemuck")]` to the type. `()` has no bytes and is not a gauge value.
 ///
 /// Any other `U` would need one of the `atomic` crate's global spin locks, which the audio thread
 /// must never wait on. So it does not compile:
