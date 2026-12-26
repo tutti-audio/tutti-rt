@@ -163,10 +163,9 @@
 // Its waker is released unwoken, and the future stays parked under an executor that outlives the
 // set.
 
-
 #![forbid(unsafe_code)]
 
-// The protocol in the crate docs is checked with loom: `tests/notify_loom.rs`.
+// The protocol above is checked with loom: `tests/notify_loom.rs`.
 
 use std::sync::{OnceLock, PoisonError};
 use std::task::{Context, Poll, Waker};
