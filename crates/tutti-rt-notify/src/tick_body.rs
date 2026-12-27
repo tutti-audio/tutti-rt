@@ -32,8 +32,17 @@ impl Shared {
     }
 
     /// Records the calling thread as the one a notification wakes, the first time.
+    ///
+    /// # Panics
+    ///
+    /// On another thread than the first time: no notification would wake it.
     pub(super) fn record_tick_thread(&self) {
-        if self.tick_thread.get().is_none() {
+        if let Some(tick_thread) = self.tick_thread.get() {
+            assert!(
+                tick_thread.id() == thread::current().id(),
+                "a tick stays on the thread that it first ran on"
+            );
+        } else {
             // The notification's fence pairs with this one: a notification that does not find
             // the thread has its `raised` seen by the check below.
             let _ = self.tick_thread.set(thread::current());

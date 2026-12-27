@@ -24,6 +24,10 @@ impl Tick {
     /// dropped it runs the last pass, which wakes the futures on raised notifiers and releases the
     /// others, and returns. It blocks between passes, so run it on a thread that may wait.
     ///
+    /// # Panics
+    ///
+    /// If [`run_once`](Self::run_once) was called on another thread before.
+    ///
     /// # Examples
     ///
     /// ```
@@ -41,12 +45,18 @@ impl Tick {
     /// Runs one pass, on a thread that also has other work. Returns `false` when the [`Notifiers`]
     /// is dropped: that pass was the last one.
     ///
-    /// Before the pass it waits until a future is waiting on a raised notifier, but not longer than
-    /// `timeout`. It also stops waiting when some code [unparks](std::thread::Thread::unpark) this
-    /// thread, and may do so for no reason.
+    /// Before the pass it waits until a future is waiting on a raised notifier or the set is
+    /// dropped, but not longer than `timeout`. It also stops waiting when some code
+    /// [unparks](std::thread::Thread::unpark) this thread, and may do so for no reason.
     ///
-    /// Call it on one thread only. A notification wakes the thread of the first call, so on another
-    /// one it is noticed late, after `timeout`.
+    /// Call it until it returns `false`. The last pass wakes the futures on raised notifiers and
+    /// releases the others, and without it they wait for ever. A call after that returns `false` at
+    /// once.
+    ///
+    /// # Panics
+    ///
+    /// If an earlier call was on another thread. A notification wakes only the thread of the first
+    /// call.
     ///
     /// # Examples
     ///
@@ -112,5 +122,5 @@ impl Notifiers {
 /// The tick runs the passes: nothing to do here.
 pub(super) fn inline_pass(_shared: &Shared) {}
 
-/// The tick runs the last pass on its way out of `run`: nothing to do here.
+/// The tick runs the last pass when it notices the drop: nothing to do here.
 pub(super) fn drop_pass(_shared: &Shared) {}

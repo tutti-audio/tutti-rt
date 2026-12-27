@@ -147,7 +147,7 @@
 // Shutdown:
 //
 // Dropping the `Notifiers` sets `shut` and runs one **last pass** over every live notifier: on
-// the tick's way out of `Tick::run`, or, where there is no tick, in the drop itself.
+// the thread of the tick when it notices the drop, or, where there is no tick, in the drop itself.
 //
 // The last pass takes every stored waker. A raised notifier's waker is woken. An unraised one's is
 // dropped unwoken, which breaks the cycle a parked future makes (executor task, future,
@@ -289,7 +289,8 @@ impl Shared {
 /// A set of notifiers that share one tick.
 ///
 /// Make notifiers with [`Notifiers::notifier`]. Dropping the set ends the tick: the [`Tick`], or
-/// the drop itself where there is none, runs the last pass, and [`Tick::run`] returns.
+/// the drop itself where there is none, runs the last pass. [`Tick::run`] returns then, and
+/// [`Tick::run_once`] returns `false`.
 ///
 /// # Examples
 ///
@@ -477,7 +478,7 @@ impl Drop for Notifiers {
         self.shared.shut.store(true, Ordering::Release);
         fence(Ordering::SeqCst);
         self.shared.wake_tick();
-        // With a `Tick`, it runs the last pass on its way out of `run`.
+        // With a `Tick`, that runs the last pass when it notices the drop.
         tick::drop_pass(&self.shared);
     }
 }
