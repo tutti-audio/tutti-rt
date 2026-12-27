@@ -10,7 +10,7 @@
 //! publish follows the notification's fence, so the thread that published sees the notification
 //! itself, in the check it makes before it parks.
 
-use std::sync::{PoisonError, TryLockError};
+use std::sync::TryLockError;
 
 use tutti_rt_scope::permit;
 
@@ -58,7 +58,7 @@ impl TickThreads {
         let current = self.current.load(Ordering::Relaxed);
         let is_current = self.places[current]
             .read()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .is_some_and(|thread| thread.id() == me.id());
         if is_current {
@@ -68,7 +68,7 @@ impl TickThreads {
         // It waits for a notification that read the index before the last publish.
         let old = self.places[next]
             .write()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .replace(me);
         // It may be the last handle of a thread that ended: freed here, with no lock held.
         drop(old);
