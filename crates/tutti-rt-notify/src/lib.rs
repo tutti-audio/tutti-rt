@@ -4,8 +4,8 @@
 //! a click. Waking a task the normal way, with [`Waker::wake`], runs your executor's code, which
 //! may lock or allocate.
 //!
-//! Here the audio thread only raises a flag with [`Notifier::notify`], which does not allocate,
-//! lock or wait. A thread of your own, running a [`Tick`], sees the flag and calls the `Waker`. The
+//! Here the audio thread only raises a flag with [`Notifier::notify`], which does not allocate
+//! or wait. A thread of your own, running a [`Tick`], sees the flag and calls the `Waker`. The
 //! waiting side is a future on a [`Listener`].
 //!
 //! A notifier is a flag, not a queue: two notifications before the future completes complete it
@@ -549,7 +549,7 @@ pub struct Notifier {
 }
 
 impl Notifier {
-    /// Notifies the listener. It does not allocate, lock or wait, and never touches a `Waker`.
+    /// Notifies the listener. It never allocates or waits, and never touches a `Waker`.
     ///
     /// When a future is waiting it also wakes the tick thread, which is one system call that does
     /// not block (a futex wake on Linux). See
@@ -584,11 +584,11 @@ impl Notifier {
 }
 
 impl Notifier {
-    /// Returns whether the [`Listener`] or the [`Notifiers`] is dropped: no waiting future will
-    /// be woken any more. It stays `true`.
+    /// Returns whether the [`Listener`] or the [`Notifiers`] is dropped, so that there is no use in
+    /// notifying any more. It stays `true`.
     ///
-    /// After the drop of the [`Notifiers`] alone, a new poll of the listener still completes for a
-    /// notification made before it.
+    /// After the drop of the [`Notifiers`] alone, a notification still completes the next poll of
+    /// the listener, and the last pass of the [`Tick`] may wake a future that waits.
     ///
     /// Something that keeps many notifiers to notify them all can drop the closed ones.
     ///
