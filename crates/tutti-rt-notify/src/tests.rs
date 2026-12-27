@@ -97,6 +97,41 @@ fn a_notification_before_the_tick_runs_wakes_a_waiting_future() {
     end(notifiers, ticking);
 }
 
+/// Each way out of the wait of `run_once`, on a thread with its own work.
+#[test]
+fn a_single_pass_ends_with_a_notification_a_timeout_or_an_unpark() {
+    let (notifiers, tick) = Notifiers::new();
+    let mut tick = tick.expect("a native target has a tick");
+    let (notifier, mut listener) = notifiers.notifier();
+    let count = std::sync::Arc::new(Count::default());
+    let waker = Waker::from(std::sync::Arc::clone(&count));
+
+    assert!(poll_once(&mut listener, &waker).is_pending());
+    assert!(tick.run_once(Duration::from_millis(1)));
+    assert_eq!(count.0.load(Ordering::SeqCst), 0);
+
+    // It returns at once: a wait of `HANG` would fail the test below.
+    let start = std::time::Instant::now();
+    std::thread::current().unpark();
+    assert!(tick.run_once(HANG));
+    assert_eq!(count.0.load(Ordering::SeqCst), 0);
+
+    // The notification can come before the wait or in it.
+    let notifying = std::thread::spawn(move || {
+        notifier.notify();
+        notifier
+    });
+    while count.0.load(Ordering::SeqCst) == 0 {
+        assert!(tick.run_once(HANG));
+    }
+    assert!(poll_once(&mut listener, &waker).is_ready());
+    drop(notifying.join().unwrap());
+
+    drop(notifiers);
+    assert!(!tick.run_once(HANG));
+    assert!(start.elapsed() < HANG);
+}
+
 #[test]
 fn a_future_resolves_once_for_two_notifications_and_waits_for_the_next() {
     let (notifiers, tick) = start();

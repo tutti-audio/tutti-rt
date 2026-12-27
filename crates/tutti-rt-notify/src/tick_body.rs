@@ -22,17 +22,32 @@ impl Shared {
     ///
     /// The first call records the calling thread as the one a notification wakes.
     pub(super) fn tick_once(&self) -> bool {
+        self.record_tick_thread();
+        // `park` returns at once when a wake-up came since the last park, so
+        // one that lands between this check and the park is not lost.
+        while !self.has_work() {
+            thread::park();
+        }
+        self.finish_tick()
+    }
+
+    /// Records the calling thread as the one a notification wakes, the first time.
+    pub(super) fn record_tick_thread(&self) {
         if self.tick_thread.get().is_none() {
             // The notification's fence pairs with this one: a notification that does not find
             // the thread has its `raised` seen by the check below.
             let _ = self.tick_thread.set(thread::current());
             fence(Ordering::SeqCst);
         }
-        // `park` returns at once when a wake-up came since the last park, so
-        // one that lands between this check and the park is not lost.
-        while !(self.shut.load(Ordering::Acquire) || self.pending()) {
-            thread::park();
-        }
+    }
+
+    /// Whether the tick has something to do: a waker to wake, or the last pass.
+    pub(super) fn has_work(&self) -> bool {
+        self.shut.load(Ordering::Acquire) || self.pending()
+    }
+
+    /// The pass at the end of a tick. `false` once shut, after the last pass.
+    pub(super) fn finish_tick(&self) -> bool {
         if self.shut.load(Ordering::Acquire) {
             self.last_pass();
             return false;

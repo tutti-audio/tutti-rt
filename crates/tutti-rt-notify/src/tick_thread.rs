@@ -2,6 +2,8 @@
 //! [`Shared::tick_once`] until the set is shut.
 
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 use crate::{Notifiers, Shared};
 
@@ -34,6 +36,44 @@ impl Tick {
     /// ```
     pub fn run(self) {
         while self.shared.tick_once() {}
+    }
+
+    /// Runs one pass, on a thread that also has other work. Returns `false` when the [`Notifiers`]
+    /// is dropped: that pass was the last one.
+    ///
+    /// Before the pass it waits until a future is waiting on a raised notifier, but not longer than
+    /// `timeout`. It also stops waiting when some code [unparks](std::thread::Thread::unpark) this
+    /// thread, and may do so for no reason.
+    ///
+    /// Call it on one thread only. A notification wakes the thread of the first call, so on another
+    /// one it is noticed late, after `timeout`.
+    ///
+    /// # Examples
+    ///
+    /// A loop that does its own work every 10 ms, and earlier if it is notified:
+    ///
+    /// ```
+    /// use std::thread;
+    /// use std::time::Duration;
+    /// use tutti_rt_notify::Notifiers;
+    ///
+    /// let (notifiers, tick) = Notifiers::new();
+    /// let mut tick = tick.expect("this target can start a thread");
+    /// let worker = thread::spawn(move || {
+    ///     while tick.run_once(Duration::from_millis(10)) {
+    ///         // Its own work.
+    ///     }
+    /// });
+    /// drop(notifiers); // ends the loop
+    /// worker.join().unwrap();
+    /// ```
+    pub fn run_once(&mut self, timeout: Duration) -> bool {
+        self.shared.record_tick_thread();
+        // As in `Shared::tick_once`, a wake-up between the check and the park is not lost.
+        if !self.shared.has_work() {
+            thread::park_timeout(timeout);
+        }
+        self.shared.finish_tick()
     }
 }
 

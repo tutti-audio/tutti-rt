@@ -65,7 +65,8 @@
 //!
 //! [`Notifiers::new`] returns an `Option<`[`Tick`]`>`. Where a thread can start it is `Some`. Run
 //! it with [`Tick::run`] on a thread of your own: it sleeps until a future waits on a raised
-//! notifier, wakes it, and returns once the [`Notifiers`] is dropped. The crate starts no thread.
+//! notifier, wakes it, and returns once the [`Notifiers`] is dropped. The crate starts no thread. A
+//! thread that also has other work calls [`Tick::run_once`] in its loop instead.
 //!
 //! On `wasm32`, where no thread can start, it is `None`: call [`Notifiers::tick`] yourself, for
 //! example once per frame. Elsewhere `Notifiers::tick` does nothing, so you may call it anywhere.
