@@ -86,7 +86,10 @@
 //!
 //! # Platform-specific behavior
 //!
-//! On Linux, Android, Windows and Apple targets a notification takes no lock. On the Unix targets
+//! A notification never waits. One that wakes the tick tries to read which thread that is, and
+//! gives up where it would have to wait, since a later tick then sees the notification by itself.
+//!
+//! On Linux, Android, Windows and Apple targets `unpark` takes no lock. On the Unix targets
 //! where std parks a thread with a mutex, such as illumos and Solaris, it takes that mutex.
 
 // How a notification reaches its waiter.
@@ -134,6 +137,9 @@
 // its thread, so a notification that finds no thread yet has its `raised` seen by the tick's first
 // check.
 //
+// Which thread is unparked is in `tick_threads.rs`. The audio thread tries to read it and never
+// waits: it gives up only while a later thread is being recorded, which sees `raised` itself.
+//
 // What `unpark` costs on the audio thread:
 //
 // It is one atomic swap, and a wake only when the thread is parked:
@@ -172,7 +178,7 @@
 use std::sync::PoisonError;
 use std::task::{Context, Poll, Waker};
 
-use tutti_rt_scope::{ControlDrop, permit};
+use tutti_rt_scope::ControlDrop;
 
 use crate::sync::{Arc, AtomicBool, Mutex, MutexGuard, Ordering, fence};
 use crate::tick_threads::TickThreads;
@@ -236,13 +242,11 @@ struct Shared {
 impl Shared {
     /// Wakes the tick thread if it is parked, or makes its next park return at
     /// once. Call it after a `SeqCst` fence that follows the write the tick
-    /// reads. It does not allocate or lock: `Thread::unpark` is one atomic swap,
+    /// reads. It does not allocate or wait: `Thread::unpark` is one atomic swap,
     /// plus a futex wake (a libdispatch semaphore signal on Apple targets) only
     /// when the thread is parked.
     fn wake_tick(&self) {
-        if let Some(thread) = self.tick_threads.current() {
-            permit(|| thread.unpark());
-        }
+        self.tick_threads.unpark();
     }
 
     fn notifiers(&self) -> MutexGuard<'_, Vec<Arc<State>>> {
@@ -580,8 +584,11 @@ impl Notifier {
 }
 
 impl Notifier {
-    /// Returns whether no notification can be received any more: the [`Listener`] or the
-    /// [`Notifiers`] is dropped. It stays `true`.
+    /// Returns whether the [`Listener`] or the [`Notifiers`] is dropped: no waiting future will
+    /// be woken any more. It stays `true`.
+    ///
+    /// After the drop of the [`Notifiers`] alone, a new poll of the listener still completes for a
+    /// notification made before it.
     ///
     /// Something that keeps many notifiers to notify them all can drop the closed ones.
     ///

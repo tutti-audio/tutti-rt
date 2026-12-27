@@ -148,7 +148,6 @@ fn a_single_pass_ends_with_a_notification_a_timeout_or_an_unpark() {
     assert!(start.elapsed() < HANG);
 }
 
-/// A notification would not wake the second thread.
 /// Two threads take turns. A notification wakes the one whose pass is the latest, long before
 /// its timeout.
 #[test]
