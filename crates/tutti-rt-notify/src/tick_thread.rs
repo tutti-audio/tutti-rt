@@ -24,10 +24,6 @@ impl Tick {
     /// dropped it runs the last pass, which wakes the futures on raised notifiers and releases the
     /// others, and returns. It blocks between passes, so run it on a thread that may wait.
     ///
-    /// # Panics
-    ///
-    /// If [`run_once`](Self::run_once) was called on another thread before.
-    ///
     /// # Examples
     ///
     /// ```
@@ -53,10 +49,11 @@ impl Tick {
     /// releases the others, and without it they wait for ever. A call after that returns `false` at
     /// once.
     ///
-    /// # Panics
+    /// # Moving between threads
     ///
-    /// If an earlier call was on another thread. A notification wakes only the thread of the first
-    /// call.
+    /// Each call may be on another thread, and a notification wakes the thread of the latest one.
+    /// A set of threads can so take turns: one that has ticked hands the `Tick` on before it does
+    /// something long. A notification made while no thread is in a call is seen by the next.
     ///
     /// # Examples
     ///
@@ -78,7 +75,7 @@ impl Tick {
     /// worker.join().unwrap();
     /// ```
     pub fn run_once(&mut self, timeout: Duration) -> bool {
-        self.shared.record_tick_thread();
+        self.shared.tick_threads.record();
         // As in `Shared::tick_once`, a wake-up between the check and the park is not lost.
         if !self.shared.has_work() {
             thread::park_timeout(timeout);

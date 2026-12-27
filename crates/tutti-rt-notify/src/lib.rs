@@ -66,7 +66,8 @@
 //! [`Notifiers::new`] returns an `Option<`[`Tick`]`>`. Where a thread can start it is `Some`. Run
 //! it with [`Tick::run`] on a thread of your own: it sleeps until a future waits on a raised
 //! notifier, wakes it, and returns once the [`Notifiers`] is dropped. The crate starts no thread. A
-//! thread that also has other work calls [`Tick::run_once`] in its loop instead.
+//! thread that also has other work calls [`Tick::run_once`] in its loop instead. Several threads
+//! can take turns at it: a notification wakes the thread of the latest call.
 //!
 //! On `wasm32`, where no thread can start, it is `None`: call [`Notifiers::tick`] yourself, for
 //! example once per frame. Elsewhere `Notifiers::tick` does nothing, so you may call it anywhere.
@@ -168,12 +169,13 @@
 
 // The protocol above is checked with loom: `tests/notify_loom.rs`.
 
-use std::sync::{OnceLock, PoisonError};
+use std::sync::PoisonError;
 use std::task::{Context, Poll, Waker};
 
 use tutti_rt_scope::{ControlDrop, permit};
 
-use crate::sync::{Arc, AtomicBool, Mutex, MutexGuard, Ordering, fence, thread::Thread};
+use crate::sync::{Arc, AtomicBool, Mutex, MutexGuard, Ordering, fence};
+use crate::tick_threads::TickThreads;
 
 mod sync;
 #[cfg_attr(loom, path = "tick_stepped.rs")]
@@ -182,6 +184,7 @@ mod sync;
 mod tick;
 #[cfg(any(loom, not(target_arch = "wasm32")))]
 mod tick_body;
+mod tick_threads;
 
 #[cfg(not(loom))]
 pub use tick::Tick;
@@ -198,6 +201,8 @@ struct State {
     waiting: AtomicBool,
     /// The set's `shut` flag, which the wait poll reads.
     shut: Arc<AtomicBool>,
+    /// The `Listener` is dropped.
+    closed: AtomicBool,
 }
 
 impl State {
@@ -224,9 +229,8 @@ impl State {
 struct Shared {
     notifiers: Mutex<Vec<Arc<State>>>,
     shut: Arc<AtomicBool>,
-    /// The thread running the tick, set by its first step. Never set where no
-    /// thread runs one.
-    tick_thread: OnceLock<Thread>,
+    /// The thread of the latest tick step. None where no thread runs one.
+    tick_threads: TickThreads,
 }
 
 impl Shared {
@@ -236,7 +240,7 @@ impl Shared {
     /// plus a futex wake (a libdispatch semaphore signal on Apple targets) only
     /// when the thread is parked.
     fn wake_tick(&self) {
-        if let Some(thread) = self.tick_thread.get() {
+        if let Some(thread) = self.tick_threads.current() {
             permit(|| thread.unpark());
         }
     }
@@ -251,17 +255,19 @@ impl Shared {
     /// the notifiers whose both sides are gone. Wakes outside every lock, since a
     /// `Waker` may do anything, including poll the listener.
     fn pass(&self) {
-        let live: Vec<Arc<State>> = {
+        // Only the raised ones are kept, so that a pass over many idle notifiers copies none.
+        let raised: Vec<Arc<State>> = {
             let mut notifiers = self.notifiers();
             notifiers.retain(|state| Arc::strong_count(state) > 1);
-            notifiers.clone()
+            let raised = notifiers
+                .iter()
+                .filter(|state| state.raised.load(Ordering::Acquire));
+            raised.cloned().collect()
         };
-        for state in live {
-            if state.raised.load(Ordering::Acquire) {
-                let waker = state.take_waker();
-                if let Some(waker) = waker {
-                    waker.wake();
-                }
+        for state in raised {
+            let waker = state.take_waker();
+            if let Some(waker) = waker {
+                waker.wake();
             }
         }
     }
@@ -340,7 +346,7 @@ impl Notifiers {
         Arc::new(Shared {
             notifiers: Mutex::new(Vec::new()),
             shut: Arc::new(AtomicBool::new(false)),
-            tick_thread: OnceLock::new(),
+            tick_threads: TickThreads::new(),
         })
     }
 
@@ -456,6 +462,7 @@ impl NotifiersHandle {
             waker: Mutex::new(None),
             waiting: AtomicBool::new(false),
             shut: Arc::clone(&self.shared.shut),
+            closed: AtomicBool::new(false),
         });
         {
             let mut notifiers = self.shared.notifiers();
@@ -569,6 +576,38 @@ impl Notifier {
         if self.state.waiting.load(Ordering::Acquire) {
             self.shared.wake_tick();
         }
+    }
+}
+
+impl Notifier {
+    /// Returns whether no notification can be received any more: the [`Listener`] or the
+    /// [`Notifiers`] is dropped. It stays `true`.
+    ///
+    /// Something that keeps many notifiers to notify them all can drop the closed ones.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_notify::Notifiers;
+    ///
+    /// let (notifiers, _tick) = Notifiers::new();
+    /// let (notifier, listener) = notifiers.notifier();
+    /// assert!(!notifier.is_closed());
+    /// drop(listener);
+    /// assert!(notifier.is_closed());
+    /// ```
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.state.closed.load(Ordering::Acquire) || self.state.shut.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.state.closed.store(true, Ordering::Release);
+        // Outside the lock: the drop of a waker is the executor's code.
+        let waker = self.state.take_waker();
+        drop(waker);
     }
 }
 
@@ -688,6 +727,11 @@ impl Ticker {
     /// shut, then one pass. `false` once shut.
     pub fn tick_once(&mut self) -> bool {
         self.shared.tick_once()
+    }
+
+    /// The start of a step alone: the calling thread becomes the one a notification unparks.
+    pub fn record(&mut self) {
+        self.shared.tick_threads.record();
     }
 }
 
