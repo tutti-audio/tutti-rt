@@ -148,18 +148,58 @@ fn a_single_pass_ends_with_a_notification_a_timeout_or_an_unpark() {
     assert!(start.elapsed() < HANG);
 }
 
-/// A notification would not wake the second thread.
+/// Two threads take turns. A notification wakes the one whose pass is the latest, long before
+/// its timeout.
 #[test]
-fn a_tick_refuses_to_move_to_another_thread() {
-    let (_notifiers, tick) = Notifiers::new();
+fn a_notification_wakes_the_thread_of_the_latest_pass() {
+    let (notifiers, tick) = Notifiers::new();
     let mut tick = tick.expect("a native target has a tick");
-    assert!(tick.run_once(Duration::ZERO));
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let run = std::panic::AssertUnwindSafe(|| tick.run());
-        tx.send(std::panic::catch_unwind(run).is_err())
-    });
-    assert_eq!(rx.recv_timeout(HANG), Ok(true));
+    let (notifier, mut listener) = notifiers.notifier();
+    for _ in 0..3 {
+        // A new thread each turn, and this one in between.
+        assert!(tick.run_once(Duration::ZERO));
+        let (tx, rx) = mpsc::channel();
+        let waker = Waker::from(std::sync::Arc::new(Notify(tx)));
+        assert!(poll_once(&mut listener, &waker).is_pending());
+        let (parked, is_parked) = mpsc::channel();
+        let pass = std::thread::spawn(move || {
+            assert!(tick.run_once(Duration::ZERO));
+            parked.send(()).expect("the test waits");
+            assert!(tick.run_once(HANG));
+            tick
+        });
+        is_parked.recv_timeout(HANG).expect("the first pass ran");
+        notifier.notify();
+        rx.recv_timeout(HANG).expect("the waker was woken");
+        tick = pass.join().expect("the pass ran");
+        assert!(poll_once(&mut listener, &waker).is_ready());
+    }
+}
+
+#[test]
+fn a_notifier_is_closed_without_its_listener_or_its_set() {
+    let (notifiers, _tick) = Notifiers::new();
+    let (first, listener) = notifiers.notifier();
+    let (second, _listener) = notifiers.notifier();
+    assert!(!first.is_closed() && !second.is_closed());
+    drop(listener);
+    assert!(first.is_closed() && !second.is_closed());
+    drop(notifiers);
+    assert!(second.is_closed());
+}
+
+/// A listener that goes takes its waker with it.
+#[test]
+fn a_dropped_listener_releases_its_waker() {
+    let (notifiers, _tick) = Notifiers::new();
+    let (_notifier, mut listener) = notifiers.notifier();
+    let count = std::sync::Arc::new(Count::default());
+    let waker = Waker::from(std::sync::Arc::clone(&count));
+    assert!(poll_once(&mut listener, &waker).is_pending());
+    drop(waker);
+    assert_eq!(std::sync::Arc::strong_count(&count), 2);
+    drop(listener);
+    assert_eq!(std::sync::Arc::strong_count(&count), 1);
 }
 
 #[test]

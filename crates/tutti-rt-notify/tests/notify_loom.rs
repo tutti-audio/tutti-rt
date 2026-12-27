@@ -22,7 +22,13 @@
 //!   parks rather than spins, and a later wait resolves at once;
 //! - `a_waiter_racing_the_shutdown_is_woken_or_released`: a notification, then the
 //!   shut and its last pass on the tick, race one wait poll. The poll is
-//!   `Ready`, or `Pending` and woken, and no waker stays stored in the notifier.
+//!   `Ready`, or `Pending` and woken, and no waker stays stored in the notifier;
+//! - `a_notification_is_not_lost_while_the_tick_moves_to_another_thread`: one thread has
+//!   ticked and hands the tick on while the notification is made;
+//! - `a_shut_is_not_lost_while_the_tick_moves_to_another_thread`: the same, with the shut and its
+//!   last pass racing the hand-over;
+//! - `a_notification_is_not_lost_when_its_thread_is_being_replaced`: three threads take turns, so
+//!   that the place a notification reads is written again.
 
 #![cfg(loom)]
 
@@ -183,6 +189,69 @@ fn a_waiter_racing_the_shutdown_is_woken_or_released() {
             "no waker stays stored in the notifier after the shut"
         );
         drop(listener);
+        drop(notifier);
+    });
+}
+
+#[test]
+fn a_notification_is_not_lost_while_the_tick_moves_to_another_thread() {
+    loom::model(|| {
+        let (notifiers, mut ticker) = Notifiers::stepped();
+        let (notifier, listener) = notifiers.notifier();
+        let waiter = thread::spawn(move || wait(listener));
+        let first = thread::spawn(move || {
+            ticker.record();
+            thread::spawn(move || while ticker.tick_once() {})
+        });
+        notifier.notify();
+        drop(waiter.join().unwrap());
+        notifiers.shut();
+        first.join().unwrap().join().unwrap();
+        drop(notifier);
+    });
+}
+
+#[test]
+fn a_shut_is_not_lost_while_the_tick_moves_to_another_thread() {
+    loom::model(|| {
+        let (notifiers, mut ticker) = Notifiers::stepped();
+        let (notifier, listener) = notifiers.notifier();
+        let probe = Arc::new(Probe::default());
+        let waker = Waker::from(Arc::clone(&probe));
+        ticker.record();
+        let second = thread::spawn(move || while ticker.tick_once() {});
+        let waiter = thread::spawn(move || {
+            let mut listener = listener;
+            let ready = poll_once(&mut listener, &waker).is_ready();
+            (listener, ready)
+        });
+        notifier.notify();
+        notifiers.shut();
+        second.join().unwrap();
+        let (listener, ready) = waiter.join().unwrap();
+        assert!(ready || probe.0.load(Ordering::SeqCst));
+        assert_eq!(Arc::strong_count(&probe), 1);
+        drop(listener);
+        drop(notifier);
+    });
+}
+
+#[test]
+fn a_notification_is_not_lost_when_its_thread_is_being_replaced() {
+    loom::model(|| {
+        let (notifiers, mut ticker) = Notifiers::stepped();
+        let (notifier, listener) = notifiers.notifier();
+        ticker.record();
+        let waiter = thread::spawn(move || wait(listener));
+        let second = thread::spawn(move || {
+            ticker.record();
+            // Writes the place the first one is in.
+            thread::spawn(move || while ticker.tick_once() {})
+        });
+        notifier.notify();
+        drop(waiter.join().unwrap());
+        notifiers.shut();
+        second.join().unwrap().join().unwrap();
         drop(notifier);
     });
 }

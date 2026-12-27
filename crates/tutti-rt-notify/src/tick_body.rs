@@ -1,7 +1,7 @@
 //! The tick's body where something parks for it: the thread running a `Tick` on a native target,
 //! the loom model's stepped `Ticker`.
 
-use crate::sync::{fence, thread};
+use crate::sync::thread;
 use crate::{Ordering, Shared, State};
 
 impl State {
@@ -20,34 +20,15 @@ impl Shared {
     /// Park until a notifier has a waiter to wake or the set is shut, then run
     /// one pass; `false` once shut, after the last pass. `Tick::run` loops on it.
     ///
-    /// The first call records the calling thread as the one a notification wakes.
+    /// It records the calling thread as the one a notification wakes.
     pub(super) fn tick_once(&self) -> bool {
-        self.record_tick_thread();
+        self.tick_threads.record();
         // `park` returns at once when a wake-up came since the last park, so
         // one that lands between this check and the park is not lost.
         while !self.has_work() {
             thread::park();
         }
         self.finish_tick()
-    }
-
-    /// Records the calling thread as the one a notification wakes, the first time.
-    ///
-    /// # Panics
-    ///
-    /// On another thread than the first time: no notification would wake it.
-    pub(super) fn record_tick_thread(&self) {
-        if let Some(tick_thread) = self.tick_thread.get() {
-            assert!(
-                tick_thread.id() == thread::current().id(),
-                "a tick stays on the thread that it first ran on"
-            );
-        } else {
-            // The notification's fence pairs with this one: a notification that does not find
-            // the thread has its `raised` seen by the check below.
-            let _ = self.tick_thread.set(thread::current());
-            fence(Ordering::SeqCst);
-        }
     }
 
     /// Whether the tick has something to do: a waker to wake, or the last pass.
