@@ -2,6 +2,8 @@
 //! [`Shared::tick_once`] until the set is shut.
 
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 use crate::{Notifiers, Shared};
 
@@ -22,6 +24,10 @@ impl Tick {
     /// dropped it runs the last pass, which wakes the futures on raised notifiers and releases the
     /// others, and returns. It blocks between passes, so run it on a thread that may wait.
     ///
+    /// # Panics
+    ///
+    /// If [`run_once`](Self::run_once) was called on another thread before.
+    ///
     /// # Examples
     ///
     /// ```
@@ -34,6 +40,50 @@ impl Tick {
     /// ```
     pub fn run(self) {
         while self.shared.tick_once() {}
+    }
+
+    /// Runs one pass, on a thread that also has other work. Returns `false` when the [`Notifiers`]
+    /// is dropped: that pass was the last one.
+    ///
+    /// Before the pass it waits until a future is waiting on a raised notifier or the set is
+    /// dropped, but not longer than `timeout`. It also stops waiting when some code
+    /// [unparks](std::thread::Thread::unpark) this thread, and may do so for no reason.
+    ///
+    /// Call it until it returns `false`. The last pass wakes the futures on raised notifiers and
+    /// releases the others, and without it they wait for ever. A call after that returns `false` at
+    /// once.
+    ///
+    /// # Panics
+    ///
+    /// If an earlier call was on another thread. A notification wakes only the thread of the first
+    /// call.
+    ///
+    /// # Examples
+    ///
+    /// A loop that does its own work every 10 ms, and earlier if it is notified:
+    ///
+    /// ```
+    /// use std::thread;
+    /// use std::time::Duration;
+    /// use tutti_rt_notify::Notifiers;
+    ///
+    /// let (notifiers, tick) = Notifiers::new();
+    /// let mut tick = tick.expect("this target can start a thread");
+    /// let worker = thread::spawn(move || {
+    ///     while tick.run_once(Duration::from_millis(10)) {
+    ///         // Its own work.
+    ///     }
+    /// });
+    /// drop(notifiers); // ends the loop
+    /// worker.join().unwrap();
+    /// ```
+    pub fn run_once(&mut self, timeout: Duration) -> bool {
+        self.shared.record_tick_thread();
+        // As in `Shared::tick_once`, a wake-up between the check and the park is not lost.
+        if !self.shared.has_work() {
+            thread::park_timeout(timeout);
+        }
+        self.shared.finish_tick()
     }
 }
 
@@ -72,5 +122,5 @@ impl Notifiers {
 /// The tick runs the passes: nothing to do here.
 pub(super) fn inline_pass(_shared: &Shared) {}
 
-/// The tick runs the last pass on its way out of `run`: nothing to do here.
+/// The tick runs the last pass when it notices the drop: nothing to do here.
 pub(super) fn drop_pass(_shared: &Shared) {}

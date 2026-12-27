@@ -1,5 +1,7 @@
 //! The tick where no thread can start: the caller's `Notifiers::tick` runs the pass.
 
+use std::time::Duration;
+
 use crate::{Notifiers, Shared};
 
 /// The tick of a [`Notifiers`] where no thread can start: there is none.
@@ -13,6 +15,11 @@ impl Tick {
     /// Runs the tick on this thread. It cannot be called, as no `Tick` is made.
     pub fn run(self) {
         match self {}
+    }
+
+    /// Runs one pass on this thread. It cannot be called, as no `Tick` is made.
+    pub fn run_once(&mut self, _timeout: Duration) -> bool {
+        match *self {}
     }
 }
 

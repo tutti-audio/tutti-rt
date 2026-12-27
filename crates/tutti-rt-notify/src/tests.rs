@@ -97,6 +97,71 @@ fn a_notification_before_the_tick_runs_wakes_a_waiting_future() {
     end(notifiers, ticking);
 }
 
+/// Each way out of the wait of `run_once`, on a thread with its own work.
+#[test]
+fn a_single_pass_ends_with_a_notification_a_timeout_or_an_unpark() {
+    let (notifiers, tick) = Notifiers::new();
+    let mut tick = tick.expect("a native target has a tick");
+    let (notifier, mut listener) = notifiers.notifier();
+    let count = std::sync::Arc::new(Count::default());
+    let waker = Waker::from(std::sync::Arc::clone(&count));
+
+    assert!(poll_once(&mut listener, &waker).is_pending());
+    // It may stop waiting early for no reason, but not each time.
+    let timeout = Duration::from_millis(5);
+    let waits_that_long = |tick: &mut Tick| {
+        let start = std::time::Instant::now();
+        assert!(tick.run_once(timeout));
+        start.elapsed() >= timeout
+    };
+    assert!((0..100).any(|_| waits_that_long(&mut tick)));
+    assert_eq!(count.0.load(Ordering::SeqCst), 0);
+
+    // It returns at once: a wait of `HANG` would fail the test below.
+    let start = std::time::Instant::now();
+    std::thread::current().unpark();
+    assert!(tick.run_once(HANG));
+    assert_eq!(count.0.load(Ordering::SeqCst), 0);
+
+    // The notification can come before the wait or in it.
+    let notifying = std::thread::spawn(move || {
+        notifier.notify();
+        notifier
+    });
+    while count.0.load(Ordering::SeqCst) == 0 {
+        assert!(tick.run_once(HANG));
+        assert!(start.elapsed() < HANG);
+    }
+    assert!(poll_once(&mut listener, &waker).is_ready());
+    drop(notifying.join().unwrap());
+
+    // The drop ends a wait too.
+    let dropping = std::thread::spawn(move || {
+        std::thread::sleep(timeout);
+        drop(notifiers);
+    });
+    while tick.run_once(HANG) {}
+    assert!(start.elapsed() < HANG);
+    dropping.join().unwrap();
+    // It is over, and does not wait again.
+    assert!(!tick.run_once(HANG));
+    assert!(start.elapsed() < HANG);
+}
+
+/// A notification would not wake the second thread.
+#[test]
+fn a_tick_refuses_to_move_to_another_thread() {
+    let (_notifiers, tick) = Notifiers::new();
+    let mut tick = tick.expect("a native target has a tick");
+    assert!(tick.run_once(Duration::ZERO));
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = std::panic::AssertUnwindSafe(|| tick.run());
+        tx.send(std::panic::catch_unwind(run).is_err())
+    });
+    assert_eq!(rx.recv_timeout(HANG), Ok(true));
+}
+
 #[test]
 fn a_future_resolves_once_for_two_notifications_and_waits_for_the_next() {
     let (notifiers, tick) = start();
