@@ -36,12 +36,15 @@ impl<T> CellQueue<T> {
 /// The model of a cell. `ArrayQueue` has no loom support, so this stands for it, and fails the
 /// model where the real one would spin: a `push` and a `pop` of one cell at the same time.
 #[cfg(loom)]
-pub(crate) struct CellQueue<T>(loom::sync::Mutex<Option<T>>);
+pub(crate) struct CellQueue<T>(loom::sync::Mutex<Option<T>>, loom::cell::UnsafeCell<()>);
 
 #[cfg(loom)]
 impl<T> CellQueue<T> {
     pub(crate) fn new() -> Self {
-        Self(loom::sync::Mutex::new(None))
+        Self(
+            loom::sync::Mutex::new(None),
+            loom::cell::UnsafeCell::new(()),
+        )
     }
 
     pub(crate) fn push(&self, value: T) -> Result<(), T> {
@@ -57,14 +60,13 @@ impl<T> CellQueue<T> {
         self.enter().take()
     }
 
-    /// Locks the cell and lets the other threads of the model run, so that one that uses it at the
-    /// same time finds it locked.
+    /// Opens the cell. A model in which another thread uses it at the same time fails here, with
+    /// loom's "Causality violation".
     fn enter(&self) -> loom::sync::MutexGuard<'_, Option<T>> {
-        let contents = self
-            .0
+        // Before the lock, which would put the two uses in an order.
+        self.1.with_mut(|_| ());
+        self.0
             .try_lock()
-            .expect("a push and a pop of one cell never meet");
-        loom::thread::yield_now();
-        contents
+            .expect("a push and a pop of one cell never meet")
     }
 }

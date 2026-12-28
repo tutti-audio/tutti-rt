@@ -1,8 +1,11 @@
 //! The sender and the receiver on two threads, for many rounds of random
-//! operations from a fixed seed. The loom models (`slot_loom.rs`) take each
-//! `ArrayQueue` call as one step; these runs check the shipped code on real
-//! threads: no push back ever finds `to_sender` full (it would panic),
+//! operations from a fixed seed. The loom models (`slot_loom.rs`) put a
+//! model in the place of the `ArrayQueue` of each cell; these runs check the
+//! shipped code on real threads: no push back ever finds `to_sender` full (it would panic),
 //! and every value created is destroyed exactly once, by the end of the run.
+
+// Loom's atomics and cells work only inside a model.
+#![cfg(not(loom))]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};

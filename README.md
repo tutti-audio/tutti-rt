@@ -50,7 +50,8 @@ fn main() {
 |---|---|
 | Levels, statuses and totals read out of the callback | [`tutti-rt-metrics`](crates/tutti-rt-metrics) |
 | A small value copied whole, or the latest of many settings | [`tutti-rt-seqlock`](crates/tutti-rt-seqlock) |
-| Lending an object to the callback, swapping it and getting it back | [`tutti-rt-slot`](crates/tutti-rt-slot) |
+| A description that the callback only reads, such as a tempo map or a table | [`arc-lend`](https://docs.rs/arc-lend), a crate of its own |
+| Lending an object that the callback may change, swapping it and getting it back | [`tutti-rt-slot`](crates/tutti-rt-slot) |
 | "Something happened" notes from a callback, taken later | [`tutti-rt-request-flags`](crates/tutti-rt-request-flags) |
 | Waking an `async` task | [`tutti-rt-notify`](crates/tutti-rt-notify) |
 | Logging | [`tutti-rt-log`](crates/tutti-rt-log) |
