@@ -1,8 +1,11 @@
 //! The sender and the receiver on two threads, for many rounds of random
-//! operations from a fixed seed. The loom models (`slot_loom.rs`) take each
-//! `ArrayQueue` call as one step; these runs check the shipped code on real
-//! threads: no push back ever finds `to_sender` full (it would panic),
+//! operations from a fixed seed. The loom models (`slot_loom.rs`) put a
+//! model in the place of the `ArrayQueue` of each cell; these runs check the
+//! shipped code on real threads: no push back ever finds `to_sender` full (it would panic),
 //! and every value created is destroyed exactly once, by the end of the run.
+
+// Loom's atomics and cells work only inside a model.
+#![cfg(not(loom))]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -100,7 +103,14 @@ fn run(seed: u64) {
 
         let mut rng = Prng(seed);
         for _ in 0..ROUNDS {
-            match rng.below(6) {
+            match rng.below(8) {
+                6..=7 => {
+                    if ledger.created.load(Ordering::Relaxed) < ROUNDS {
+                        let value = Tracked::new(&ledger);
+                        // The value taken out, or the refused one; either is dropped here.
+                        drop(sender.replace_pending(value));
+                    }
+                }
                 0..=2 => {
                     if ledger.created.load(Ordering::Relaxed) < ROUNDS {
                         let value = Tracked::new(&ledger);
@@ -143,7 +153,7 @@ fn run(seed: u64) {
 }
 
 /// **No value is duplicated or lost, and no return finds the queue full**, over
-/// several seeds of random sends, recalls, take-backs, receives and takes.
+/// several seeds of random sends, replacements, recalls, take-backs, receives and takes.
 #[test]
 fn random_operations_on_two_threads_never_duplicate_or_lose_a_value() {
     for seed in [1, 2, 3, 0xdead_beef, 0x1234_5678_9abc_def0] {
@@ -238,6 +248,124 @@ fn a_send_racing_the_receivers_drop_never_strands_the_value() {
                 Ok(()) => assert_eq!(back, Some(Returned::Dropped(round)), "round {round}"),
                 Err(value) => assert_eq!((value, back), (round, None), "round {round}"),
             }
+        }
+    });
+}
+
+/// **A replace racing a receive whose `keep` panics gives each value back exactly once.** Each
+/// round releases both threads at once; the receiver's `keep` unwinds without a message.
+#[test]
+fn a_replace_racing_a_panicking_keep_gives_each_value_back_once() {
+    const RACES: u32 = 20_000;
+    let barrier = std::sync::Barrier::new(2);
+    let (receivers, running) = std::sync::mpsc::channel::<SlotReceiver<u32>>();
+    let (done, finished) = std::sync::mpsc::channel::<SlotReceiver<u32>>();
+    std::thread::scope(|scope| {
+        let barrier = &barrier;
+        scope.spawn(move || {
+            for (round, mut receiver) in (0..RACES).zip(running) {
+                barrier.wait();
+                for _ in 0..round % 100 {
+                    std::hint::spin_loop();
+                }
+                let block = std::panic::AssertUnwindSafe(|| {
+                    receiver.receive(|_| {}, |_, _| std::panic::resume_unwind(Box::new(())));
+                });
+                assert!(std::panic::catch_unwind(block).is_err(), "keep ran");
+                done.send(receiver).expect("the control thread runs");
+            }
+        });
+        // Owned here, so that a failed assertion closes the channel and ends the other thread.
+        let receivers = receivers;
+        for _ in 0..RACES {
+            let (mut sender, mut receiver) = slot::<u32>();
+            sender.send(1).unwrap();
+            receiver.receive(|_| {}, |_, _| {});
+            sender.send(2).unwrap();
+            receivers.send(receiver).expect("the other thread runs");
+            barrier.wait();
+            let replaced = sender.replace_pending(3);
+            let mut receiver = finished.recv().expect("the audio thread runs");
+
+            let mut values = vec![*receiver.get_mut().expect("a value is here")];
+            values.push(match replaced {
+                Ok(old) => old,
+                Err(refused) => refused,
+            });
+            values.extend(std::iter::from_fn(|| sender.take_back()).map(Returned::into_inner));
+            values.sort_unstable();
+            assert_eq!(values, [1, 2, 3]);
+            assert!(!sender.is_pending() || replaced.is_ok(), "the take ended");
+        }
+    });
+}
+
+/// **Whoever sees the receiver dropped finds everything it gives back.** The control thread
+/// spins until it sees the drop and takes back at once.
+#[test]
+fn a_receiver_seen_dropped_has_given_everything_back() {
+    const RACES: u32 = 100_000;
+    let (receivers, dropping) = std::sync::mpsc::channel::<SlotReceiver<u32>>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            for receiver in dropping {
+                drop(receiver);
+            }
+        });
+        let receivers = receivers;
+        for round in 0..RACES {
+            let (mut sender, mut receiver) = slot::<u32>();
+            sender.send(1).unwrap();
+            receiver.receive(|_| {}, |_, _| {});
+            sender.send(2).unwrap();
+            receivers.send(receiver).expect("the other thread runs");
+            while !sender.is_receiver_dropped() {
+                std::hint::spin_loop();
+            }
+            assert_eq!(
+                sender.take_back(),
+                Some(Returned::Dropped(1)),
+                "round {round}"
+            );
+            assert_eq!(
+                sender.take_back(),
+                Some(Returned::Dropped(2)),
+                "round {round}"
+            );
+        }
+    });
+}
+
+/// **A value is pending until a dropping receiver has given it back.** The control thread sends,
+/// the receiver is dropped on another thread, and as soon as the value is no longer pending it is
+/// there to take back.
+#[test]
+fn a_value_is_pending_until_a_dropping_receiver_gave_it_back() {
+    const RACES: u32 = 100_000;
+    let barrier = std::sync::Barrier::new(2);
+    let (receivers, dropping) = std::sync::mpsc::channel::<SlotReceiver<u32>>();
+    std::thread::scope(|scope| {
+        let barrier = &barrier;
+        scope.spawn(move || {
+            for receiver in dropping {
+                barrier.wait();
+                drop(receiver);
+            }
+        });
+        let receivers = receivers;
+        for round in 0..RACES {
+            let (mut sender, receiver) = slot::<u32>();
+            sender.send(round).unwrap();
+            receivers.send(receiver).expect("the other thread runs");
+            barrier.wait();
+            while sender.is_pending() {
+                std::hint::spin_loop();
+            }
+            assert_eq!(
+                sender.take_back(),
+                Some(Returned::Dropped(round)),
+                "round {round}"
+            );
         }
     });
 }

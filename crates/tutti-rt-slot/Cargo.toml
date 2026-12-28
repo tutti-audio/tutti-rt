@@ -28,7 +28,8 @@ crossbeam-utils = "0.8.21"
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }
 
 # Under `--cfg loom` the slot's atomics are loom's, so `tests/slot_loom.rs` checks the
-# shipped protocol. `ArrayQueue` is not: a model takes each of its calls as one step.
+# shipped protocol. The cells are models of `ArrayQueue` there; the queue of returns is the
+# real one, and a model takes each of its calls as one step.
 [target.'cfg(loom)'.dependencies]
 loom = "0.7"
 

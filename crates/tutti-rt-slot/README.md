@@ -7,6 +7,7 @@ Lend an object, such as a synthesizer or an effect, to your audio callback, swap
 
 - The audio callback owns the object while it runs, and never waits for your other threads.
 - Swap it for a new one, carrying state across.
+- Change the new one for a newer one before the callback has taken it, without a gap.
 - Ask for it back to reconfigure it, and say why.
 - The object is never destroyed on the audio thread by surprise.
 

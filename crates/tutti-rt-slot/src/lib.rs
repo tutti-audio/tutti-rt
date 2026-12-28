@@ -114,6 +114,7 @@
 //!
 //! - To give the audio thread a value or a replacement: [`SlotSender::send`]. A replacement needs
 //!   [three steps in order](SlotSender::send), listed on `send`.
+//! - To change a value the audio thread has not taken yet: [`SlotSender::replace_pending`].
 //! - To ask for it back: [`SlotSender::recall`].
 //! - To collect what returns: [`SlotSender::take_back`]. A [`Returned`] says why it came back.
 //! - To tell the audio thread why it was recalled: [`slot_with_reason`].
@@ -130,59 +131,82 @@
 
 // How the slot works.
 //
-// The protocol.
+// The parts.
 //
-// Two bounded queues from `crossbeam-queue`, one state word and one flag:
+// - `to_receiver`: three cells, each a `crossbeam_queue::ArrayQueue` of capacity 1 (`sync.rs`).
+//   A sent value waits in one of them.
+// - `to_sender`: a queue of capacity 4 that carries each `Returned`.
+// - The state word (`send_state.rs`): the cell a sent value waits in, the cell the receiver is
+//   taking one from, and two bits for the receiver's drop.
+// - The `recall` flag, raised by a recall and lowered by the receiver once it has answered.
 //
-// - `to_receiver` (capacity 1) carries a sent value.
-// - `to_sender` (capacity 2) carries a `Returned`.
-// - The state word says where a sent value is: none is on its way, one is in `to_receiver` (stored
-//   after its push), the receiver is taking it, or the receiver is closed.
-// - The `recall` flag is raised by a recall and lowered by the receiver once it has answered.
+// Who may touch a cell.
 //
-// Only the end that moves the word out of "in `to_receiver`" pops it. So a pop never meets a push
-// or another pop that is not finished.
-//
-// The reason of a recall is one `crossbeam_utils::atomic::AtomicCell<Option<W>>`, which is why `W`
-// is `Copy`. The constructor refuses at compile time a `W` for which the cell would need a lock.
+// The sender pushes only into a cell the state does not name, and then names it as waiting. The
+// receiver takes a waiting value by swapping the two names in one atomic step, so that the cell is
+// now "being taken", and only then pops it; it clears the name once it has pushed back what the
+// take returns. The sender pops a cell only if the state never named it, or after its own
+// compare-and-swap took the name away, which the receiver's swap would have made fail.
 //
 // What can wait.
 //
-// `ArrayQueue` makes no system call and takes no lock. But its pop spins while a push into the
-// same slot is unfinished, and its push spins while a pop is.
+// `ArrayQueue` makes no system call and takes no lock. But its pop spins while a push into the same
+// place is unfinished, and its push spins while a pop is. By the rule above no push into a cell
+// ever meets a pop of it, or the reverse: the sender never chooses the cell the receiver is taking
+// from, however long the receiver is preempted there, and the receiver pops a cell only after the
+// sender named it, which is after the push finished. So `send`, `replace_pending`, `recall`,
+// `receive` and the receiver's drop never wait for the other thread, even one that is preempted
+// part way through a call. `take_back` is the exception: it spins while the receiver is part way
+// through the push it pops. The receiver's push into `to_sender` could meet an unfinished
+// `take_back` only if it were a fifth, which the bound below rules out.
 //
-// The state word keeps `receive`, `send`, `recall` and the receiver's drop
-// from meeting either case. They never wait for the other thread, even one that is preempted part
-// way through a call. `take_back` is the exception.
+// Why three cells are enough.
 //
-// Why a push into `to_sender` never fails.
+// At most two cells are in use at any moment: the one the receiver is taking from and the one the
+// next value waits in. There is one receiver, so one take; and a second value waits only in place
+// of the first, which `replace_pending` does by filling a third cell before it renames. So a free
+// cell always exists. Fewer do not do: with two cells, a replacement during a take would have to
+// push into the cell being popped, or withdraw the waiting value first and leave a block with
+// nothing.
 //
-// The receiver cannot wait for room, so room must be certain. `send` is refused unless nothing
-// is in flight: no value is on its way, `recall` is lowered, the receiver is alive and `to_sender`
-// is empty.
+// Bounds on the loops.
+//
+// The receiver has none of its own: it takes a value with one atomic operation (`send_state.rs`
+// says which instructions that is). The sender's compare-and-swap fails only if the receiver
+// changed the word. While `send` has a value to name, the receiver can end the take it was in,
+// begin its drop, or flip the fields with nothing waiting: it looked, a recall withdrew the
+// value, and `send` read the word before the flip and the recall flag after the receiver lowered
+// it. While a value waits the receiver can end the take before it, then take this one, after
+// which none waits. Each happens at most once while one call runs, so each of the sender's loops
+// runs a fixed number of times at most.
+//
+// Why four places are enough.
+//
+// The receiver cannot wait for room, so room must be certain. `send` is admitted only when no value
+// waits, the recall flag is down, the receiver is not being dropped, and `to_sender` has at most
+// one return in it, and that only during a take. (`replace_pending` causes no return: the value it
+// takes out goes back from the call itself.)
+//
+// From an admitted send to the next one, the receiver can push at most:
+//
+// 1. the old value of the take that is under way, as `Replaced`;
+// 2. when it takes the value just sent, the value it had, as `Replaced`;
+// 3. then one of: the new value as `Recalled`; or, at the receiver's drop, as `Dropped`.
+//
+// A drop before step 2 pushes two, the value it has and the one that waits, both as `Dropped`, in
+// place of steps 2 and 3. No other push is possible without another admitted send: a value is taken
+// only after it was sent, and a recall gives back the value once. So at most three returns follow
+// the one that may already be there. All four places can be used: send during a take while the
+// return of an earlier one still waits, let that take and the next push theirs, and recall.
+//
+// Each admitted send starts the count again, having found at most one return there.
 //
 // The state word and the flag are cleared only after the pushes they cover, with `Release`, and
-// `send` reads them with `Acquire` before it looks at `to_sender`. So a send that is admitted
-// finds every earlier return already in `to_sender`, and the sender has emptied it with
-// `take_back`.
+// `send` reads them with `Acquire` before it looks at `to_sender`. So it counts every return that
+// is not one of the three above.
 //
-// From then on the receiver pushes at most two returns before the sender takes one back:
-//
-// - the old value as `Returned::Replaced` when it receives the send, and then the new value as
-//   `Returned::Recalled` if a recall follows;
-// - the old value as `Replaced` and then the new one as `Returned::Dropped` if the receiver is
-//   dropped;
-// - on a drop with a send still in `to_receiver`, the value it has and the value on its way, both
-//   as `Dropped`.
-//
-// No other send is admitted until both are taken back, so `to_sender` has room for each push.
-//
-// Withdrawing a send.
-//
-// `recall` moves the state word from "in `to_receiver`" to "none". Exactly
-// one end can move it from there, so exactly one of the receiver and the sender gets the value.
-// If the sender does, it pops and returns the value at once. If the receiver does, the recall
-// reaches the receiver's value through the flag.
+// The reason of a recall is one `crossbeam_utils::atomic::AtomicCell<Option<W>>`, which is why `W`
+// is `Copy`. The constructor refuses at compile time a `W` for which the cell would need a lock.
 //
 // A recall always raises the flag, because a withdrawn send may have been a replacement and the
 // receiver may have an older value to give back. A flag the receiver finds with no value to answer
@@ -190,67 +214,83 @@
 //
 // The receiver going away.
 //
-// Dropping the `SlotReceiver` never destroys the value through the slot. The value goes back as
-// `Returned::Dropped`, and a send still on its way is withdrawn and goes back the same way. A
-// `send` that overlaps the drop either returns `Ok`, and the value comes back as `Dropped`, or
-// returns the value in its `Err`.
+// Dropping the `SlotReceiver` never destroys a value through the slot. It first marks the state as
+// closing, which refuses every later send and takes over a value that still waits; then it pushes
+// back what it has and that value, as `Returned::Dropped`; then it marks the state closed, which is
+// what `is_receiver_dropped` reads. So a `send` that overlaps the drop either returns `Ok`, and the
+// value comes back as `Dropped`, or returns the value in its `Err`.
 //
 // The drop belongs on a control thread; a debug build panics if it runs inside a `RealtimeScope`.
 // A receiver that is leaked returns nothing, so the sender must not wait for it.
 
 #![forbid(unsafe_code)]
 
-// `tests/slot_loom.rs` runs the shipped code under loom, over every interleaving of the state
-// word and the flag for a send, a recall and a receive against each other and against the
-// receiver's drop. `ArrayQueue` has no loom support, so a model takes each of its calls as one
-// step; the stress tests run the code on two threads with random operations and count every value
-// created against every value dropped or returned.
+// `tests/slot_loom.rs` runs the shipped code under loom, over the interleavings of the two ends'
+// atomics. `ArrayQueue` has no loom support, so under loom each cell is a model of one that fails
+// if a push meets a pop. `to_sender` is the real queue, whose calls a model takes as one step each;
+// the argument above and the stress tests, which run on two threads and count every value, cover
+// it.
 
+mod send_state;
 mod sync;
 
 use std::sync::Arc;
 
-use crate::sync::{AtomicBool, AtomicU8, Ordering};
+use crate::send_state::{AtomicSendState, ValueCell};
+use crate::sync::{AtomicBool, CellQueue, Ordering};
 use crossbeam_queue::ArrayQueue;
 use crossbeam_utils::atomic::AtomicCell;
 use tutti_rt_scope::ControlDrop;
 
-/// No sent value is on its way, and the receiver is there.
-const EMPTY: u8 = 0;
-/// A sent value is in `to_receiver`, its push finished.
-const SENT: u8 = 1;
-/// The receiver is taking the sent value: it pops it and pushes what it gives back.
-const TAKING: u8 = 2;
-/// The receiver is dropped, and everything it gives back is in `to_sender`.
-const CLOSED: u8 = 3;
-
 /// The state the two ends share.
 struct Shared<T, W> {
-    /// A sent value, capacity 1: the sender pushes it, and pops it only after
-    /// moving `state` off `SENT`, or before ever storing `SENT`.
-    to_receiver: ArrayQueue<T>,
-    /// What comes back, capacity 2 (see the crate's notes): the receiver pushes,
+    /// The three cells a sent value travels in. The sender pushes into one the
+    /// state does not name; an end pops one only after the state made it that end's.
+    to_receiver: [CellQueue<T>; 3],
+    /// What comes back, capacity 4 (see the notes at the top of the file): the receiver pushes,
     /// the sender pops.
     to_sender: ArrayQueue<Returned<T>>,
-    /// `EMPTY`, `SENT`, `TAKING` or `CLOSED`. An end pops `to_receiver` only
-    /// after it moved this off `SENT` itself.
-    state: AtomicU8,
-    /// Raised by a recall, lowered by the receiver after it answered or found
-    /// nothing to answer.
+    /// Which cell a sent value waits in, which one the receiver is taking from, and the
+    /// receiver's drop.
+    state: AtomicSendState,
+    /// Raised by a recall, lowered by the receiver after it answered or found nothing to answer.
     recall: AtomicBool,
     /// The reason of the last recall, until the next send.
     reason: AtomicCell<Option<W>>,
 }
 
 impl<T, W> Shared<T, W> {
-    /// Takes the sent value for the receiver, if there is one and the sender has
-    /// not withdrawn it. The state is `TAKING` until the caller stores the next.
+    fn cell(&self, cell: ValueCell) -> &CellQueue<T> {
+        &self.to_receiver[cell as usize]
+    }
+
+    /// Takes the value that waits, for the receiver. The take lasts until
+    /// [`AtomicSendState::finish_take`].
     fn claim(&self) -> Option<T> {
-        // `Acquire`: the push that `SENT` follows is visible to the pop.
-        self.state
-            .compare_exchange(SENT, TAKING, Ordering::Acquire, Ordering::Relaxed)
-            .ok()?;
-        self.to_receiver.pop()
+        let cell = self.state.claim()?;
+        // The cell was named after its push finished, so it has the value.
+        self.cell(cell).pop()
+    }
+
+    /// Pops a value the sender pushed and the receiver cannot take: the state never named its
+    /// cell, or the sender has just changed the state so that it no longer does.
+    ///
+    /// # Panics
+    ///
+    /// If the cell is empty, which would mean another end popped it. Only the receiver pops
+    /// besides the sender, and only a cell the state named when it claimed it.
+    fn pop_unclaimed_value(&self, cell: ValueCell) -> T {
+        self.cell(cell)
+            .pop()
+            .expect("a cell only the sender can pop still has its value")
+    }
+
+    /// Pushes a return. The caller is the receiver.
+    fn give_back(&self, returned: Returned<T>) {
+        // Four places are enough: see "Why four places are enough" at the top of the file.
+        if self.to_sender.push(returned).is_err() {
+            unreachable!("a send is admitted only with room for all that can follow it");
+        }
     }
 }
 
@@ -265,21 +305,11 @@ impl<T, W: Copy> Shared<T, W> {
     fn new() -> Self {
         let () = Self::REASON_IS_LOCK_FREE;
         Self {
-            to_receiver: ArrayQueue::new(1),
-            to_sender: ArrayQueue::new(2),
-            state: AtomicU8::new(EMPTY),
+            to_receiver: std::array::from_fn(|_| CellQueue::new()),
+            to_sender: ArrayQueue::new(4),
+            state: AtomicSendState::new(),
             recall: AtomicBool::new(false),
             reason: AtomicCell::new(None),
-        }
-    }
-
-    /// Pushes a return. The caller is the receiver, and the crate's invariant
-    /// leaves room.
-    fn give_back(&self, returned: Returned<T>) {
-        if self.to_sender.push(returned).is_err() {
-            unreachable!(
-                "a send is admitted only when `to_sender` is empty, and at most two returns follow"
-            );
         }
     }
 }
@@ -430,6 +460,9 @@ impl<T, W: Copy> SlotSender<T, W> {
     /// The next [`receive`](SlotReceiver::receive) takes it. If the receiver already has a value,
     /// it switches to the new one and returns the old one as [`Returned::Replaced`].
     ///
+    /// A send is accepted as soon as the receiver has begun to take the last one, even before
+    /// that `receive` has returned. The value waits for the block after.
+    ///
     /// # Sending a replacement
     ///
     /// To send while the receiver has a value, do these three steps in this order:
@@ -440,8 +473,8 @@ impl<T, W: Copy> SlotSender<T, W> {
     /// 3. Call `send`.
     ///
     /// The order matters. `receive` pushes the old value as [`Returned::Replaced`] and only then
-    /// marks the send received (`Release`), and `is_pending` loads that with `Acquire`. So once it
-    /// is `false`, step 2 finds the return.
+    /// ends its take (`Release`), and `is_pending` loads that with `Acquire`. So once it is
+    /// `false`, step 2 finds the return.
     ///
     /// If you drain first and check after, the receiver can receive between the two. The return is
     /// then waiting while `is_pending` is `false`, and `send` is refused.
@@ -450,15 +483,18 @@ impl<T, W: Copy> SlotSender<T, W> {
     /// raised. A recall raised after `is_pending` became `false` is answered at the next `receive`
     /// with a [`Returned::Recalled`]; until then `send` is refused. Drain again and retry.
     ///
+    /// While the last value still waits, use [`replace_pending`](Self::replace_pending) instead.
+    ///
     /// # Errors
     ///
-    /// Returns `Err(value)`, and changes nothing, while anything is in flight:
+    /// Returns `Err(value)`, and changes nothing, if:
     ///
-    /// - an earlier send has not been received;
-    /// - a returned value has not been [taken back](Self::take_back);
+    /// - an earlier send still waits for the receiver;
+    /// - a returned value has not been [taken back](Self::take_back). While the receiver is taking
+    ///   the last send, one returned value may still wait;
     /// - a recall is pending, which lasts until the receiver's next `receive`, even after it
     ///   withdrew a send;
-    /// - the receiver has been dropped.
+    /// - the receiver has been dropped, or is being dropped.
     ///
     /// # Examples
     ///
@@ -508,36 +544,126 @@ impl<T, W: Copy> SlotSender<T, W> {
     /// ```
     pub fn send(&mut self, value: T) -> Result<(), T> {
         let shared = &*self.shared;
-        // The state and the flag first, with `Acquire`, then the queue: each is
-        // cleared after the pushes it covers, so a cleared one shows them.
-        if shared.state.load(Ordering::Acquire) != EMPTY
+        // The state and the flag first, with `Acquire`, then the queue: each is cleared after the
+        // pushes it covers, so a cleared one shows them.
+        let mut state = shared.state.load();
+        // While the receiver takes the last one, what it gives back for it may already be here.
+        let room = usize::from(state.taking_cell().is_some());
+        if state.is_closing()
+            || state.sent_cell().is_some()
             || shared.recall.load(Ordering::Acquire)
-            || !shared.to_sender.is_empty()
+            || shared.to_sender.len() > room
         {
             return Err(value);
         }
-        shared.to_receiver.push(value)?;
-        // After the push (`Release`): whoever finds `SENT` finds the value.
-        if shared
+        // Named by nothing, and only this end can name a cell, so it stays this end's and empty.
+        let cell = ValueCell::other_than(None, state.taking_cell());
+        shared.cell(cell).push(value)?;
+        // Fails only if the receiver changed the word meanwhile: it ended a take, it flipped the
+        // fields for a value that a recall withdrew after it looked, or it is being dropped. None
+        // happens twice, so the loop ends.
+        while let Err(found) = shared
             .state
-            .compare_exchange(EMPTY, SENT, Ordering::Release, Ordering::Relaxed)
-            .is_err()
+            .compare_exchange(state, state.with_sent_cell(Some(cell)))
         {
-            // The receiver closed after the check above. It never saw `SENT`, so
-            // the value is still here and no one else pops it.
-            if let Some(value) = shared.to_receiver.pop() {
-                return Err(value);
+            if found.is_closing() {
+                return Err(shared.pop_unclaimed_value(cell));
             }
+            state = found;
         }
-        // After `SENT`: a receiver that reads no reason finds the value.
+        // After the state: a receiver that reads no reason finds the value.
         shared.reason.store(None);
         Ok(())
     }
 
+    /// Puts `value` in the place of a sent value that waits, and returns that one.
+    ///
+    /// Use it when the value you sent is out of date before the audio thread has taken it. The
+    /// receiver finds one of the two at every moment, so no block passes between them with
+    /// nothing sent, as one could after [`recall`](Self::recall) and [`send`](Self::send).
+    ///
+    /// The returned value was never received: no closure of [`receive`](SlotReceiver::receive)
+    /// ran on it, and it does not come back through [`take_back`](Self::take_back).
+    ///
+    /// # Errors
+    ///
+    /// Returns `value` back, and changes nothing, if no sent value waits: none was sent, the
+    /// receiver took it or is taking it, a recall withdrew it, or the receiver is dropped or
+    /// being dropped. To send then, see [Sending the newest value](#sending-the-newest-value).
+    ///
+    /// # Sending the newest value
+    ///
+    /// To have the audio thread get the newest value, whether or not it took the last one,
+    /// replace; if that is refused, wait for the take to end, take back what returned, and send:
+    ///
+    /// ```
+    /// use tutti_rt_slot::{SlotSender, slot};
+    ///
+    /// fn send_newest<T>(sender: &mut SlotSender<T>, value: T) -> Result<(), T> {
+    ///     let value = match sender.replace_pending(value) {
+    ///         Ok(_stale) => return Ok(()),
+    ///         Err(value) => value,
+    ///     };
+    ///     // Nothing waits. If the audio thread is in the middle of taking the last value, this
+    ///     // lasts until that `receive` has given back what it replaced.
+    ///     while sender.is_pending() {
+    ///         std::thread::yield_now();
+    ///     }
+    ///     while sender.take_back().is_some() {} // destroyed here, on the control thread
+    ///     sender.send(value)
+    /// }
+    ///
+    /// let (mut sender, mut receiver) = slot::<u32>();
+    /// assert_eq!(send_newest(&mut sender, 1), Ok(())); // the first: sent
+    /// assert_eq!(send_newest(&mut sender, 2), Ok(())); // 1 still waits: replaced
+    /// receiver.receive(|_| {}, |_, _| {});
+    /// assert_eq!(send_newest(&mut sender, 3), Ok(())); // 2 was taken: sent
+    /// assert_eq!(receiver.receive(|_| {}, |_, _| {}), Some(&mut 3));
+    /// ```
+    ///
+    /// A program that also recalls values, or wants them back from a dropped receiver, uses what
+    /// `take_back` returns here instead of dropping it.
+    ///
+    /// The `send` at the end is still refused while a [recall](Self::recall) is pending, until the
+    /// receiver's next `receive`, and once the receiver is being dropped.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_rt_slot::slot;
+    ///
+    /// let (mut sender, mut receiver) = slot::<u32>();
+    /// assert_eq!(sender.replace_pending(1), Err(1)); // nothing was sent
+    /// sender.send(1).unwrap();
+    /// assert_eq!(sender.replace_pending(2), Ok(1)); // 1 never reaches the audio thread
+    /// assert_eq!(receiver.receive(|_| {}, |_, _| {}), Some(&mut 2));
+    /// assert_eq!(sender.replace_pending(3), Err(3)); // 2 was taken
+    /// ```
+    pub fn replace_pending(&mut self, value: T) -> Result<T, T> {
+        let shared = &*self.shared;
+        let mut value = value;
+        let mut state = shared.state.load();
+        // The receiver ends a take once while a value waits; anything else it does leaves none
+        // waiting. So this goes round at most twice.
+        while let Some(old_cell) = state.sent_cell() {
+            let new_cell = ValueCell::other_than(Some(old_cell), state.taking_cell());
+            shared.cell(new_cell).push(value)?;
+            match shared
+                .state
+                .compare_exchange(state, state.with_sent_cell(Some(new_cell)))
+            {
+                Ok(()) => return Ok(shared.pop_unclaimed_value(old_cell)),
+                Err(found) => state = found,
+            }
+            value = shared.pop_unclaimed_value(new_cell);
+        }
+        Err(value)
+    }
+
     /// Asks for the value back.
     ///
-    /// A send the receiver has not received is withdrawn and returned here at once. A value the
-    /// receiver has comes back through [`take_back`](Self::take_back) after its next
+    /// A send that still waits is withdrawn and returned here at once. A value the receiver has,
+    /// or is taking, comes back through [`take_back`](Self::take_back) after its next
     /// [`receive`](SlotReceiver::receive), and this call returns `None`.
     ///
     /// `why` is what [`SlotReceiver::recall_reason`] returns from now until the next send. It is
@@ -560,15 +686,23 @@ impl<T, W: Copy> SlotSender<T, W> {
     pub fn recall(&mut self, why: W) -> Option<T> {
         let shared = &*self.shared;
         shared.reason.store(Some(why));
-        // Either this or the receiver's claim moves the state off `SENT`, never
-        // both. Only this end pushes, so the pop meets no unfinished push.
-        // `Relaxed`: nothing is published with this store. The receiver only
-        // fails its claim on it, and this thread makes the next push.
-        let withdrawn = shared
-            .state
-            .compare_exchange(SENT, EMPTY, Ordering::Relaxed, Ordering::Relaxed)
-            .ok()
-            .and_then(|_| shared.to_receiver.pop());
+        // Either this or the receiver's claim gets a waiting value, never both. As in
+        // `replace_pending`, this goes round at most twice.
+        let mut withdrawn = None;
+        let mut state = shared.state.load();
+        while let Some(cell) = state.sent_cell() {
+            match shared
+                .state
+                .compare_exchange(state, state.with_sent_cell(None))
+            {
+                Ok(()) => {
+                    withdrawn = Some(shared.pop_unclaimed_value(cell));
+                    break;
+                }
+                Err(found) => state = found,
+            }
+        }
+        // After the reason, so a receiver that sees the flag reads it (`Release`).
         shared.recall.store(true, Ordering::Release);
         withdrawn
     }
@@ -610,8 +744,12 @@ impl<T, W: Copy> SlotSender<T, W> {
         self.shared.to_sender.pop()
     }
 
-    /// Returns `true` if a value was sent and neither [`receive`](SlotReceiver::receive) nor
-    /// [`recall`](Self::recall) has taken it yet.
+    /// Returns `true` while a sent value waits for the receiver or is being taken by it.
+    ///
+    /// It is `false` once the [`receive`](SlotReceiver::receive) that took the value has pushed
+    /// back what it replaced, once [`recall`](Self::recall) has withdrawn it, or once the
+    /// receiver is dropped. A [`send`](Self::send) can be accepted while this is `true`, during a
+    /// take.
     ///
     /// # Examples
     ///
@@ -626,7 +764,8 @@ impl<T, W: Copy> SlotSender<T, W> {
     /// ```
     #[must_use]
     pub fn is_pending(&self) -> bool {
-        matches!(self.shared.state.load(Ordering::Acquire), SENT | TAKING)
+        let state = self.shared.state.load();
+        !state.is_closed() && state.has_named_cell()
     }
 
     /// Returns `true` if the [`SlotReceiver`] was dropped. Every [`send`](Self::send) is then
@@ -643,7 +782,7 @@ impl<T, W: Copy> SlotSender<T, W> {
     /// ```
     #[must_use]
     pub fn is_receiver_dropped(&self) -> bool {
-        self.shared.state.load(Ordering::Acquire) == CLOSED
+        self.shared.state.load().is_closed()
     }
 }
 
@@ -659,9 +798,8 @@ impl<T, W: Copy> Drop for Replacing<'_, T, W> {
         if let Some(old) = self.old.take() {
             self.shared.give_back(Returned::Replaced(old));
         }
-        // After the pop and the return: the sender pushes again only after it
-        // sees this.
-        self.shared.state.store(EMPTY, Ordering::Release);
+        // After the pop and the return.
+        self.shared.state.finish_take();
     }
 }
 
@@ -693,8 +831,9 @@ impl<T, W: Copy> SlotReceiver<T, W> {
     ///   cleared.
     ///
     /// A closure that is not needed is not run. It allocates nothing, frees nothing and never
-    /// waits: it pops a value only after its push has finished, and pushes at most two returns,
-    /// each into room the sender's checks leave (see the notes at the top of the file).
+    /// waits. However often the sender replaces meanwhile, it takes the value that waits with one
+    /// atomic operation. A value sent or replaced during the call is received by this one or the
+    /// next.
     ///
     /// # Panics
     ///
@@ -739,6 +878,7 @@ impl<T, W: Copy> SlotReceiver<T, W> {
                 keep(old, new);
             }
         }
+        // `Acquire`: the recall's reason, and the withdrawal it made, are visible after it.
         if shared.recall.load(Ordering::Acquire) {
             let mut recalling = Recalling {
                 shared,
@@ -810,33 +950,18 @@ impl<T, W: Copy> SlotReceiver<T, W> {
 impl<T, W> Drop for SlotReceiver<T, W> {
     fn drop(&mut self) {
         let shared = &*self.shared;
-        // The two pushes are the most the sender's checks leave room for.
+        // From here no send is accepted, and a value that still waited is this end's.
+        let waiting = shared.state.begin_close();
         if let Some(value) = self.value.take() {
-            push_dropped(shared, value);
+            shared.give_back(Returned::Dropped(value));
         }
-        // Close after the pushes: a sender that sees `CLOSED` takes them back.
-        if shared
-            .state
-            .compare_exchange(EMPTY, CLOSED, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
+        if let Some(cell) = waiting
+            && let Some(value) = shared.cell(cell).pop()
         {
-            // A value is on its way. Only a recall takes it first, and no send
-            // follows a recall until the receiver answers it, so the store
-            // overwrites no newer send.
-            if let Some(value) = shared.claim() {
-                push_dropped(shared, value);
-            }
-            shared.state.store(CLOSED, Ordering::Release);
+            shared.give_back(Returned::Dropped(value));
         }
-    }
-}
-
-/// Pushes a value as dropped; not on the audio thread (the drop is control-side).
-fn push_dropped<T, W>(shared: &Shared<T, W>, value: T) {
-    if shared.to_sender.push(Returned::Dropped(value)).is_err() {
-        unreachable!(
-            "a send is admitted only when `to_sender` is empty, and at most two returns follow"
-        );
+        // After the pushes: a sender that sees the receiver dropped finds them.
+        shared.state.finish_close();
     }
 }
 
