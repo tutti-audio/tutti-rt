@@ -114,7 +114,7 @@
 //!
 //! - To give the audio thread a value or a replacement: [`SlotSender::send`]. A replacement needs
 //!   [three steps in order](SlotSender::send), listed on `send`.
-//! - To change a value the audio thread has not taken yet: [`SlotSender::replace`].
+//! - To change a value the audio thread has not taken yet: [`SlotSender::replace_pending`].
 //! - To ask for it back: [`SlotSender::recall`].
 //! - To collect what returns: [`SlotSender::take_back`]. A [`Returned`] says why it came back.
 //! - To tell the audio thread why it was recalled: [`slot_with_reason`].
@@ -154,7 +154,7 @@
 // same place is unfinished, and its push spins while a pop is. By the rule above no push into a
 // cell ever meets a pop of it, or the reverse: the sender never chooses the cell the receiver is
 // taking from, however long the receiver is preempted there, and the receiver pops a cell only
-// after the sender named it, which is after the push finished. So `send`, `replace`, `recall`,
+// after the sender named it, which is after the push finished. So `send`, `replace_pending`, `recall`,
 // `receive` and the receiver's drop never wait for the other thread, even one that is preempted
 // part way through a call. `take_back` is the exception: it spins while the receiver is part way
 // through the push it pops. The receiver's push into `to_sender` could meet an unfinished
@@ -164,7 +164,7 @@
 //
 // At most two cells are in use at any moment: the one the receiver is taking from and the one the
 // next value waits in. There is one receiver, so one take; and a second value waits only in place
-// of the first, which `replace` does by filling a third cell before it renames. So a free cell
+// of the first, which `replace_pending` does by filling a third cell before it renames. So a free cell
 // always exists. Fewer do not do: with two cells, a replacement during a take would have to push
 // into the cell being popped, or withdraw the waiting value first and leave a block with nothing.
 //
@@ -180,7 +180,7 @@
 //
 // The receiver cannot wait for room, so room must be certain. `send` is admitted only when no
 // value waits, the recall flag is down, the receiver is not being dropped, and `to_sender` has at
-// most one return in it, and that only during a take. (`replace` causes no return: the value it
+// most one return in it, and that only during a take. (`replace_pending` causes no return: the value it
 // takes out goes back from the call itself.)
 //
 // From an admitted send to the next one, the receiver can push at most:
@@ -264,11 +264,7 @@ impl<T, W> Shared<T, W> {
     fn claim(&self) -> Option<T> {
         let cell = self.state.claim()?;
         // The cell was named after its push finished, so it has the value.
-        let value = self.cell(cell).pop();
-        if value.is_none() {
-            self.state.finish_take();
-        }
-        value
+        self.cell(cell).pop()
     }
 
     /// Pops a value the sender pushed and the receiver cannot take: the state never named its
@@ -482,7 +478,7 @@ impl<T, W: Copy> SlotSender<T, W> {
     /// raised. A recall raised after `is_pending` became `false` is answered at the next `receive`
     /// with a [`Returned::Recalled`]; until then `send` is refused. Drain again and retry.
     ///
-    /// While the last value still waits, use [`replace`](Self::replace) instead.
+    /// While the last value still waits, use [`replace_pending`](Self::replace_pending) instead.
     ///
     /// # Errors
     ///
@@ -490,7 +486,7 @@ impl<T, W: Copy> SlotSender<T, W> {
     ///
     /// - an earlier send still waits for the receiver;
     /// - a returned value has not been [taken back](Self::take_back). While the receiver is taking
-    ///   the last send, one that waits does not count: it is usually the value that take returns;
+    ///   the last send, one returned value may still wait;
     /// - a recall is pending, which lasts until the receiver's next `receive`, even after it
     ///   withdrew a send;
     /// - the receiver has been dropped, or is being dropped.
@@ -587,7 +583,40 @@ impl<T, W: Copy> SlotSender<T, W> {
     ///
     /// Returns `value` back, and changes nothing, if no sent value waits: none was sent, the
     /// receiver took it or is taking it, a recall withdrew it, or the receiver is dropped or
-    /// being dropped. [`send`](Self::send) is then the call to try.
+    /// being dropped. To send then, see [Sending the newest value](#sending-the-newest-value).
+    ///
+    /// # Sending the newest value
+    ///
+    /// To have the audio thread get the newest value, whether or not it took the last one,
+    /// replace; if that is refused, wait for the take to end, take back what returned, and send:
+    ///
+    /// ```
+    /// use tutti_rt_slot::{SlotSender, slot};
+    ///
+    /// fn send_newest<T>(sender: &mut SlotSender<T>, value: T) -> Result<(), T> {
+    ///     let value = match sender.replace_pending(value) {
+    ///         Ok(_stale) => return Ok(()),
+    ///         Err(value) => value,
+    ///     };
+    ///     // Nothing waits. If the audio thread is in the middle of taking the last value, this
+    ///     // lasts until that `receive` has given back what it replaced.
+    ///     while sender.is_pending() {
+    ///         std::thread::yield_now();
+    ///     }
+    ///     while sender.take_back().is_some() {} // destroyed here, on the control thread
+    ///     sender.send(value)
+    /// }
+    ///
+    /// let (mut sender, mut receiver) = slot::<u32>();
+    /// assert_eq!(send_newest(&mut sender, 1), Ok(())); // the first: sent
+    /// assert_eq!(send_newest(&mut sender, 2), Ok(())); // 1 still waits: replaced
+    /// receiver.receive(|_| {}, |_, _| {});
+    /// assert_eq!(send_newest(&mut sender, 3), Ok(())); // 2 was taken: sent
+    /// assert_eq!(receiver.receive(|_| {}, |_, _| {}), Some(&mut 3));
+    /// ```
+    ///
+    /// The `send` at the end is still refused while a [recall](Self::recall) is pending, until the
+    /// receiver's next `receive`, and once the receiver is being dropped.
     ///
     /// # Examples
     ///
@@ -595,14 +624,13 @@ impl<T, W: Copy> SlotSender<T, W> {
     /// use tutti_rt_slot::slot;
     ///
     /// let (mut sender, mut receiver) = slot::<u32>();
-    /// assert_eq!(sender.replace(1), Err(1)); // nothing was sent
+    /// assert_eq!(sender.replace_pending(1), Err(1)); // nothing was sent
     /// sender.send(1).unwrap();
-    /// assert_eq!(sender.replace(2), Ok(1)); // 1 never reaches the audio thread
+    /// assert_eq!(sender.replace_pending(2), Ok(1)); // 1 never reaches the audio thread
     /// assert_eq!(receiver.receive(|_| {}, |_, _| {}), Some(&mut 2));
-    /// assert_eq!(sender.replace(3), Err(3)); // 2 was taken: send instead
-    /// assert!(sender.send(3).is_ok());
+    /// assert_eq!(sender.replace_pending(3), Err(3)); // 2 was taken
     /// ```
-    pub fn replace(&mut self, value: T) -> Result<T, T> {
+    pub fn replace_pending(&mut self, value: T) -> Result<T, T> {
         let shared = &*self.shared;
         let mut value = value;
         let mut state = shared.state.load();
@@ -649,7 +677,7 @@ impl<T, W: Copy> SlotSender<T, W> {
     pub fn recall(&mut self, why: W) -> Option<T> {
         let shared = &*self.shared;
         shared.reason.store(Some(why));
-        // Either this or the receiver's claim gets a waiting value, never both. As in `replace`,
+        // Either this or the receiver's claim gets a waiting value, never both. As in `replace_pending`,
         // this goes round at most twice.
         let mut withdrawn = None;
         let mut state = shared.state.load();

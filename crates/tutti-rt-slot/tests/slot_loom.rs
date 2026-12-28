@@ -110,7 +110,7 @@ fn a_replace_racing_a_receive_loses_nothing_and_opens_no_gap() {
             (receiver, first)
         });
         let_other_thread_go_first();
-        let replaced = sender.replace(2);
+        let replaced = sender.replace_pending(2);
         let (mut receiver, first) = audio.join().unwrap();
         let expected = match replaced {
             Ok(old) => {
@@ -136,8 +136,8 @@ fn a_receive_after_a_send_always_has_a_value_while_replaces_run() {
         sender.send(1).unwrap();
         let audio = thread::spawn(move || receiver.receive(|_| {}, |_, _| {}).copied());
         let_other_thread_go_first();
-        let _ = sender.replace(2);
-        let _ = sender.replace(3);
+        let _ = sender.replace_pending(2);
+        let _ = sender.replace_pending(3);
         assert!(audio.join().unwrap().is_some());
     });
 }
@@ -154,7 +154,7 @@ fn a_recall_after_a_replace_racing_a_receive_gets_each_value_once() {
             receiver
         });
         let_other_thread_go_first();
-        let replaced = sender.replace(2);
+        let replaced = sender.replace_pending(2);
         let withdrawn = sender.recall(());
         let mut receiver = audio.join().unwrap();
         // Answers a recall the first block did not see.
@@ -211,7 +211,7 @@ fn a_replace_and_a_recall_meeting_the_end_of_a_take_get_the_waiting_value() {
                 if recall {
                     assert_eq!(sender.recall(()), Some(2));
                 } else {
-                    assert_eq!(sender.replace(3), Ok(2));
+                    assert_eq!(sender.replace_pending(3), Ok(2));
                 }
             }
             audio.join().unwrap();
@@ -236,7 +236,7 @@ fn a_replace_racing_a_panicking_keep_gets_each_value_once() {
             receiver
         });
         let_other_thread_go_first();
-        let replaced = sender.replace(3);
+        let replaced = sender.replace_pending(3);
         let mut receiver = audio.join().unwrap();
 
         let mut values = vec![*receiver.get_mut().unwrap()];
@@ -255,7 +255,7 @@ fn a_drop_racing_a_replace_gets_every_value_back() {
         sender.send(1).unwrap();
         let dropping = thread::spawn(move || drop(receiver));
         let_other_thread_go_first();
-        let replaced = sender.replace(2);
+        let replaced = sender.replace_pending(2);
         dropping.join().unwrap();
         let mut values = take_all(&mut sender);
         values.push(replaced.unwrap_or_else(|value| value));

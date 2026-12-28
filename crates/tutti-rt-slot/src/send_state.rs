@@ -50,9 +50,16 @@ impl ValueCell {
     }
 }
 
-// The byte: two fields of two bits that each name a cell, a bit that says which field is which,
-// and the two bits of the receiver's drop. The receiver takes a sent value by flipping
-// `FIELDS_SWAPPED_BIT`, which turns "the cell that waits" into "the cell being taken" in one step.
+// The byte, from its highest bit:
+//
+//     7      6       5        4                3 2            1 0
+//     -  CLOSED  CLOSING  FIELDS_SWAPPED   second field   first field
+//
+// A field holds 0 for no cell, or 1 to 3 for a cell. With `FIELDS_SWAPPED` clear the first field
+// is the cell that waits and the second the cell being taken; with it set, the other way round.
+//
+// The receiver takes a sent value by flipping `FIELDS_SWAPPED`, which turns "the cell that
+// waits" into "the cell being taken" in one step. The other two bits are the receiver's drop.
 const CELL_FIELD_MASK: u8 = 0b11;
 const SECOND_FIELD_SHIFT: u8 = 2;
 const FIELDS_SWAPPED_BIT: u8 = 1 << 4;

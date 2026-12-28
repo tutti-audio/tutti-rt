@@ -105,7 +105,7 @@ fn run(seed: u64) {
                     if ledger.created.load(Ordering::Relaxed) < ROUNDS {
                         let value = Tracked::new(&ledger);
                         // The value taken out, or the refused one; either is dropped here.
-                        drop(sender.replace(value));
+                        drop(sender.replace_pending(value));
                     }
                 }
                 0..=2 => {
@@ -281,7 +281,7 @@ fn a_replace_racing_a_panicking_keep_gives_each_value_back_once() {
             sender.send(2).unwrap();
             receivers.send(receiver).expect("the other thread runs");
             barrier.wait();
-            let replaced = sender.replace(3);
+            let replaced = sender.replace_pending(3);
             let mut receiver = finished.recv().expect("the audio thread runs");
 
             let mut values = vec![*receiver.get_mut().expect("a value is here")];

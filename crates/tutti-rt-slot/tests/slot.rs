@@ -439,7 +439,11 @@ fn a_send_during_a_take_is_admitted_and_arrives_next() {
         |_| panic!("no recall"),
         |_, _| {
             assert!(sender.is_pending(), "the take is under way");
-            assert_eq!(sender.replace(3), Err(3), "2 is taken, so nothing waits");
+            assert_eq!(
+                sender.replace_pending(3),
+                Err(3),
+                "2 is taken, so nothing waits"
+            );
             assert_eq!(sender.send(3), Ok(()));
             assert_eq!(sender.send(4), Err(4), "3 waits");
         },
@@ -495,19 +499,19 @@ fn a_return_waiting_after_the_take_stops_a_send() {
 #[test]
 fn a_replace_swaps_the_value_that_waits() {
     let (mut sender, mut receiver) = slot::<u32>();
-    assert_eq!(sender.replace(1), Err(1), "nothing waits");
+    assert_eq!(sender.replace_pending(1), Err(1), "nothing waits");
     sender.send(1).unwrap();
-    assert_eq!(sender.replace(2), Ok(1));
+    assert_eq!(sender.replace_pending(2), Ok(1));
     assert_eq!(
         sender.send(9),
         Err(9),
         "2 waits, in another cell than 1 did"
     );
-    assert_eq!(sender.replace(3), Ok(2));
+    assert_eq!(sender.replace_pending(3), Ok(2));
     assert!(sender.is_pending());
     let taken = receiver.receive(|_| panic!("no recall"), |_, _| panic!("nothing to keep"));
     assert_eq!(taken, Some(&mut 3));
-    assert_eq!(sender.replace(4), Err(4), "3 was taken");
+    assert_eq!(sender.replace_pending(4), Err(4), "3 was taken");
     assert_eq!(sender.take_back(), None);
 }
 
@@ -516,9 +520,9 @@ fn a_replace_swaps_the_value_that_waits() {
 fn a_replace_after_a_recall_is_refused() {
     let (mut sender, mut receiver) = slot::<u32>();
     sender.send(1).unwrap();
-    assert_eq!(sender.replace(2), Ok(1));
+    assert_eq!(sender.replace_pending(2), Ok(1));
     assert_eq!(sender.recall(()), Some(2));
-    assert_eq!(sender.replace(3), Err(3));
+    assert_eq!(sender.replace_pending(3), Err(3));
     assert_eq!(receiver.receive(|_| {}, |_, _| {}), None);
 }
 
@@ -528,7 +532,7 @@ fn a_replace_after_the_drop_is_refused() {
     let (mut sender, receiver) = slot::<u32>();
     sender.send(1).unwrap();
     drop(receiver);
-    assert_eq!(sender.replace(2), Err(2));
+    assert_eq!(sender.replace_pending(2), Err(2));
     assert_eq!(sender.take_back(), Some(Returned::Dropped(1)));
 }
 
@@ -551,7 +555,7 @@ fn a_replace_during_a_panicking_keep_gives_each_value_back_once() {
                 .send(value(2))
                 .ok()
                 .expect("admitted during the take");
-            let third = sender.replace(value(3)).ok().expect("2 waits");
+            let third = sender.replace_pending(value(3)).ok().expect("2 waits");
             assert!(Arc::ptr_eq(&third.0, &drops[2]));
             panic!("keep");
         },
