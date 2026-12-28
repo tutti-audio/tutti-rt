@@ -52,19 +52,32 @@ impl ValueCell {
 
 // The byte, from its highest bit:
 //
-//     7      6       5        4                3 2            1 0
-//     -  CLOSED  CLOSING  FIELDS_SWAPPED   second field   first field
+//            7          6       5    4       3 2            1 0
+//     FIELDS_SWAPPED  CLOSED  CLOSING  -   second field   first field
 //
 // A field holds 0 for no cell, or 1 to 3 for a cell. With `FIELDS_SWAPPED` clear the first field
 // is the cell that waits and the second the cell being taken; with it set, the other way round.
 //
 // The receiver takes a sent value by flipping `FIELDS_SWAPPED`, which turns "the cell that
 // waits" into "the cell being taken" in one step. The other two bits are the receiver's drop.
+//
+// It flips by adding the bit, not by exclusive or. x86-64 has one instruction for an addition
+// that returns what it found (`lock xadd`) and none for a bit operation that does, which becomes
+// a loop around compare-and-swap that a busy sender can send round again and again. The bit has
+// to be the top one: added there it carries out of the byte, so no other bit changes. Anywhere
+// lower, the second flip would carry into the bit above.
+//
+// Of the receiver's other changes, those in `receive` use no result, which x86-64 also does in
+// one instruction. `begin_close` uses its result and may loop; it is the receiver's drop, which
+// is not on the audio thread. Processors without such instructions, ARM without LSE among them,
+// make a load-linked, store-conditional loop of each of these.
 const CELL_FIELD_MASK: u8 = 0b11;
 const SECOND_FIELD_SHIFT: u8 = 2;
-const FIELDS_SWAPPED_BIT: u8 = 1 << 4;
 const CLOSING_BIT: u8 = 1 << 5;
 const CLOSED_BIT: u8 = 1 << 6;
+/// The top bit, so that adding it flips it and nothing else.
+const FIELDS_SWAPPED_BIT: u8 = 1 << 7;
+const _: () = assert!(FIELDS_SWAPPED_BIT.wrapping_add(FIELDS_SWAPPED_BIT) == 0);
 
 /// One reading of the state word.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -160,8 +173,8 @@ impl AtomicSendState {
     }
 
     /// The receiver takes the value that waits, if one does, and returns its cell. It is one read
-    /// and at most one change, whatever the sender does meanwhile: it never tries again and never
-    /// gives up. [`Self::finish_take`] ends the take.
+    /// and at most one atomic operation that changes the word, whatever the sender does
+    /// meanwhile. [`Self::finish_take`] ends the take.
     pub(crate) fn claim(&self) -> Option<ValueCell> {
         // `Relaxed`: this only decides whether to claim. A send that happened before this call
         // is seen by any load, and the change below is what synchronizes with the push.
@@ -169,7 +182,7 @@ impl AtomicSendState {
         // `Acquire`: the push into the cell is visible to the pop. Nothing is published by it:
         // the sender only has to stop using that cell, which the value itself tells it.
         // A value withdrawn since the load above leaves both fields empty.
-        SendState(self.0.fetch_xor(FIELDS_SWAPPED_BIT, Ordering::Acquire)).sent_cell()
+        SendState(self.0.fetch_add(FIELDS_SWAPPED_BIT, Ordering::Acquire)).sent_cell()
     }
 
     /// Ends a take: the cell is empty again.
