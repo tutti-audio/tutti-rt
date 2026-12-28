@@ -75,8 +75,9 @@ fn notifying_the_copies_of_a_list_runs_inside_a_scope() {
     assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
 }
 
-/// Each takes a lock, so none is for the audio thread.
-#[cfg(debug_assertions)]
+/// Each takes a lock, so none is for the audio thread. Without RealtimeSanitizer, which stops the
+/// program at the panic itself.
+#[cfg(all(debug_assertions, not(feature = "rtsan")))]
 #[test]
 fn the_list_panics_inside_a_scope() {
     let (notifiers, _tick) = Notifiers::new();
