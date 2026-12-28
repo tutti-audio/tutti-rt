@@ -45,6 +45,10 @@ fn a_copy_holds_what_was_added_before_it() {
     copy[0].notify();
     assert!(is_notified(&mut first_listener));
     assert!(!is_notified(&mut second_listener));
+    // In the order added.
+    list.to_vec()[1].notify();
+    assert!(!is_notified(&mut first_listener));
+    assert!(is_notified(&mut second_listener));
 }
 
 /// A closed notifier is dropped by the next call of any of the three, and one closed already is

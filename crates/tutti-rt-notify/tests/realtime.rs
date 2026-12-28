@@ -74,3 +74,22 @@ fn notifying_the_copies_of_a_list_runs_inside_a_scope() {
     let mut cx = Context::from_waker(Waker::noop());
     assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
 }
+
+/// Each takes a lock, so none is for the audio thread.
+#[cfg(debug_assertions)]
+#[test]
+fn the_list_panics_inside_a_scope() {
+    let (notifiers, _tick) = Notifiers::new();
+    let list = NotifierList::new();
+    let (notifier, _listener) = notifiers.notifier();
+    let panics = |call: &mut dyn FnMut()| {
+        let _scope = RealtimeScope::enter();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).is_err()
+    };
+    let mut notifier = Some(notifier);
+    assert!(panics(
+        &mut || list.add(notifier.take().expect("called once"))
+    ));
+    assert!(panics(&mut || list.notify()));
+    assert!(panics(&mut || drop(list.to_vec())));
+}

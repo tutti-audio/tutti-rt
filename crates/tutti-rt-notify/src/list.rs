@@ -7,7 +7,8 @@ use crate::Notifier;
 /// The notifiers of all who want to hear of one thing, notified together.
 ///
 /// Clones are one list: what one adds, another notifies. A notifier that
-/// [is closed](Notifier::is_closed) is dropped from the list by the next call.
+/// [is closed](Notifier::is_closed) is dropped from the list by the next [`add`](Self::add),
+/// [`notify`](Self::notify) or [`to_vec`](Self::to_vec).
 ///
 /// # Examples
 ///
@@ -36,8 +37,8 @@ use crate::Notifier;
 ///
 /// # On the audio thread
 ///
-/// No method of the list is for the audio thread: each takes a lock, and may free a closed
-/// notifier. A debug build panics where one is called in a `RealtimeScope`.
+/// The list is not for the audio thread: `add`, `notify` and `to_vec` take a lock, and may free a
+/// closed notifier. A debug build panics where one of them is called in a `RealtimeScope`.
 ///
 /// The audio thread notifies copies, taken beforehand with [`to_vec`](Self::to_vec):
 ///
