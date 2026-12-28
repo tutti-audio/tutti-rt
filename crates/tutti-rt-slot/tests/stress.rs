@@ -100,7 +100,14 @@ fn run(seed: u64) {
 
         let mut rng = Prng(seed);
         for _ in 0..ROUNDS {
-            match rng.below(6) {
+            match rng.below(8) {
+                6..=7 => {
+                    if ledger.created.load(Ordering::Relaxed) < ROUNDS {
+                        let value = Tracked::new(&ledger);
+                        // The value taken out, or the refused one; either is dropped here.
+                        drop(sender.replace(value));
+                    }
+                }
                 0..=2 => {
                     if ledger.created.load(Ordering::Relaxed) < ROUNDS {
                         let value = Tracked::new(&ledger);
@@ -143,7 +150,7 @@ fn run(seed: u64) {
 }
 
 /// **No value is duplicated or lost, and no return finds the queue full**, over
-/// several seeds of random sends, recalls, take-backs, receives and takes.
+/// several seeds of random sends, replacements, recalls, take-backs, receives and takes.
 #[test]
 fn random_operations_on_two_threads_never_duplicate_or_lose_a_value() {
     for seed in [1, 2, 3, 0xdead_beef, 0x1234_5678_9abc_def0] {
@@ -238,6 +245,90 @@ fn a_send_racing_the_receivers_drop_never_strands_the_value() {
                 Ok(()) => assert_eq!(back, Some(Returned::Dropped(round)), "round {round}"),
                 Err(value) => assert_eq!((value, back), (round, None), "round {round}"),
             }
+        }
+    });
+}
+
+/// **A replace racing a receive whose `keep` panics gives each value back exactly once.** Each
+/// round releases both threads at once; the receiver's `keep` unwinds without a message.
+#[test]
+fn a_replace_racing_a_panicking_keep_gives_each_value_back_once() {
+    const RACES: u32 = 20_000;
+    let barrier = std::sync::Barrier::new(2);
+    let (receivers, running) = std::sync::mpsc::channel::<SlotReceiver<u32>>();
+    let (done, finished) = std::sync::mpsc::channel::<SlotReceiver<u32>>();
+    std::thread::scope(|scope| {
+        let barrier = &barrier;
+        scope.spawn(move || {
+            for (round, mut receiver) in (0..RACES).zip(running) {
+                barrier.wait();
+                for _ in 0..round % 100 {
+                    std::hint::spin_loop();
+                }
+                let block = std::panic::AssertUnwindSafe(|| {
+                    receiver.receive(|_| {}, |_, _| std::panic::resume_unwind(Box::new(())));
+                });
+                assert!(std::panic::catch_unwind(block).is_err(), "keep ran");
+                done.send(receiver).expect("the control thread runs");
+            }
+        });
+        // Owned here, so that a failed assertion closes the channel and ends the other thread.
+        let receivers = receivers;
+        for _ in 0..RACES {
+            let (mut sender, mut receiver) = slot::<u32>();
+            sender.send(1).unwrap();
+            receiver.receive(|_| {}, |_, _| {});
+            sender.send(2).unwrap();
+            receivers.send(receiver).expect("the other thread runs");
+            barrier.wait();
+            let replaced = sender.replace(3);
+            let mut receiver = finished.recv().expect("the audio thread runs");
+
+            let mut values = vec![*receiver.get_mut().expect("a value is here")];
+            values.push(match replaced {
+                Ok(old) => old,
+                Err(refused) => refused,
+            });
+            values.extend(std::iter::from_fn(|| sender.take_back()).map(Returned::into_inner));
+            values.sort_unstable();
+            assert_eq!(values, [1, 2, 3]);
+            assert!(!sender.is_pending() || replaced.is_ok(), "the take ended");
+        }
+    });
+}
+
+/// **Whoever sees the receiver dropped finds everything it gives back.** The control thread
+/// spins until it sees the drop and takes back at once.
+#[test]
+fn a_receiver_seen_dropped_has_given_everything_back() {
+    const RACES: u32 = 100_000;
+    let (receivers, dropping) = std::sync::mpsc::channel::<SlotReceiver<u32>>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            for receiver in dropping {
+                drop(receiver);
+            }
+        });
+        let receivers = receivers;
+        for round in 0..RACES {
+            let (mut sender, mut receiver) = slot::<u32>();
+            sender.send(1).unwrap();
+            receiver.receive(|_| {}, |_, _| {});
+            sender.send(2).unwrap();
+            receivers.send(receiver).expect("the other thread runs");
+            while !sender.is_receiver_dropped() {
+                std::hint::spin_loop();
+            }
+            assert_eq!(
+                sender.take_back(),
+                Some(Returned::Dropped(1)),
+                "round {round}"
+            );
+            assert_eq!(
+                sender.take_back(),
+                Some(Returned::Dropped(2)),
+                "round {round}"
+            );
         }
     });
 }

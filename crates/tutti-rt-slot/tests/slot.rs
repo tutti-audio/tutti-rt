@@ -427,6 +427,149 @@ fn a_panic_in_on_recall_still_returns_the_value() {
     assert!(sender.send(Counted(Arc::default())).is_ok());
 }
 
+/// **A send is admitted while the receiver takes the last one**, and that value is the next.
+/// `keep` runs in the middle of the take, so it can do what a control thread does there.
+#[test]
+fn a_send_during_a_take_is_admitted_and_arrives_next() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    sender.send(2).unwrap();
+    let taken = receiver.receive(
+        |_| panic!("no recall"),
+        |_, _| {
+            assert!(sender.is_pending(), "the take is under way");
+            assert_eq!(sender.replace(3), Err(3), "2 is taken, so nothing waits");
+            assert_eq!(sender.send(3), Ok(()));
+            assert_eq!(sender.send(4), Err(4), "3 waits");
+        },
+    );
+    assert_eq!(taken, Some(&mut 2));
+    assert!(sender.is_pending(), "3 waits");
+    assert_eq!(receiver.receive(|_| {}, |_, _| {}), Some(&mut 3));
+    assert_eq!(sender.take_back(), Some(Returned::Replaced(1)));
+    assert_eq!(sender.take_back(), Some(Returned::Replaced(2)));
+    assert_eq!(sender.take_back(), None);
+}
+
+/// **The most returns that can wait at once is four**, and all four find room: two sends, each
+/// admitted during a take, with nothing taken back, then a recall.
+#[test]
+fn four_returns_can_wait_and_a_fifth_cannot() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    sender.send(2).unwrap();
+    receiver.receive(|_| {}, |_, _| assert_eq!(sender.send(3), Ok(())));
+    // `Replaced(1)` waits. During the take of 3 it does not stop another send.
+    receiver.receive(|_| {}, |_, _| assert_eq!(sender.send(4), Ok(())));
+    // `Replaced(1)` and `Replaced(2)` wait: during the take of 4, no further send.
+    receiver.receive(|_| {}, |_, _| assert_eq!(sender.send(5), Err(5)));
+    assert_eq!(sender.recall(()), None);
+    receiver.receive(|_| {}, |_, _| {});
+    for expected in [
+        Returned::Replaced(1),
+        Returned::Replaced(2),
+        Returned::Replaced(3),
+        Returned::Recalled(4),
+    ] {
+        assert_eq!(sender.take_back(), Some(expected));
+    }
+    assert_eq!(sender.take_back(), None);
+}
+
+/// **One return waiting stops a send once no take is under way.**
+#[test]
+fn a_return_waiting_after_the_take_stops_a_send() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    sender.send(2).unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    assert!(!sender.is_pending());
+    assert_eq!(sender.send(3), Err(3));
+}
+
+/// **A replace takes out the value that waits**, which no closure saw and which does not come
+/// back; the receiver gets the new one.
+#[test]
+fn a_replace_swaps_the_value_that_waits() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    assert_eq!(sender.replace(1), Err(1), "nothing waits");
+    sender.send(1).unwrap();
+    assert_eq!(sender.replace(2), Ok(1));
+    assert_eq!(
+        sender.send(9),
+        Err(9),
+        "2 waits, in another cell than 1 did"
+    );
+    assert_eq!(sender.replace(3), Ok(2));
+    assert!(sender.is_pending());
+    let taken = receiver.receive(|_| panic!("no recall"), |_, _| panic!("nothing to keep"));
+    assert_eq!(taken, Some(&mut 3));
+    assert_eq!(sender.replace(4), Err(4), "3 was taken");
+    assert_eq!(sender.take_back(), None);
+}
+
+/// **A recall after a replace withdraws the newer value**, and then nothing waits to replace.
+#[test]
+fn a_replace_after_a_recall_is_refused() {
+    let (mut sender, mut receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    assert_eq!(sender.replace(2), Ok(1));
+    assert_eq!(sender.recall(()), Some(2));
+    assert_eq!(sender.replace(3), Err(3));
+    assert_eq!(receiver.receive(|_| {}, |_, _| {}), None);
+}
+
+/// **A replace after the receiver is dropped is refused**, and the value that waited comes back.
+#[test]
+fn a_replace_after_the_drop_is_refused() {
+    let (mut sender, receiver) = slot::<u32>();
+    sender.send(1).unwrap();
+    drop(receiver);
+    assert_eq!(sender.replace(2), Err(2));
+    assert_eq!(sender.take_back(), Some(Returned::Dropped(1)));
+}
+
+/// **A `keep` that panics after the sender sent and replaced during its take** leaves every
+/// value in one place: the take ends, and the newest value arrives next.
+#[test]
+fn a_replace_during_a_panicking_keep_gives_each_value_back_once() {
+    let (mut sender, mut receiver) = slot::<Counted>();
+    let drops: [Arc<AtomicUsize>; 4] = Default::default();
+    let value = |index: usize| Counted(Arc::clone(&drops[index]));
+    sender.send(value(0)).ok().unwrap();
+    receiver.receive(|_| {}, |_, _| {});
+    sender.send(value(1)).ok().unwrap();
+
+    receive_panicking(
+        &mut receiver,
+        |_| {},
+        |_, _| {
+            sender
+                .send(value(2))
+                .ok()
+                .expect("admitted during the take");
+            let third = sender.replace(value(3)).ok().expect("2 waits");
+            assert!(Arc::ptr_eq(&third.0, &drops[2]));
+            panic!("keep");
+        },
+    );
+
+    let Some(Returned::Replaced(first)) = sender.take_back() else {
+        panic!("the old value comes back");
+    };
+    assert!(Arc::ptr_eq(&first.0, &drops[0]));
+    let next = receiver.receive(|_| {}, |_, _| {}).expect("the newest");
+    assert!(Arc::ptr_eq(&next.0, &drops[3]));
+    let Some(Returned::Replaced(second)) = sender.take_back() else {
+        panic!("the second comes back");
+    };
+    assert!(Arc::ptr_eq(&second.0, &drops[1]));
+    assert!(sender.take_back().is_none());
+}
+
 /// The receiver is control-side state: a debug build panics when it drops inside
 /// an audio block.
 #[cfg(debug_assertions)]
