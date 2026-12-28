@@ -45,11 +45,11 @@ impl<T> CellQueue<T> {
     }
 
     pub(crate) fn push(&self, value: T) -> Result<(), T> {
-        let mut held = self.enter();
-        if held.is_some() {
+        let mut contents = self.enter();
+        if contents.is_some() {
             return Err(value);
         }
-        *held = Some(value);
+        *contents = Some(value);
         Ok(())
     }
 
@@ -57,14 +57,14 @@ impl<T> CellQueue<T> {
         self.enter().take()
     }
 
-    /// The cell, held while the other threads of the model run, so that one that uses it too
-    /// finds it held.
+    /// Locks the cell and lets the other threads of the model run, so that one that uses it at the
+    /// same time finds it locked.
     fn enter(&self) -> loom::sync::MutexGuard<'_, Option<T>> {
-        let held = self
+        let contents = self
             .0
             .try_lock()
             .expect("a push and a pop of one cell never meet");
         loom::thread::yield_now();
-        held
+        contents
     }
 }

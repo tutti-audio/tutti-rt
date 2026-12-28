@@ -150,11 +150,11 @@
 //
 // What can wait.
 //
-// `ArrayQueue` makes no system call and takes no lock. But its pop spins while a push into the
-// same place is unfinished, and its push spins while a pop is. By the rule above no push into a
-// cell ever meets a pop of it, or the reverse: the sender never chooses the cell the receiver is
-// taking from, however long the receiver is preempted there, and the receiver pops a cell only
-// after the sender named it, which is after the push finished. So `send`, `replace_pending`, `recall`,
+// `ArrayQueue` makes no system call and takes no lock. But its pop spins while a push into the same
+// place is unfinished, and its push spins while a pop is. By the rule above no push into a cell
+// ever meets a pop of it, or the reverse: the sender never chooses the cell the receiver is taking
+// from, however long the receiver is preempted there, and the receiver pops a cell only after the
+// sender named it, which is after the push finished. So `send`, `replace_pending`, `recall`,
 // `receive` and the receiver's drop never wait for the other thread, even one that is preempted
 // part way through a call. `take_back` is the exception: it spins while the receiver is part way
 // through the push it pops. The receiver's push into `to_sender` could meet an unfinished
@@ -164,9 +164,10 @@
 //
 // At most two cells are in use at any moment: the one the receiver is taking from and the one the
 // next value waits in. There is one receiver, so one take; and a second value waits only in place
-// of the first, which `replace_pending` does by filling a third cell before it renames. So a free cell
-// always exists. Fewer do not do: with two cells, a replacement during a take would have to push
-// into the cell being popped, or withdraw the waiting value first and leave a block with nothing.
+// of the first, which `replace_pending` does by filling a third cell before it renames. So a free
+// cell always exists. Fewer do not do: with two cells, a replacement during a take would have to
+// push into the cell being popped, or withdraw the waiting value first and leave a block with
+// nothing.
 //
 // Bounds on the loops.
 //
@@ -181,9 +182,9 @@
 //
 // Why four places are enough.
 //
-// The receiver cannot wait for room, so room must be certain. `send` is admitted only when no
-// value waits, the recall flag is down, the receiver is not being dropped, and `to_sender` has at
-// most one return in it, and that only during a take. (`replace_pending` causes no return: the value it
+// The receiver cannot wait for room, so room must be certain. `send` is admitted only when no value
+// waits, the recall flag is down, the receiver is not being dropped, and `to_sender` has at most
+// one return in it, and that only during a take. (`replace_pending` causes no return: the value it
 // takes out goes back from the call itself.)
 //
 // From an admitted send to the next one, the receiver can push at most:
@@ -620,6 +621,9 @@ impl<T, W: Copy> SlotSender<T, W> {
     /// assert_eq!(receiver.receive(|_| {}, |_, _| {}), Some(&mut 3));
     /// ```
     ///
+    /// A program that also recalls values, or wants them back from a dropped receiver, uses what
+    /// `take_back` returns here instead of dropping it.
+    ///
     /// The `send` at the end is still refused while a [recall](Self::recall) is pending, until the
     /// receiver's next `receive`, and once the receiver is being dropped.
     ///
@@ -682,8 +686,8 @@ impl<T, W: Copy> SlotSender<T, W> {
     pub fn recall(&mut self, why: W) -> Option<T> {
         let shared = &*self.shared;
         shared.reason.store(Some(why));
-        // Either this or the receiver's claim gets a waiting value, never both. As in `replace_pending`,
-        // this goes round at most twice.
+        // Either this or the receiver's claim gets a waiting value, never both. As in
+        // `replace_pending`, this goes round at most twice.
         let mut withdrawn = None;
         let mut state = shared.state.load();
         while let Some(cell) = state.sent_cell() {
