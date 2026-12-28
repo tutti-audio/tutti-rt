@@ -728,7 +728,7 @@ impl<T, W: Copy> SlotSender<T, W> {
     #[must_use]
     pub fn is_pending(&self) -> bool {
         let state = self.shared.state.load();
-        !state.is_closed() && (state.sent_cell().is_some() || state.taking_cell().is_some())
+        !state.is_closed() && state.has_named_cell()
     }
 
     /// Returns `true` if the [`SlotReceiver`] was dropped. Every [`send`](Self::send) is then

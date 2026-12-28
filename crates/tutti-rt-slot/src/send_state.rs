@@ -93,6 +93,12 @@ impl SendState {
         ValueCell::from_bits(self.0 >> self.taking_shift())
     }
 
+    /// Either field names a cell: a sent value is not yet with the receiver, or not yet given
+    /// back by its drop. Unlike [`Self::sent_cell`] it answers the same once the drop has begun.
+    pub(crate) fn has_named_cell(self) -> bool {
+        self.0 & (CELL_FIELD_MASK | (CELL_FIELD_MASK << SECOND_FIELD_SHIFT)) != 0
+    }
+
     /// The same state with `cell` as the one that waits.
     pub(crate) fn with_sent_cell(self, cell: Option<ValueCell>) -> Self {
         let shift = self.sent_shift();

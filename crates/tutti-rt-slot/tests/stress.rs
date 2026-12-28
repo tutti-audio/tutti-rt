@@ -332,3 +332,37 @@ fn a_receiver_seen_dropped_has_given_everything_back() {
         }
     });
 }
+
+/// **A value is pending until a dropping receiver has given it back.** The control thread sends,
+/// the receiver is dropped on another thread, and as soon as the value is no longer pending it is
+/// there to take back.
+#[test]
+fn a_value_is_pending_until_a_dropping_receiver_gave_it_back() {
+    const RACES: u32 = 100_000;
+    let barrier = std::sync::Barrier::new(2);
+    let (receivers, dropping) = std::sync::mpsc::channel::<SlotReceiver<u32>>();
+    std::thread::scope(|scope| {
+        let barrier = &barrier;
+        scope.spawn(move || {
+            for receiver in dropping {
+                barrier.wait();
+                drop(receiver);
+            }
+        });
+        let receivers = receivers;
+        for round in 0..RACES {
+            let (mut sender, receiver) = slot::<u32>();
+            sender.send(round).unwrap();
+            receivers.send(receiver).expect("the other thread runs");
+            barrier.wait();
+            while sender.is_pending() {
+                std::hint::spin_loop();
+            }
+            assert_eq!(
+                sender.take_back(),
+                Some(Returned::Dropped(round)),
+                "round {round}"
+            );
+        }
+    });
+}
