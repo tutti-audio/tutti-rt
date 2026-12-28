@@ -133,8 +133,8 @@
 //
 // The parts.
 //
-// - `to_receiver`: three cells, each a `crossbeam_queue::ArrayQueue` of capacity 1. A sent value
-//   waits in one of them.
+// - `to_receiver`: three cells, each a `crossbeam_queue::ArrayQueue` of capacity 1 (`sync.rs`).
+//   A sent value waits in one of them.
 // - `to_sender`: a queue of capacity 4 that carries each `Returned`.
 // - The state word (`send_state.rs`): the cell a sent value waits in, the cell the receiver is
 //   taking one from, and two bits for the receiver's drop.
@@ -170,10 +170,13 @@
 //
 // Bounds on the loops.
 //
-// The receiver has none: it takes a value with one atomic read-modify-write. The sender's
-// compare-and-swap fails only if the receiver changed the word. While the sender has a value to
-// name, the receiver can end the take it was in, or begin its drop; while a value waits it can end
-// the take before it, then take this one, after which none waits. So each of the sender's loops
+// The receiver has none of its own: it takes a value with one atomic operation (`send_state.rs`
+// says which instructions that is). The sender's compare-and-swap fails only if the receiver
+// changed the word. While `send` has a value to name, the receiver can end the take it was in,
+// begin its drop, or flip the fields with nothing waiting: it looked, a recall withdrew the
+// value, and `send` read the word before the flip and the recall flag after the receiver lowered
+// it. While a value waits the receiver can end the take before it, then take this one, after
+// which none waits. Each happens at most once while one call runs, so each of the sender's loops
 // runs a fixed number of times at most.
 //
 // Why four places are enough.
@@ -222,9 +225,10 @@
 #![forbid(unsafe_code)]
 
 // `tests/slot_loom.rs` runs the shipped code under loom, over the interleavings of the two ends'
-// atomics. `ArrayQueue` has no loom support, so a model takes each of its calls as one step and
-// cannot see a push meet a pop; the argument above and the stress tests, which run on two threads
-// and count every value, cover that.
+// atomics. `ArrayQueue` has no loom support, so under loom each cell is a model of one that fails
+// if a push meets a pop. `to_sender` is the real queue, whose calls a model takes as one step each;
+// the argument above and the stress tests, which run on two threads and count every value, cover
+// it.
 
 mod send_state;
 mod sync;
@@ -232,16 +236,16 @@ mod sync;
 use std::sync::Arc;
 
 use crate::send_state::{AtomicSendState, ValueCell};
-use crate::sync::{AtomicBool, Ordering};
+use crate::sync::{AtomicBool, CellQueue, Ordering};
 use crossbeam_queue::ArrayQueue;
 use crossbeam_utils::atomic::AtomicCell;
 use tutti_rt_scope::ControlDrop;
 
 /// The state the two ends share.
 struct Shared<T, W> {
-    /// The three cells a sent value travels in, capacity 1 each. The sender pushes into one the
+    /// The three cells a sent value travels in. The sender pushes into one the
     /// state does not name; an end pops one only after the state made it that end's.
-    to_receiver: [ArrayQueue<T>; 3],
+    to_receiver: [CellQueue<T>; 3],
     /// What comes back, capacity 4 (see the notes at the top of the file): the receiver pushes,
     /// the sender pops.
     to_sender: ArrayQueue<Returned<T>>,
@@ -255,7 +259,7 @@ struct Shared<T, W> {
 }
 
 impl<T, W> Shared<T, W> {
-    fn cell(&self, cell: ValueCell) -> &ArrayQueue<T> {
+    fn cell(&self, cell: ValueCell) -> &CellQueue<T> {
         &self.to_receiver[cell as usize]
     }
 
@@ -300,7 +304,7 @@ impl<T, W: Copy> Shared<T, W> {
     fn new() -> Self {
         let () = Self::REASON_IS_LOCK_FREE;
         Self {
-            to_receiver: std::array::from_fn(|_| ArrayQueue::new(1)),
+            to_receiver: std::array::from_fn(|_| CellQueue::new()),
             to_sender: ArrayQueue::new(4),
             state: AtomicSendState::new(),
             recall: AtomicBool::new(false),
@@ -554,8 +558,9 @@ impl<T, W: Copy> SlotSender<T, W> {
         // Named by nothing, and only this end can name a cell, so it stays this end's and empty.
         let cell = ValueCell::other_than(None, state.taking_cell());
         shared.cell(cell).push(value)?;
-        // Fails only if the receiver changed the word meanwhile: it ended a take, or it is being
-        // dropped. Neither happens twice, so the loop ends.
+        // Fails only if the receiver changed the word meanwhile: it ended a take, it flipped the
+        // fields for a value that a recall withdrew after it looked, or it is being dropped. None
+        // happens twice, so the loop ends.
         while let Err(found) = shared
             .state
             .compare_exchange(state, state.with_sent_cell(Some(cell)))
@@ -822,9 +827,9 @@ impl<T, W: Copy> SlotReceiver<T, W> {
     ///   cleared.
     ///
     /// A closure that is not needed is not run. It allocates nothing, frees nothing and never
-    /// waits. However often the sender replaces meanwhile, it takes the value that waits at the
-    /// moment it looks, in one step: it never tries again and never gives up. A value sent or
-    /// replaced during the call is received by this one or the next.
+    /// waits. However often the sender replaces meanwhile, it takes the value that waits with one
+    /// atomic operation. A value sent or replaced during the call is received by this one or the
+    /// next.
     ///
     /// # Panics
     ///

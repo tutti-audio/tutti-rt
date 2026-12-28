@@ -1,6 +1,7 @@
 //! `loom` models of the slot: the shipped code, whose atomics are loom's under the
-//! flag (see `src/sync.rs`). `ArrayQueue` is not modelled: each of its calls is one
-//! step of a model.
+//! flag (see `src/sync.rs`). The cells a value is sent in are models of `ArrayQueue` there, which
+//! fail a model if a push and a pop of one cell meet; the queue of returns is the real one, and
+//! each of its calls is one step of a model.
 //!
 //! ```text
 //! cargo test -p tutti-rt-slot --release --test slot_loom   # with the loom cfg flag set
@@ -285,5 +286,24 @@ fn a_drop_racing_a_send_during_a_take_gets_every_value_back() {
         values.extend(sent.err());
         values.sort_unstable();
         assert_eq!(values, [1, 2, 3]);
+    });
+}
+
+/// **No push meets a pop of the same cell.** A send and a replacement made while the receiver
+/// takes a value go to other cells than the one it pops.
+#[test]
+fn no_push_meets_a_pop_while_a_value_is_taken() {
+    loom::model(|| {
+        let (mut sender, mut receiver) = slot::<u32>();
+        sender.send(1).unwrap();
+        let audio = thread::spawn(move || {
+            receiver.receive(|_| {}, |_, _| {});
+            receiver
+        });
+        let_other_thread_go_first();
+        if sender.send(2).is_ok() {
+            let _ = sender.replace_pending(3);
+        }
+        audio.join().unwrap();
     });
 }
