@@ -18,6 +18,8 @@ workspace = true
 rtsan = ["tutti-rt-scope/rtsan"]
 
 [dependencies]
+# `Mutex`, the lock of a `NotifierList`: taken inside an audio block, it panics in a debug build.
+tutti-rt-lock = { version = "0.1.0", path = "../tutti-rt-lock" }
 # `ControlDrop`: a `Notifier` dropped inside an audio block panics in a debug build; `permit`
 # marks the wake-up system call.
 tutti-rt-scope = { version = "0.1.0", path = "../tutti-rt-scope" }

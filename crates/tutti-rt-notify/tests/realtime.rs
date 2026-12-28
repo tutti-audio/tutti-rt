@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use tutti_rt_notify::Notifiers;
+use tutti_rt_notify::{NotifierList, Notifiers};
 use tutti_rt_scope::RealtimeScope;
 
 /// A waker that sends on a channel.
@@ -57,4 +57,40 @@ fn notifying_runs_inside_a_scope() {
     drop(notifier);
     drop(notifiers);
     ticking.join().expect("the tick ran to its end");
+}
+
+/// The audio thread notifies the copies of a list, taken before.
+#[test]
+fn notifying_the_copies_of_a_list_runs_inside_a_scope() {
+    let (notifiers, _tick) = Notifiers::new();
+    let (notifier, mut listener) = notifiers.notifier();
+    let list = NotifierList::new();
+    list.add(notifier);
+    let copies = list.to_vec();
+    {
+        let _scope = RealtimeScope::enter();
+        copies.iter().for_each(tutti_rt_notify::Notifier::notify);
+    }
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
+}
+
+/// Each takes a lock, so none is for the audio thread. Without RealtimeSanitizer, which stops the
+/// program at the panic itself.
+#[cfg(all(debug_assertions, not(feature = "rtsan")))]
+#[test]
+fn the_list_panics_inside_a_scope() {
+    let (notifiers, _tick) = Notifiers::new();
+    let list = NotifierList::new();
+    let (notifier, _listener) = notifiers.notifier();
+    let panics = |call: &mut dyn FnMut()| {
+        let _scope = RealtimeScope::enter();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).is_err()
+    };
+    let mut notifier = Some(notifier);
+    assert!(panics(
+        &mut || list.add(notifier.take().expect("called once"))
+    ));
+    assert!(panics(&mut || list.notify()));
+    assert!(panics(&mut || drop(list.to_vec())));
 }
