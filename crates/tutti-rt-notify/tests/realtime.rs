@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use tutti_rt_notify::Notifiers;
+use tutti_rt_notify::{NotifierList, Notifiers};
 use tutti_rt_scope::RealtimeScope;
 
 /// A waker that sends on a channel.
@@ -57,4 +57,20 @@ fn notifying_runs_inside_a_scope() {
     drop(notifier);
     drop(notifiers);
     ticking.join().expect("the tick ran to its end");
+}
+
+/// The audio thread notifies the copies of a list, taken before.
+#[test]
+fn notifying_the_copies_of_a_list_runs_inside_a_scope() {
+    let (notifiers, _tick) = Notifiers::new();
+    let (notifier, mut listener) = notifiers.notifier();
+    let list = NotifierList::new();
+    list.add(notifier);
+    let copies = list.to_vec();
+    {
+        let _scope = RealtimeScope::enter();
+        copies.iter().for_each(tutti_rt_notify::Notifier::notify);
+    }
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(pin!(listener.notified()).poll(&mut cx), Poll::Ready(()));
 }

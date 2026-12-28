@@ -433,6 +433,7 @@ name = "tutti-rt-notify"
 version = "0.1.0"
 dependencies = [
  "loom",
+ "tutti-rt-lock",
  "tutti-rt-scope",
 ]
 

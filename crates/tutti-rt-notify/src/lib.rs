@@ -59,6 +59,7 @@
 //! - [`Notifiers::notifier`] makes a [`Notifier`] for the audio thread and a [`Listener`] for the
 //!   waiting side.
 //! - [`Notifiers::handle`] lets other code make notifiers without owning the set.
+//! - [`NotifierList`] notifies all who asked to hear of one thing.
 //! - [`Tick`] notices notifications and wakes the waiting futures.
 //!
 //! # The tick
@@ -180,9 +181,12 @@ use std::task::{Context, Poll, Waker};
 
 use tutti_rt_scope::ControlDrop;
 
+pub use list::NotifierList;
+
 use crate::sync::{Arc, AtomicBool, Mutex, MutexGuard, Ordering, fence};
 use crate::tick_threads::TickThreads;
 
+mod list;
 mod sync;
 #[cfg_attr(loom, path = "tick_stepped.rs")]
 #[cfg_attr(all(not(loom), target_arch = "wasm32"), path = "tick_inline.rs")]

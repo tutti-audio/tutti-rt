@@ -6,6 +6,7 @@
 Wake an `async` task when something happens in your audio callback, without the callback ever waiting.
 
 - The callback raises a flag: no allocation and no wait.
+- Keep a list of them, and notify all who want to hear of one change.
 - Your `async` code waits for it like any future.
 - A loop you run on your own thread does the waking, so the callback never runs executor code.
 - Works on the web too, where you drive the loop yourself.
