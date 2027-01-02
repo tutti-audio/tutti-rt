@@ -282,6 +282,8 @@ impl<T> From<T> for Mutex<T> {
 
 impl<T: ?Sized + fmt::Debug> fmt::Debug for Mutex<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // std's tries the lock.
+        self.first_use.record("the Debug of a Mutex", MUTEX_REMEDY);
         self.inner.fmt(f)
     }
 }

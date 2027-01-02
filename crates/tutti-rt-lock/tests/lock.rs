@@ -9,7 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 use tutti_rt_lock::{Condvar, Mutex, RwLock};
-use tutti_rt_scope::RealtimeScope;
+use tutti_rt_scope::{RealtimeScope, permit};
 
 #[cfg(all(debug_assertions, not(feature = "rtsan")))]
 fn panic_text(result: std::thread::Result<()>) -> String {
@@ -224,12 +224,14 @@ fn a_first_try_lock_inside_a_scope_panics_naming_new_initialized() {
 
 #[test]
 fn a_mutex_used_outside_a_scope_is_tried_inside_one() {
-    let (locked, tried) = (Mutex::new(1), Mutex::new(2));
+    let (locked, tried, written) = (Mutex::new(1), Mutex::new(2), Mutex::new(3));
     drop(locked.lock());
     drop(tried.try_lock());
+    assert!(format!("{written:?}").contains('3'));
     let _block = RealtimeScope::enter();
     assert!(locked.try_lock().is_some());
     assert!(tried.try_lock().is_some());
+    assert!(written.try_lock().is_some());
 }
 
 #[cfg(all(debug_assertions, not(feature = "rtsan")))]
@@ -265,8 +267,11 @@ fn a_condvar_used_outside_a_scope_is_notified_inside_one() {
     notified.notify_one();
     drop(waited.wait_timeout(mutex.lock(), Duration::ZERO));
     let _block = RealtimeScope::enter();
-    notified.notify_all();
-    waited.notify_one();
+    // Waking is a system call, which the sanitizer reports unless it is permitted.
+    permit(|| {
+        notified.notify_all();
+        waited.notify_one();
+    });
 }
 
 /// The record of a first use is kept in debug builds alone.
