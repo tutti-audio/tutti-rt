@@ -1,5 +1,8 @@
-//! A `Mutex` made with `new_initialized` is locked once already: the first `lock` after it
-//! allocates nothing, and the value is kept and the lock free.
+//! A `Mutex` made with `new_initialized` is locked once already: the first `lock` or `try_lock`
+//! after it allocates nothing, and the value is kept and the lock free.
+//!
+//! The two counts can fail only where std's mutex allocates on first use, which of the targets
+//! tested is macOS. On Linux and Windows they pass whatever `new_initialized` does.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -40,6 +43,17 @@ fn the_first_lock_after_new_initialized_allocates_nothing() {
     let before = allocations();
     *mutex.lock() += 1;
     drop(mutex.lock());
+    assert_eq!(allocations(), before);
+}
+
+/// The call an audio callback makes. On a mutex of its own: a `lock` first would hide it.
+#[test]
+fn the_first_try_lock_after_new_initialized_allocates_nothing() {
+    let mutex = Mutex::new_initialized(7_u32);
+    let before = allocations();
+    let guard = mutex.try_lock();
+    assert!(guard.is_some());
+    drop(guard);
     assert_eq!(allocations(), before);
 }
 

@@ -3,9 +3,10 @@
 //! The *audio thread* is the thread a sound driver calls to fill each buffer. If it waits for a
 //! lock that another thread has, the buffer can be late and you hear a click.
 //!
-//! These are std's locks with two changes. In a debug build, every call that can wait panics inside
-//! a [`RealtimeScope`] (which marks the audio callback), and the message names the call. And a
-//! poisoned lock is recovered, so no call returns a poison error.
+//! These are std's locks with three changes. In a debug build, every call that can wait panics
+//! inside a [`RealtimeScope`] (which marks the audio callback), and the message names the call. In
+//! a debug build, the [first use](#the-first-use) of a [`Mutex`] or [`Condvar`] inside a scope
+//! panics too. And a poisoned lock is recovered, so no call returns a poison error.
 //!
 //! # Examples
 //!
@@ -23,7 +24,7 @@
 //! use tutti_rt_lock::Mutex;
 //! use tutti_rt_scope::RealtimeScope;
 //!
-//! let level = Mutex::new(0.5_f32);
+//! let level = Mutex::new_initialized(0.5_f32);
 //! let _block = RealtimeScope::enter();
 //! assert_eq!(level.try_lock().map(|level| *level), Some(0.5));
 //! ```
@@ -35,7 +36,22 @@
 //! - Sleeping until another thread changes something: [`Condvar`].
 //!
 //! The `try_lock`, `try_read` and `try_write` calls never wait, so the audio thread may use them.
+//! Make a [`Mutex`] it will try with [`Mutex::new_initialized`].
 //! To move data to or from the audio thread without any lock, see the other `tutti-rt` crates.
+//!
+//! # The first use
+//!
+//! On some targets, macOS among them, std's `Mutex` allocates the first time it is locked or tried,
+//! and its `Condvar` the first time it is waited on or notified. An audio callback must not
+//! allocate, and a test run on another target does not see it. So in a debug build, on every
+//! target, these panic inside a [`RealtimeScope`]:
+//!
+//! - [`Mutex::try_lock`] on a lock that no [`lock`](Mutex::lock) or `try_lock` has used;
+//! - [`Condvar::notify_one`] and [`Condvar::notify_all`] on a condition variable that no wait or
+//!   notify has used.
+//!
+//! Make the lock with [`Mutex::new_initialized`], and notify the condition variable once on a
+//! control thread. An [`RwLock`] needs neither: its `try_read` and `try_write` do not allocate.
 //!
 //! # Poisoned locks
 //!
@@ -55,12 +71,50 @@
 // itself.
 
 use std::fmt;
+#[cfg(debug_assertions)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{
     self, MutexGuard, PoisonError, RwLockReadGuard, RwLockWriteGuard, WaitTimeoutResult,
 };
 use std::time::Duration;
 
 use tutti_rt_scope::RealtimeScope;
+
+/// Whether std has been asked to use a lock or a condition variable, which makes what it makes at
+/// the first use. Kept in debug builds only: in a release build this takes no room.
+#[derive(Default)]
+struct FirstUse {
+    #[cfg(debug_assertions)]
+    is_done: AtomicBool,
+}
+
+impl FirstUse {
+    const fn new() -> Self {
+        Self {
+            #[cfg(debug_assertions)]
+            is_done: AtomicBool::new(false),
+        }
+    }
+
+    /// Says that `call` uses it. Panics, in a debug build, where that is the first use and inside a
+    /// [`RealtimeScope`]; `remedy` is what to do about it.
+    #[cfg_attr(not(debug_assertions), expect(unused_variables))]
+    fn record(&self, call: &str, remedy: &str) {
+        #[cfg(debug_assertions)]
+        // `Relaxed`: a thread that has the lock from the one that made it sees what that one did.
+        if !self.is_done.load(Ordering::Relaxed) {
+            assert!(
+                !RealtimeScope::is_inside() || std::thread::panicking(),
+                "{call} on the audio thread is its first use, which allocates on some targets: \
+                 {remedy}"
+            );
+            self.is_done.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+const MUTEX_REMEDY: &str = "make the lock with Mutex::new_initialized";
+const CONDVAR_REMEDY: &str = "notify the Condvar once on a control thread first";
 
 /// A mutual-exclusion lock that panics, in a debug build, if you wait for it in an audio callback.
 ///
@@ -78,7 +132,10 @@ use tutti_rt_scope::RealtimeScope;
 /// assert_eq!(counter.into_inner(), 1);
 /// ```
 #[derive(Default)]
-pub struct Mutex<T: ?Sized>(sync::Mutex<T>);
+pub struct Mutex<T: ?Sized> {
+    first_use: FirstUse,
+    inner: sync::Mutex<T>,
+}
 
 impl<T> Mutex<T> {
     /// Creates an unlocked lock around `value`.
@@ -86,14 +143,21 @@ impl<T> Mutex<T> {
     /// See [`Mutex`](Self#examples) for an example.
     #[must_use]
     pub const fn new(value: T) -> Self {
-        Self(sync::Mutex::new(value))
+        Self {
+            first_use: FirstUse::new(),
+            inner: sync::Mutex::new(value),
+        }
     }
 
-    /// Creates a lock and locks it once, so that no later [`lock`](Self::lock) allocates.
+    /// Creates a lock and locks it once, so that no later [`lock`](Self::lock) or
+    /// [`try_lock`](Self::try_lock) allocates.
     ///
-    /// On some targets std's `Mutex` allocates the first time it is locked: on macOS it boxes a
-    /// `pthread_mutex_t` then. Use this constructor, on a control thread, for a lock that a thread
-    /// which must not allocate will take, such as an audio callback or an input delivery thread.
+    /// On some targets std's `Mutex` allocates the first time it is locked or tried: on macOS it
+    /// boxes a `pthread_mutex_t` then. A lock from [`new`](Self::new) therefore allocates in an
+    /// audio callback whose `try_lock` is the first, and a debug build
+    /// [panics there](crate#the-first-use). Use this constructor, on a control thread, for a lock
+    /// that a thread which must not allocate will take, such as an audio callback or an input
+    /// delivery thread.
     ///
     /// Where std's mutex needs no heap, this is [`new`](Self::new) plus one uncontended lock. It is
     /// not `const`, and it takes the lock.
@@ -129,7 +193,9 @@ impl<T> Mutex<T> {
     /// assert_eq!(lock.into_inner(), 440);
     /// ```
     pub fn into_inner(self) -> T {
-        self.0.into_inner().unwrap_or_else(PoisonError::into_inner)
+        self.inner
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -158,12 +224,19 @@ impl<T: ?Sized> Mutex<T> {
     /// ```
     pub fn lock(&self) -> MutexGuard<'_, T> {
         check_not_blocking("Mutex::lock");
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.first_use.record("Mutex::lock", MUTEX_REMEDY);
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Returns the guard if the lock is free now, or `None` if another thread has it.
     ///
     /// It never waits, so an audio callback may call it. A poisoned lock returns its guard.
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, inside a [`RealtimeScope`], if this is the
+    /// [first use](crate#the-first-use) of the lock: make it with
+    /// [`new_initialized`](Self::new_initialized).
     ///
     /// # Examples
     ///
@@ -177,7 +250,8 @@ impl<T: ?Sized> Mutex<T> {
     /// assert_eq!(lock.try_lock().as_deref(), Some(&1));
     /// ```
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
-        match self.0.try_lock() {
+        self.first_use.record("Mutex::try_lock", MUTEX_REMEDY);
+        match self.inner.try_lock() {
             Ok(guard) => Some(guard),
             Err(sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
             Err(sync::TryLockError::WouldBlock) => None,
@@ -196,7 +270,7 @@ impl<T: ?Sized> Mutex<T> {
     /// assert_eq!(*lock.lock(), 2);
     /// ```
     pub fn get_mut(&mut self) -> &mut T {
-        self.0.get_mut().unwrap_or_else(PoisonError::into_inner)
+        self.inner.get_mut().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -208,7 +282,9 @@ impl<T> From<T> for Mutex<T> {
 
 impl<T: ?Sized + fmt::Debug> fmt::Debug for Mutex<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        // std's tries the lock.
+        self.first_use.record("the Debug of a Mutex", MUTEX_REMEDY);
+        self.inner.fmt(f)
     }
 }
 
@@ -343,10 +419,14 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for RwLock<T> {
 ///
 /// It wraps [`std::sync::Condvar`] and takes a [`Mutex`]'s guard. Each wait panics, in a debug
 /// build, inside a [`RealtimeScope`], and returns the guard even if a holder panicked. Notifying
-/// never waits and is allowed anywhere.
+/// never waits and is allowed in an audio callback, except as the [first use](crate#the-first-use)
+/// of the condition variable.
 ///
 /// Every `wait` method may also panic if you use one `Condvar` with two different mutexes, as std's
 /// does.
+///
+/// On some targets, macOS among them, std's `Condvar` allocates the first time it is waited on or
+/// notified. Where an audio callback notifies one, notify it once on a control thread first.
 ///
 /// # Examples
 ///
@@ -371,13 +451,19 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for RwLock<T> {
 /// setter.join().unwrap();
 /// ```
 #[derive(Default)]
-pub struct Condvar(sync::Condvar);
+pub struct Condvar {
+    first_use: FirstUse,
+    inner: sync::Condvar,
+}
 
 impl Condvar {
     /// Creates a condition variable.
     #[must_use]
     pub const fn new() -> Self {
-        Self(sync::Condvar::new())
+        Self {
+            first_use: FirstUse::new(),
+            inner: sync::Condvar::new(),
+        }
     }
 
     /// Releases the lock, sleeps until notified, and returns the guard of the relocked mutex.
@@ -415,7 +501,10 @@ impl Condvar {
     /// ```
     pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
         check_not_blocking("Condvar::wait");
-        self.0.wait(guard).unwrap_or_else(PoisonError::into_inner)
+        self.first_use.record("Condvar::wait", CONDVAR_REMEDY);
+        self.inner
+            .wait(guard)
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Waits, as [`wait`](Self::wait) does, for as long as `condition` returns `true`.
@@ -440,7 +529,8 @@ impl Condvar {
         F: FnMut(&mut T) -> bool,
     {
         check_not_blocking("Condvar::wait_while");
-        self.0
+        self.first_use.record("Condvar::wait_while", CONDVAR_REMEDY);
+        self.inner
             .wait_while(guard, condition)
             .unwrap_or_else(PoisonError::into_inner)
     }
@@ -481,7 +571,9 @@ impl Condvar {
         timeout: Duration,
     ) -> (MutexGuard<'a, T>, WaitTimeoutResult) {
         check_not_blocking("Condvar::wait_timeout");
-        self.0
+        self.first_use
+            .record("Condvar::wait_timeout", CONDVAR_REMEDY);
+        self.inner
             .wait_timeout(guard, timeout)
             .unwrap_or_else(PoisonError::into_inner)
     }
@@ -524,14 +616,17 @@ impl Condvar {
         F: FnMut(&mut T) -> bool,
     {
         check_not_blocking("Condvar::wait_timeout_while");
-        self.0
+        self.first_use
+            .record("Condvar::wait_timeout_while", CONDVAR_REMEDY);
+        self.inner
             .wait_timeout_while(guard, timeout, condition)
             .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Wakes one waiting thread, if there is one. See [`Condvar`] for an example.
     pub fn notify_one(&self) {
-        self.0.notify_one();
+        self.first_use.record("Condvar::notify_one", CONDVAR_REMEDY);
+        self.inner.notify_one();
     }
 
     /// Wakes every waiting thread.
@@ -559,13 +654,14 @@ impl Condvar {
     /// }
     /// ```
     pub fn notify_all(&self) {
-        self.0.notify_all();
+        self.first_use.record("Condvar::notify_all", CONDVAR_REMEDY);
+        self.inner.notify_all();
     }
 }
 
 impl fmt::Debug for Condvar {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        self.inner.fmt(f)
     }
 }
 

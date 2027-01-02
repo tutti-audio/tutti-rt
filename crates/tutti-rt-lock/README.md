@@ -7,6 +7,7 @@ Locks that tell you when your audio callback waits on one, which can cause click
 
 - `Mutex`, `RwLock` and `Condvar` that work like the standard library's.
 - A debug build panics when an audio callback would wait, so tests find the mistake.
+- It also panics when the first use of a `Mutex` or `Condvar` is in an audio callback: on some targets that use allocates.
 - A panic in one thread does not leave the lock unusable for the others.
 
 ## Example
